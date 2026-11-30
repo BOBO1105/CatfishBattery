@@ -1,22 +1,30 @@
 # Catfish Battery
 
-A standalone battery monitor for the Geely EX5 head unit: live pack status,
-charging graphs, a charge log with costs, and the settings behind them.
+A standalone battery monitor for Geely EV head units (Galaxy E5 / 银河 E5, EX5):
+live pack status, charging graphs, a charge log with costs, and the settings
+behind them. Chinese (default) and English, switchable in Settings.
 
 ![Status tab on the car](docs/screenshots/status.png)
 
 | | |
 |---|---|
 | **Package** | `com.catfish.battery` |
-| **Version** | 1.4 (`versionCode` 5) on this branch; latest release is [1.3](https://github.com/Antony-12s/CatfishBattery/releases) |
-| **Android** | 11+ (`minSdk` 30), built for the EX5 2560x1600 head unit |
+| **Version** | 1.7.0 (`versionCode` 14) |
+| **Android** | 11+ (`minSdk` 30), built for the 2560x1600 head unit |
 | **Vehicle access** | Read-only. It never writes vehicle properties |
-| **Vehicles** | EX5 (e245): verified on the car. EX5 EM-i (p145) and EX2 (e22/p22): detected, battery signals resolved by name from the car's APVP table, BECM SOH read attempted; not verified on a car, and the pack drawing is the EX5's 118 cells / 12 sensors |
+| **Vehicles** | Galaxy E5 (E245, 440 / 530 / 610 km packs: 116 / 118 / 134 cells): tested on the E245 N5 VM (firmware 263632), not yet on a car. EX5 (e245): verified on the car up to 1.6.6. EX5 EM-i (p145) and EX2 (e22/p22): detected, not verified on a car |
+| **Language** | 中文 (default) / English, Settings > Vehicle & language |
+
+The car and its pack are detected automatically: the model from `Build.MODEL`
+(`E245` = Galaxy E5, `Geely EX5` = EX5; both share `Build.PRODUCT`
+antora1000_e245), the pack from the BMS cell struct (its frame count is cells +
+3) and `HvBattCap`. Settings > Vehicle & language can pin either one.
 
 ## What it shows
 
 ### Status
-The 3D pack schematic with all 118 cell voltages and 12 temperature sensors,
+The 3D pack schematic with every cell voltage (116, 118 or 134, from the
+detected pack) and 12 temperature sensors,
 live pack power, where that power goes (motor, cabin climate, battery thermal,
 other), the DC-DC converter and the 12 V battery. A **Cells** view lists every
 cell. The bottom row keeps energy totals: used, charged and regen.

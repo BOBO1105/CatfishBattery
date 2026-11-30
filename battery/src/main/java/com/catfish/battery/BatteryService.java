@@ -23,6 +23,8 @@ public final class BatteryService extends Service {
         }
     }
 
+    @Override protected void attachBaseContext(Context base) { super.attachBaseContext(I18n.wrap(base)); }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.battery_service_running),

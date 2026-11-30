@@ -31,12 +31,15 @@
                 android:textSize="30sp"
                 android:fontFamily="sans-serif-medium" />
             <TextView
+                android:id="@+id/vehicle_title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:ellipsize="end"
                 android:text="@string/vehicle_name"
                 android:textColor="@color/app_muted"
                 android:textSize="18sp"
-                android:letterSpacing="0.14" />
+                android:letterSpacing="0.02" />
         </LinearLayout>
 
         <LinearLayout

@@ -20,13 +20,14 @@ final class StatusFormat {
     static String relAge(long ms) {
         if (ms < 0) return UiFormat.MISSING;
         long s = Math.round(ms / 1000.0);
-        if (s < 2) return "just now";
-        if (s < 60) return s + "s ago";
+        boolean zh = I18n.zh();
+        if (s < 2) return zh ? "刚刚" : "just now";
+        if (s < 60) return s + (zh ? " 秒前" : "s ago");
         long m = s / 60;
-        if (m < 60) return m + "m ago";
+        if (m < 60) return m + (zh ? " 分钟前" : "m ago");
         long h = m / 60;
-        if (h < 24) return h + "h ago";
-        return h / 24 + "d ago";
+        if (h < 24) return h + (zh ? " 小时前" : "h ago");
+        return h / 24 + (zh ? " 天前" : "d ago");
     }
 
     /** Energy total in Wh as kWh: two decimals below 100 kWh, one above. */
@@ -37,9 +38,11 @@ final class StatusFormat {
 
     /** Start of the totals: "since 8 Nov 07:05", or "from boot" when the logger has no start. */
     static String since(long sinceMs, TimeZone zone) {
-        if (sinceMs == 0) return "from boot";
+        if (sinceMs == 0) return I18n.t("from boot");
         Calendar c = Calendar.getInstance(zone, Locale.ROOT);
         c.setTimeInMillis(sinceMs);
+        if (I18n.zh()) return String.format(Locale.ROOT, "自 %d月%d日 %02d:%02d", c.get(Calendar.MONTH) + 1,
+                c.get(Calendar.DAY_OF_MONTH), c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE));
         return String.format(Locale.ROOT, "since %d %s %02d:%02d", c.get(Calendar.DAY_OF_MONTH),
                 MONTHS[c.get(Calendar.MONTH)], c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE));
     }

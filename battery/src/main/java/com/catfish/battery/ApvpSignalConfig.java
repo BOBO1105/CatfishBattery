@@ -20,7 +20,8 @@ import java.util.regex.Pattern;
 final class ApvpSignalConfig {
     private static final String TAG = "GCP-BatteryAPVP";
     static final File ROOT = new File("/vendor/etc/transfers/libapvp");
-    private static final String FILE = "signal_config.json";
+    /** signal_config.json on the EX5 (under p145_j1); apvp_signal_config.json at the root on the Galaxy E5 (E245, 263632). */
+    static final String[] FILES = {"signal_config.json", "apvp_signal_config.json"};
     private static final long MAX_BYTES = 16L << 20; // the 264133 file is 2.4 MB
     // Entry shape: {"id":{"name":"HvBattUDc","value":308282804},"module":...}
     private static final Pattern ENTRY = Pattern.compile(
@@ -41,19 +42,23 @@ final class ApvpSignalConfig {
     }
 
     /**
-     * Reads {@code ROOT/signal_config.json}, else the first {@code ROOT/<platform>/signal_config.json}
-     * (264133 ships it under p145_j1). Null when no readable, non-empty table exists.
+     * Reads {@code ROOT/<file>} for each name in {@link #FILES}, else the first {@code ROOT/<platform>/<file>}
+     * (EX5 264133 ships it as p145_j1/signal_config.json, the Galaxy E5 as apvp_signal_config.json at the root).
+     * Null when no readable, non-empty table exists.
      */
     static Map<String, Integer> load(File root) {
-        File direct = new File(root, FILE);
-        Map<String, Integer> found = read(direct);
-        if (found != null) return found;
+        for (String name : FILES) {
+            Map<String, Integer> found = read(new File(root, name));
+            if (found != null) return found;
+        }
         File[] dirs = root.listFiles((java.io.FileFilter) File::isDirectory);
         if (dirs == null) return null;
         Arrays.sort(dirs);
         for (File dir : dirs) {
-            found = read(new File(dir, FILE));
-            if (found != null) return found;
+            for (String name : FILES) {
+                Map<String, Integer> found = read(new File(dir, name));
+                if (found != null) return found;
+            }
         }
         return null;
     }

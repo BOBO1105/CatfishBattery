@@ -152,6 +152,22 @@ public class ApvpSignalConfigTest {
         assertEquals(Integer.valueOf(5), ApvpSignalConfig.load(root).get("HvBattUDc"));
     }
 
+    /** Galaxy E5 (E245) firmware 263632: apvp_signal_config.json at the libapvp root, ids unlike the EX5's. */
+    @Test public void galaxyE5TableIsFoundAndResolvesTheBatterySignals() throws Exception {
+        File root = Files.createTempDirectory("libapvp").toFile();
+        Files.write(new File(root, "apvp_signal_config.json").toPath(),
+                resource("/apvp/apvp_signal_config_263632_e245_trimmed.json").getBytes(StandardCharsets.UTF_8));
+        java.util.Map<String, Integer> table = ApvpSignalConfig.load(root);
+        assertEquals(Integer.valueOf(308282763), table.get("HvBattUDc"));
+        ApvpBatteryStream.Plan plan = ApvpBatteryStream.plan(table);
+        assertEquals(309332738, idFor(plan, "PA_HvBattCellUIInfo_Res"));
+        assertEquals(308282770, idFor(plan, "HvBattSoc"));
+        assertEquals(308282758, idFor(plan, "HvBattCap"));
+        // no PA_HvBattCellTinfo_Res on this build: the plain sensor pair is subscribed instead
+        assertEquals(306185637, idFor(plan, "HvBattCellTInfoHvBattTSnsrNr"));
+        assertTrue("resolved " + plan.resolved + ", missing " + plan.missing, plan.resolved >= 42);
+    }
+
     @Test public void builtInIsStableAcrossCalls() { assertSame(ApvpBatteryStream.BUILT_IN, ApvpBatteryStream.BUILT_IN); }
 
     private static int idFor(ApvpBatteryStream.Plan plan, String name) {

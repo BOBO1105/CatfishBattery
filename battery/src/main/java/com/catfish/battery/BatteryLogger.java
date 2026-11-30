@@ -275,7 +275,7 @@ public final class BatteryLogger {
     /** What went into the pack: the car's own energy figure, else the SOC change; NaN when neither is known. */
     static double addedWh(Double socStart, Double socEnd, Double whStart, Double whEnd) {
         if (whStart != null && whEnd != null) return whEnd - whStart;
-        return socStart != null && socEnd != null ? (socEnd - socStart) * WH_PER_SOC : Double.NaN;
+        return socStart != null && socEnd != null ? (socEnd - socStart) * VehicleProfile.whPerSoc() : Double.NaN;
     }
 
     /**

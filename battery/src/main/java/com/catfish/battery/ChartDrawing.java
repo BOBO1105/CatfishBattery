@@ -21,7 +21,7 @@ final class ChartDrawing {
     static void text(Canvas canvas, Paint paint, String label, float x, float y, int color, Paint.Align align) {
         paint.setColor(color);
         paint.setTextAlign(align);
-        canvas.drawText(label, x, y, paint);
+        canvas.drawText(I18n.t(label), x, y, paint);
     }
 
     static void stroke(Canvas canvas, Paint paint, Path path, int color, float width) {

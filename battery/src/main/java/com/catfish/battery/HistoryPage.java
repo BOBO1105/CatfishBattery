@@ -375,7 +375,7 @@ final class HistoryPage extends FrameLayout {
             catch (RuntimeException e) { Log.e(TAG, "Charger pick failed", e); ok = false; }
             final boolean saved = ok;
             post(() -> {
-                if (!saved) Toast.makeText(getContext(), "Charger not saved, try again", Toast.LENGTH_SHORT).show();
+                if (!saved) Toast.makeText(getContext(), I18n.t("Charger not saved, try again"), Toast.LENGTH_SHORT).show();
                 loading = false;
                 load();
             });

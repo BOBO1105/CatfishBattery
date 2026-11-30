@@ -27,7 +27,7 @@ final class ChargeCurveView extends View {
         paint.setTextSize(16 * getResources().getDisplayMetrics().scaledDensity);
         paint.setStrokeJoin(Paint.Join.ROUND);
         palette = UiPalette.of(context);
-        setContentDescription(EMPTY);
+        setContentDescription(I18n.t(EMPTY));
     }
 
     /** History JSON with its live session, or with the chosen session under "session". */
@@ -39,9 +39,9 @@ final class ChargeCurveView extends View {
             lowSoc = UiFormat.fixed(curve.lowSoc, 0, "%");
             highSoc = UiFormat.fixed(curve.highSoc, 0, "%");
             peak = UiFormat.fixed(curve.peakKw, 1, " kW");
-            setContentDescription("Charge power versus SOC, " + lowSoc + " to " + highSoc + ", peak " + peak);
+            setContentDescription(I18n.f("Charge power versus SOC, %s to %s, peak %s", lowSoc, highSoc, peak));
         } else {
-            setContentDescription(EMPTY);
+            setContentDescription(I18n.t(EMPTY));
         }
         rebuild();
         invalidate();
@@ -68,7 +68,7 @@ final class ChargeCurveView extends View {
     @Override protected void onDraw(Canvas canvas) {
         canvas.drawColor(palette.surface);
         if (path == null) {
-            ChartDrawing.text(canvas, paint, EMPTY, 12 * dp, getHeight() / 2f, palette.muted, Paint.Align.LEFT);
+            ChartDrawing.text(canvas, paint, I18n.t(EMPTY), 12 * dp, getHeight() / 2f, palette.muted, Paint.Align.LEFT);
             return;
         }
         ChartDrawing.stroke(canvas, paint, path, palette.warn, 1.5f * dp);

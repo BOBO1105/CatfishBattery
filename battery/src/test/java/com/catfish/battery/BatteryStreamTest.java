@@ -71,12 +71,34 @@ public class BatteryStreamTest {
 
     @Test
     public void decodesCellRecordsAndSkipsInvalidOnes() {
-        // valid, cell, u2, u3, high, low: 3.700 V = 3700 mV << 3 = 0x73A0
-        int[] raw = {1, 7, 0, 0, 0x73, 0xA0, 1, 119, 0, 0, 0x73, 0xA0, 0, 8, 0, 0, 0x73, 0xA0};
+        // valid, frame, frames (= cells + 3), number, high, low: 3.700 V = 3700 mV << 3 = 0x73A0
+        // frame 9 is cell 7; an invalid record, a number that does not match its frame and a 2nd max record are skipped
+        int[] raw = {1, 9, 121, 7, 0x73, 0xA0, 0, 10, 121, 8, 0x73, 0xA0, 1, 11, 121, 4, 0x73, 0xA0, 1, 1, 121, 61, 0x66, 0x98};
         List<VehicleBatteryReader.CellSample> cells = VehicleBatteryReader.decodeCellSamples(raw);
         assertEquals(1, cells.size());
         assertEquals(7, cells.get(0).cell);
         assertEquals(3700, cells.get(0).millivolts);
+        assertEquals(118, VehicleBatteryReader.decodeCells(raw).cellCount);
+    }
+
+    @Test
+    public void decodesGalaxyE5FramesFromTheFleetLogs() {
+        // Galaxy E5 530 km (118 cells): frame 0 = cell count + pack voltage, 1 = highest cell 61, 2 = lowest, 3.. = cells
+        int[] e530 = {1, 0, 121, 118, 120, 240, 1, 1, 121, 61, 102, 152, 1, 119, 121, 117, 102, 144, 1, 120, 121, 118, 102, 152};
+        VehicleBatteryReader.DecodedCells d = VehicleBatteryReader.decodeCells(e530);
+        assertEquals(118, d.cellCount);
+        assertEquals(2, d.cells.size());
+        assertEquals(117, d.cells.get(0).cell); // the last two cells, lost before 1.7
+        assertEquals(118, d.cells.get(1).cell);
+        assertEquals(3283, d.cells.get(1).millivolts);
+        // 440 km (116 cells) and 610 km (134 cells): the frame count alone gives the pack
+        assertEquals(116, VehicleBatteryReader.decodeCells(new int[]{1, 6, 119, 4, 102, 104, 1, 7, 119, 5, 102, 104,
+                1, 8, 119, 6, 102, 104, 0, 0, 0, 0, 0, 0}).cellCount);
+        VehicleBatteryReader.DecodedCells e610 = VehicleBatteryReader.decodeCells(new int[]{1, 96, 137, 94, 104, 8,
+                1, 97, 137, 95, 104, 8, 1, 98, 137, 96, 104, 8, 0, 0, 0, 0, 0, 0});
+        assertEquals(134, e610.cellCount);
+        assertEquals(94, e610.cells.get(0).cell);
+        assertEquals(3329, e610.cells.get(0).millivolts);
     }
 
     @Test

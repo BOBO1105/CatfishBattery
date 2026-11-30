@@ -22,6 +22,6 @@ final class StatusResetArming {
     }
 
     String label(long now) {
-        return armed(now) ? ARMED : IDLE;
+        return I18n.t(armed(now) ? ARMED : IDLE);
     }
 }

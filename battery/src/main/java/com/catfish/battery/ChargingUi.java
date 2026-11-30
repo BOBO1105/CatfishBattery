@@ -76,8 +76,13 @@ final class ChargingUi {
         else t.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
     }
 
-    /** setText through a variable, so built strings stay out of lint's literal check. */
+    /**
+     * setText through a variable, so built strings stay out of lint's literal check. A plain String is passed through
+     * {@link I18n#t}: page labels are written in English and shown in the app language; readings and built text
+     * that have no translation pass unchanged.
+     */
     static void set(TextView t, CharSequence value) {
+        if (value instanceof String) value = I18n.t((String) value);
         if (!TextUtils.equals(t.getText(), value)) t.setText(value);
     }
 
@@ -95,16 +100,20 @@ final class ChargingUi {
     }
 
     TextView kicker() {
-        TextView t = night ? text(14, muted, 600) : text(22, muted, 500); // headings stay quiet: accent is for taps and flow
-        if (night) { t.setAllCaps(true); t.setLetterSpacing(0.24f); }
+        // headings stay quiet: accent is for taps and flow. Night capitals are spaced out; Chinese has no capitals and
+        // spaced-out characters read as separate words, so it keeps the day size and normal spacing.
+        boolean caps = night && !I18n.zh();
+        TextView t = caps ? text(14, muted, 600) : text(night ? 20 : 22, muted, 500);
+        if (caps) { t.setAllCaps(true); t.setLetterSpacing(0.24f); }
         t.setPadding(0, dp(night ? 10 : 4), 0, 0);
         return oneLine(t);
     }
 
     /** Small label above a big number (stats tiles, KPIs); muted capitals at night. */
     TextView label(float daySp) {
-        TextView t = night ? text(13, muted, 600) : text(daySp, muted, 600);
-        if (night) { t.setAllCaps(true); t.setLetterSpacing(0.2f); }
+        boolean caps = night && !I18n.zh();
+        TextView t = caps ? text(13, muted, 600) : text(night ? Math.min(daySp, 19) : daySp, muted, 600);
+        if (caps) { t.setAllCaps(true); t.setLetterSpacing(0.2f); }
         return oneLine(t);
     }
 
@@ -223,7 +232,7 @@ final class ChargingUi {
     }
 
     void badge(TextView t, boolean live) {
-        set(t, "●  " + (live ? "Charging" : "Not charging"));
+        set(t, "●  " + I18n.t(live ? "Charging" : "Not charging"));
         int c = live ? good : muted;
         t.setTextColor(c);
         t.setBackground(night ? box(0, live ? 0x5985DAA4 : 0x1FFFFFFF, 999)

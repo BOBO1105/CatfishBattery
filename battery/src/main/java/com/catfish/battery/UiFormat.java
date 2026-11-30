@@ -21,6 +21,7 @@ final class UiFormat {
     static String duration(double minutes) {
         if (Double.isNaN(minutes) || Double.isInfinite(minutes) || minutes < 0) return MISSING;
         long total = Math.round(minutes);
+        if (I18n.zh()) return total < 60 ? total + " 分钟" : total / 60 + " 小时 " + total % 60 + " 分钟";
         return total < 60 ? total + " min" : total / 60 + " h " + total % 60 + " min";
     }
 
@@ -42,6 +43,8 @@ final class UiFormat {
     static String date(long millis, java.util.TimeZone tz) {
         java.util.Calendar c = java.util.Calendar.getInstance(tz, Locale.US);
         c.setTimeInMillis(millis);
+        if (I18n.zh()) return c.get(java.util.Calendar.YEAR) + "年" + (c.get(java.util.Calendar.MONTH) + 1) + "月"
+                + c.get(java.util.Calendar.DAY_OF_MONTH) + "日";
         return c.get(java.util.Calendar.DAY_OF_MONTH) + " " + ChargingModel.MONTHS[c.get(java.util.Calendar.MONTH)].substring(0, 3)
                 + " " + c.get(java.util.Calendar.YEAR);
     }
@@ -50,6 +53,6 @@ final class UiFormat {
     static String dateTime(long millis, java.util.TimeZone tz) {
         java.util.Calendar c = java.util.Calendar.getInstance(tz, Locale.US);
         c.setTimeInMillis(millis);
-        return date(millis, tz) + String.format(Locale.US, ", %02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE));
+        return date(millis, tz) + String.format(Locale.US, I18n.zh() ? " %02d:%02d" : ", %02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE));
     }
 }

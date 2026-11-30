@@ -91,7 +91,7 @@ final class ChargerPrices {
             }
         }
         for (String code : ChargingCost.CURRENCY.keySet()) {
-            if (p == null || p.forCurrency(code) == null) out.add(new String[] { code, "Other · " + code });
+            if (p == null || p.forCurrency(code) == null) out.add(new String[] { code, I18n.t("Other") + " · " + code });
         }
         return out;
     }
@@ -99,7 +99,8 @@ final class ChargerPrices {
     /** The Region card's one line: country, currency and how many networks have prices. */
     static String regionSummary(ChargerPrices p, String currency) {
         Region r = p == null ? null : p.forCurrency(currency);
-        return r == null ? "Other · " + currency + " · no network list" : label(r) + " · " + r.networks.size() + " public networks";
+        return r == null ? I18n.t("Other") + " · " + currency + " · " + I18n.t("no network list")
+                : label(r) + " · " + I18n.f("%d public networks", r.networks.size());
     }
 
     private static String label(Region r) { return (r.name.isEmpty() ? r.currency : r.name) + " · " + r.currency; }
@@ -167,7 +168,9 @@ final class ChargerPrices {
     /** {@link #kwhTo(Double, Double, double)} from a dataJson() poll; null unless the car stream is connected. */
     static Double kwhTo(JSONObject data, double targetSoc) {
         if (data == null || !Boolean.TRUE.equals(data.opt("streamConnected"))) return null;
-        return kwhTo(ChargingCost.num(data, "soc"), ChargingCost.num(data, "energyWh"), targetSoc);
+        Double wh = ChargingCost.num(data, "energyWh");
+        if (wh == null) wh = ChargingCost.num(data, "energyEstWh"); // Galaxy E5: estimated from the detected pack
+        return kwhTo(ChargingCost.num(data, "soc"), wh, targetSoc);
     }
 
     /** "2026-09-01" as "1 Sep 2026"; empty when not a date. */

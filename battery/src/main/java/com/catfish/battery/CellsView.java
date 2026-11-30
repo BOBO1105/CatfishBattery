@@ -31,10 +31,10 @@ final class CellsView extends View {
     private final DashPathEffect dash;
     private final RectF r = new RectF(), r2 = new RectF(), tileBox = new RectF(), inset = new RectF();
     private CellsModel model;
-    private final CellMotion motion = new CellMotion(CellsModel.CELLS, ValueAnimator.areAnimatorsEnabled(), true);
-    private final float[] lifts = new float[CellsModel.CELLS];
-    private final int[] liftColors = new int[CellsModel.CELLS];
-    private final boolean[] dangers = new boolean[CellsModel.CELLS];
+    private final CellMotion motion = new CellMotion(VehicleProfile.MAX_CELLS, ValueAnimator.areAnimatorsEnabled(), true);
+    private final float[] lifts = new float[VehicleProfile.MAX_CELLS];
+    private final int[] liftColors = new int[VehicleProfile.MAX_CELLS];
+    private final boolean[] dangers = new boolean[VehicleProfile.MAX_CELLS];
     private long now;
 
     CellsView(Context context) {
@@ -51,7 +51,7 @@ final class CellsView extends View {
         front.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         front.setTextAlign(Paint.Align.CENTER);
         front.setLetterSpacing(0.14f);
-        setContentDescription("118 cell voltages in four modules and 12 temperature sensors");
+        setContentDescription(I18n.t("Cell voltages in four modules and the temperature sensors"));
     }
 
     void setModel(CellsModel m) {
@@ -98,7 +98,7 @@ final class CellsView extends View {
         front.setColor(s.muted2);
         c.save();
         c.rotate(-90, stripW / 2, modsBottom / 2);
-        c.drawText("BMS \u00b7 FRONT", stripW / 2, modsBottom / 2 + s.px(6), front);
+        c.drawText(I18n.t("BMS \u00b7 FRONT"), stripW / 2, modsBottom / 2 + s.px(6), front);
         c.restore();
 
         float x0 = stripW + s.px(16), blockW = (w - x0 - rowGap) / 2, blockH = (modsBottom - rowGap) / 2;
@@ -111,10 +111,10 @@ final class CellsView extends View {
         head.setTextSize(s.px(22));
         head.setColor(s.text);
         float base = infoTop + headH - s.px(8);
-        c.drawText("Sensor temperatures", 0, base, head);
+        c.drawText(I18n.t("Sensor temperatures"), 0, base, head);
         small.setTextSize(s.px(19));
         small.setColor(s.muted2);
-        String note = "Collected passively as the vehicle cycles its sensors.";
+        String note = I18n.t("Collected passively as the vehicle cycles its sensors.");
         c.drawText(note, w - small.measureText(note), base, small);
         float tw = (w - gap * 11) / 12;
         for (int i = 0; i < model.sensors.size(); i++) {
@@ -137,12 +137,13 @@ final class CellsView extends View {
         float hx = x + padX + head.measureText(m.name) + s.px(18);
         c.drawText(TextUtils.ellipsize(m.head, small, x + w - padX - hx, TextUtils.TruncateAt.END).toString(), hx, base, small);
         float gy = base + s.px(8) + s.px(10), gw = w - 2 * padX, gh = y + h - padY - gy;
-        float tw = (gw - gap * 9) / 10, th = (gh - gap * 2) / 3;
+        int cols = Math.max(10, (m.tiles.size() + 2) / 3); // 30 / 29 cells: 10 x 3; 34: 12 x 3
+        float tw = (gw - gap * (cols - 1)) / cols, th = (gh - gap * 2) / 3;
         for (int pass = 0; pass < 2; pass++) { // raised tiles last, so they sit over their neighbours
             for (int i = 0; i < m.tiles.size(); i++) {
                 CellsModel.Tile t = m.tiles.get(i);
                 if ((motion.offset(t.cell - 1, now) > LIFTED) != (pass == 1)) continue;
-                float tx = x + padX + (i % 10) * (tw + gap), ty = gy + (i / 10) * (th + gap);
+                float tx = x + padX + (i % cols) * (tw + gap), ty = gy + (i / cols) * (th + gap);
                 r.set(tx, ty, tx + tw, ty + th);
                 movingTile(c, t, r);
             }

@@ -64,7 +64,7 @@ final class HistoryChartView extends View {
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
         palette = UiPalette.of(context);
-        setContentDescription(EMPTY);
+        setContentDescription(I18n.t(EMPTY));
     }
 
     void setData(JSONObject historyData) {
@@ -102,10 +102,10 @@ final class HistoryChartView extends View {
         float left = 3 * textSize, top = textSize, right = getWidth() - 3.5f * textSize;
         float bottom = getHeight() - 1.8f * textSize;
         if (left >= right || top >= bottom || !ChartGeometry.usable(samples)) {
-            setContentDescription(EMPTY);
+            setContentDescription(I18n.t(EMPTY));
             return;
         }
-        setContentDescription(DESCRIPTION);
+        setContentDescription(I18n.t(DESCRIPTION));
         plot = new ChartGeometry.Plot(left, top, right, bottom);
         long start = samples.get(0).time, end = samples.get(samples.size() - 1).time;
         long span = Math.max(1, end - start);
@@ -158,7 +158,7 @@ final class HistoryChartView extends View {
         float middle = plot.y(0, -limit, limit);
         line(zero, left, middle, right, middle);
 
-        SimpleDateFormat format = new SimpleDateFormat(span > 172_800_000 ? "d MMM" : "HH:mm", Locale.getDefault());
+        SimpleDateFormat format = new SimpleDateFormat(span > 172_800_000 ? (I18n.zh() ? "M月d日" : "d MMM") : "HH:mm", I18n.locale());
         // Limit tick density for narrow views and unusually long timestamp spans.
         long maxTicks = Math.max(1, (long) ((right - left) / (4 * paint.getTextSize())));
         long step = ChartGeometry.tickStep(span, maxTicks);
@@ -180,7 +180,7 @@ final class HistoryChartView extends View {
     @Override protected void onDraw(Canvas canvas) {
         canvas.drawColor(palette.surface);
         if (plot == null) {
-            ChartDrawing.text(canvas, paint, EMPTY, getWidth() / 2f, getHeight() / 2f,
+            ChartDrawing.text(canvas, paint, I18n.t(EMPTY), getWidth() / 2f, getHeight() / 2f,
                     palette.muted, Paint.Align.CENTER);
             return;
         }
@@ -234,9 +234,9 @@ final class HistoryChartView extends View {
         if (hit < 0 || hit == selected) return;
         selected = hit;
         ChartGeometry.Sample p = samples.get(hit);
-        tooltipDate = new SimpleDateFormat("EEE d MMM '·' HH:mm", Locale.getDefault()).format(new Date(p.time));
+        tooltipDate = new SimpleDateFormat(I18n.zh() ? "M月d日 EEE '·' HH:mm" : "EEE d MMM '·' HH:mm", I18n.locale()).format(new Date(p.time));
         tooltipReadings = "SOC " + UiFormat.fixed(p.soc, 1, "%") + " · " + UiFormat.fixed(p.kw, 1, " kW")
-                + " · " + UiFormat.fixed(p.temp, 1, "°C") + " · Diff " + UiFormat.fixed(p.diff, 0, " mV");
+                + " · " + UiFormat.fixed(p.temp, 1, "°C") + " · " + I18n.t("Diff") + " " + UiFormat.fixed(p.diff, 0, " mV");
         invalidate();
     }
 

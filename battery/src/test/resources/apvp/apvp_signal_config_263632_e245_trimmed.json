@@ -1,0 +1,850 @@
+[
+ {
+  "id": {
+   "name": "PrpsnHvBattUsgOfChrgTarSOC",
+   "value": 291504192
+  },
+  "module": "ZCUD",
+  "readOnly": false,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "ChrgLidAcSts",
+   "value": 306184600
+  },
+  "module": "ZCUD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "enumDefine": {
+   "name": "DoorSts2",
+   "items": [
+    {
+     "name": "Ukwn ",
+     "value": 0
+    },
+    {
+     "name": "Opend ",
+     "value": 1
+    },
+    {
+     "name": "Clsd ",
+     "value": 2
+    }
+   ]
+  },
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "ChrgLidDCorAcDcSts",
+   "value": 306184601
+  },
+  "module": "ZCUD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "enumDefine": {
+   "name": "DoorSts2",
+   "items": [
+    {
+     "name": "Ukwn ",
+     "value": 0
+    },
+    {
+     "name": "Opend ",
+     "value": 1
+    },
+    {
+     "name": "Clsd ",
+     "value": 2
+    }
+   ]
+  },
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattThermPwrCns",
+   "value": 306184642
+  },
+  "module": "ZCUD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvCabinThermPwrCns",
+   "value": 306184643
+  },
+  "module": "ZCUD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvConvPwrAct",
+   "value": 306184644
+  },
+  "module": "ZCUD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "IsgIDc",
+   "value": 308281800
+  },
+  "module": "ZCUD",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "TotDrvPwrAct",
+   "value": 306184709
+  },
+  "module": "ZCUD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "VehBattUSysU",
+   "value": 308282097
+  },
+  "module": "ZCUD",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "BattSocRaw",
+   "value": 308282149
+  },
+  "module": "ZCUD",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "BattCpEstimdRaw",
+   "value": 306184998
+  },
+  "module": "ZCUD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "DCChaPwrAct",
+   "value": 308282755
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "DCChrgSt",
+   "value": 306185604
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "enumDefine": {
+   "name": "DCChrgrSts",
+   "items": [
+    {
+     "name": "Idle ",
+     "value": 0
+    },
+    {
+     "name": "Prestart ",
+     "value": 1
+    },
+    {
+     "name": "Charging ",
+     "value": 2
+    },
+    {
+     "name": "DCChrgnFltVehSide ",
+     "value": 3
+    },
+    {
+     "name": "DCChrgnFltChrgrSideTempFlt ",
+     "value": 4
+    },
+    {
+     "name": "DCChrgnFltChrgrSideConnectFlt ",
+     "value": 5
+    },
+    {
+     "name": "DCChrgnFltChrgrSideOtherFlt ",
+     "value": 6
+    },
+    {
+     "name": "DCChrgnFltChrgrSideEmgyFlt ",
+     "value": 7
+    },
+    {
+     "name": "DCChrgnFltChrgrSideComFlt ",
+     "value": 8
+    },
+    {
+     "name": "Bookcharging ",
+     "value": 9
+    },
+    {
+     "name": "Shuntdown ",
+     "value": 10
+    },
+    {
+     "name": "Heating ",
+     "value": 11
+    },
+    {
+     "name": "Supercharging ",
+     "value": 12
+    },
+    {
+     "name": "SuperchargingEnd ",
+     "value": 13
+    }
+   ]
+  },
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "DCChrgnHndlSts",
+   "value": 306185605
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "enumDefine": {
+   "name": "OnBdChrgrHndlSts",
+   "items": [
+    {
+     "name": "Disconnected ",
+     "value": 0
+    },
+    {
+     "name": "ConnectedWithoutPower ",
+     "value": 1
+    },
+    {
+     "name": "PowerAvailableButNotActivated ",
+     "value": 2
+    },
+    {
+     "name": "ConnectedWithPower ",
+     "value": 3
+    },
+    {
+     "name": "Init ",
+     "value": 4
+    },
+    {
+     "name": "Fault ",
+     "value": 5
+    }
+   ]
+  },
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattCap",
+   "value": 308282758
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattChrgnTiEstimd",
+   "value": 306185607
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattIDc1",
+   "value": 308282761
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattUDc",
+   "value": 308282763
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "TotSingleChrgEgy",
+   "value": 308282766
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvSysRlyStsHvSysRlySts",
+   "value": 306185617
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "enumDefine": {
+   "name": "HvActvnSts",
+   "items": [
+    {
+     "name": "Open ",
+     "value": 0
+    },
+    {
+     "name": "Clsd ",
+     "value": 1
+    },
+    {
+     "name": "KeepSt ",
+     "value": 2
+    },
+    {
+     "name": "OpenAndReqActvDcha ",
+     "value": 3
+    }
+   ]
+  },
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattSoc",
+   "value": 308282770
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "CellUMax",
+   "value": 308282773
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattVoltMaxSerlNr",
+   "value": 306185622
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "CellUMin",
+   "value": 308282775
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattCellUInfoU1",
+   "value": 306185624
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattCellUInfoU2",
+   "value": 306185625
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattCellUInfoU3",
+   "value": 306185626
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattCellUInfoU4",
+   "value": 306185627
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattCellTNr",
+   "value": 306185635
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattCellTInfoHvBattTSnsrNr",
+   "value": 306185637
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattCellTInfoHvBattSnsrT",
+   "value": 306185642
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattTAvg",
+   "value": 308282796
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattTMax",
+   "value": 308282797
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattTMin",
+   "value": 308282798
+  },
+  "module": "BECM",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "DcDcActvd",
+   "value": 306185738
+  },
+  "module": "CDD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "enumDefine": {
+   "name": "DcDcActvd",
+   "items": [
+    {
+     "name": "NoConversionToLVSide ",
+     "value": 0
+    },
+    {
+     "name": "ConversionToLVSide ",
+     "value": 1
+    }
+   ]
+  },
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "DchaIAct",
+   "value": 308282892
+  },
+  "module": "CDD",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "DchaUAct",
+   "value": 308282894
+  },
+  "module": "CDD",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "IDcDcActHiSide",
+   "value": 308282895
+  },
+  "module": "CDD",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "OnBdChrgrHndlSts1",
+   "value": 306185745
+  },
+  "module": "CDD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "enumDefine": {
+   "name": "OnBdChrgrHndlSts1",
+   "items": [
+    {
+     "name": "Disconnected ",
+     "value": 0
+    },
+    {
+     "name": "ConnectedWithoutPower ",
+     "value": 1
+    },
+    {
+     "name": "PowerAvailableButNotActivated ",
+     "value": 2
+    },
+    {
+     "name": "ConnectedWithPower ",
+     "value": 3
+    },
+    {
+     "name": "DischargeConnectwithoutpowerincar ",
+     "value": 4
+    },
+    {
+     "name": "DischargeConnectwithoutpoweroutcar ",
+     "value": 5
+    },
+    {
+     "name": "DischargeConnectwithpowerincar ",
+     "value": 6
+    },
+    {
+     "name": "DischargeConnectwithpoweroutcar ",
+     "value": 7
+    },
+    {
+     "name": "Init ",
+     "value": 8
+    },
+    {
+     "name": "Fault ",
+     "value": 9
+    },
+    {
+     "name": "NotCompleteConnnected ",
+     "value": 10
+    },
+    {
+     "name": "Reserved0 ",
+     "value": 11
+    },
+    {
+     "name": "Reserved1 ",
+     "value": 12
+    },
+    {
+     "name": "Reserved2 ",
+     "value": 13
+    }
+   ]
+  },
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "OnBdChrgrIAct",
+   "value": 308282898
+  },
+  "module": "CDD",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "OnBdChrgrSt",
+   "value": 306185747
+  },
+  "module": "CDD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "enumDefine": {
+   "name": "ChrgrSts1",
+   "items": [
+    {
+     "name": "Idle ",
+     "value": 0
+    },
+    {
+     "name": "PreStrt ",
+     "value": 1
+    },
+    {
+     "name": "Chrgn ",
+     "value": 2
+    },
+    {
+     "name": "Alrm ",
+     "value": 3
+    },
+    {
+     "name": "Srv ",
+     "value": 4
+    },
+    {
+     "name": "Diagc ",
+     "value": 5
+    },
+    {
+     "name": "Boot ",
+     "value": 6
+    },
+    {
+     "name": "Rstrt ",
+     "value": 7
+    },
+    {
+     "name": "DisChrgn ",
+     "value": 8
+    },
+    {
+     "name": "BookChrgn ",
+     "value": 9
+    },
+    {
+     "name": "Shutdown ",
+     "value": 10
+    },
+    {
+     "name": "Heating ",
+     "value": 11
+    },
+    {
+     "name": "Cooling ",
+     "value": 12
+    }
+   ]
+  },
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "OnBdChrgrUAct",
+   "value": 308282900
+  },
+  "module": "CDD",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "IDcDcActLoSideIDcDcActLoSide",
+   "value": 308282906
+  },
+  "module": "CDD",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "DischrgPwrExceedWarn",
+   "value": 306185755
+  },
+  "module": "CDD",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "enumDefine": {
+   "name": "Normalwarning",
+   "items": [
+    {
+     "name": "Normal ",
+     "value": 0
+    },
+    {
+     "name": "Warning ",
+     "value": 1
+    }
+   ]
+  },
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "IsgUDc",
+   "value": 308282934
+  },
+  "module": "XCU",
+  "readOnly": true,
+  "valueType": 6291456,
+  "notifyMode": 0,
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "HvBattFullChrgCaution",
+   "value": 306185786
+  },
+  "module": "XCU",
+  "readOnly": true,
+  "valueType": 4194304,
+  "notifyMode": 0,
+  "enumDefine": {
+   "name": "OnOff1",
+   "items": [
+    {
+     "name": "Off ",
+     "value": 0
+    },
+    {
+     "name": "On ",
+     "value": 1
+    }
+   ]
+  },
+  "description": ""
+ },
+ {
+  "id": {
+   "name": "PA_HvBattCellUIInfo_Res",
+   "value": 309332738
+  },
+  "module": "HvBattCellUIInfo",
+  "readOnly": true,
+  "valueType": 7340032,
+  "notifyMode": 0,
+  "structDefine": {
+   "name": "PAUInt8ArrayFuncType24",
+   "fields": [
+    {
+     "name": "availability",
+     "arrayLen": 0,
+     "type": 4,
+     "desc": ""
+    },
+    {
+     "name": "data",
+     "arrayLen": 24,
+     "type": 0,
+     "desc": ""
+    },
+    {
+     "name": "format",
+     "arrayLen": 0,
+     "type": 4,
+     "desc": ""
+    },
+    {
+     "name": "status",
+     "arrayLen": 0,
+     "type": 4,
+     "desc": ""
+    }
+   ]
+  },
+  "description": ""
+ }
+]

@@ -143,30 +143,33 @@ final class SettingsForm {
 
     /** The Auto reset line: the next date comes from the app after a save; before that the change is pending. */
     String nextResetText(JSONObject saved, Long nextReset, TimeZone tz) {
-        if ("off".equals(resetMode)) return "Off";
+        if ("off".equals(resetMode)) return I18n.t("Off");
         boolean same = saved != null && resetMode.equals(saved.optString("resetMode"))
                 && resetDay == saved.optInt("resetDay") && (!"months".equals(resetMode) || resetMonths == saved.optInt("resetMonths"));
-        if (!same) return "Next date shows after Save";
-        if (nextReset == null) return "Scheduled";
+        if (!same) return I18n.t("Next date shows after Save");
+        if (nextReset == null) return I18n.t("Scheduled");
         Calendar c = ChargingModel.cal(nextReset, tz);
+        if (I18n.zh()) return "下次：" + UiFormat.date(nextReset, tz);
         return "Next: " + c.get(Calendar.DAY_OF_MONTH) + " " + ChargingModel.MONTHS[c.get(Calendar.MONTH)].substring(0, 3)
                 + " " + c.get(Calendar.YEAR);
     }
 
     /** One line for the Settings summary card: how many chargers and which are the AC / DC defaults. */
     String chargersSummary() {
-        String count = chargers.size() + (chargers.size() == 1 ? " charger" : " chargers");
+        String count = I18n.zh() ? chargers.size() + " 个充电桩" : chargers.size() + (chargers.size() == 1 ? " charger" : " chargers");
         String acName = chargerName(ac), dcName = chargerName(dc);
-        return ac.equals(dc) ? count + " · " + acName + " for AC and DC" : count + " · AC " + acName + " · DC " + dcName;
+        return ac.equals(dc) ? count + " · " + I18n.f("%s for AC and DC", acName) : count + " · AC " + acName + " · DC " + dcName;
     }
 
     String prefsSummary() {
-        return currency + " · loss " + orZero(lossAc) + " / " + orZero(lossDc) + " % · alert "
-                + (alertSoc == 0 ? "off" : alertSoc + " %");
+        return currency + " · " + I18n.t("loss") + " " + orZero(lossAc) + " / " + orZero(lossDc) + " % · " + I18n.t("alert") + " "
+                + (alertSoc == 0 ? I18n.t("off") : alertSoc + " %");
     }
 
     String totalsSummary() {
-        if ("off".equals(resetMode)) return "Auto reset off";
+        if ("off".equals(resetMode)) return I18n.t("Auto reset off");
+        if (I18n.zh()) return "自动清零：" + ("months".equals(resetMode) ? "每 " + resetMonths + " 个月" : "每月")
+                + "，" + (resetDay >= 31 ? "月末" : resetDay + " 日");
         String day = resetDay >= 31 ? "last day" : "day " + resetDay;
         return "Auto reset " + ("months".equals(resetMode) ? "every " + resetMonths + " months" : "monthly") + ", " + day;
     }

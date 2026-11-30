@@ -29,8 +29,8 @@ final class StatusFacts {
     final boolean regenReal;
     final String legendVmin, legendVmax, legendTmin, legendTmax;
 
-    private StatusFacts(Integer vMax, Integer vMin, Integer tMax, Integer tMin, int cells, int sensors,
-                        JSONObject totals, JSONObject settings, TimeZone zone) {
+    private StatusFacts(Integer vMax, Integer vMin, Integer tMax, Integer tMin, int cells, int sensors, int cellTotal,
+                        int sensorTotal, JSONObject totals, JSONObject settings, TimeZone zone) {
         Integer delta = vMax != null && vMin != null && vMax >= vMin ? vMax - vMin : null;
         cellMax = StatusFormat.whole(vMax, " mV");
         cellMin = StatusFormat.whole(vMin, " mV");
@@ -46,8 +46,8 @@ final class StatusFacts {
         legendVmax = cellMax;
         legendTmin = tempMin;
         legendTmax = tempMax;
-        cellCount = cells + "/" + CellsModel.CELLS + " cells";
-        sensorCount = sensors + "/" + CellsModel.SENSORS + " sensors";
+        cellCount = cells + "/" + cellTotal + " " + I18n.t("cells");
+        sensorCount = sensors + "/" + sensorTotal + " " + I18n.t("sensors");
 
         Double usedWh = num(totals, "usedWh"), chargedWh = num(totals, "chargedWh"), regenWh = num(totals, "regenWh");
         used = StatusFormat.kwh(usedWh);
@@ -63,7 +63,7 @@ final class StatusFacts {
             driveCost = (usedWh - regenWh) / 1000 / (1 - (Double.isNaN(loss) ? 0 : loss) / 100) * rate;
         }
         cost = StatusFormat.money(driveCost, symbol);
-        costNote = rate != null && rate > 0 ? StatusFormat.rate(rate, symbol) : "no price set";
+        costNote = rate != null && rate > 0 ? StatusFormat.rate(rate, symbol) : I18n.t("no price set");
         Double s = num(totals, "since");
         since = StatusFormat.since(s == null ? 0 : s.longValue(), zone);
     }
@@ -89,7 +89,10 @@ final class StatusFacts {
             if (tMin == null || v < tMin) tMin = v;
         }
         JSONObject settings = settingsData == null ? null : settingsData.optJSONObject("settings");
-        return new StatusFacts(max, min, tMax, tMin, cells.size(), temps.size(), data.optJSONObject("totals"), settings, zone);
+        int sensorTotal = data.optInt("expectedCellTempCount", CellsModel.SENSORS);
+        if (sensorTotal < 1 || sensorTotal > CellsModel.SENSORS) sensorTotal = CellsModel.SENSORS;
+        return new StatusFacts(max, min, tMax, tMin, cells.size(), temps.size(), SchematicData.cellCount(data), sensorTotal,
+                data.optJSONObject("totals"), settings, zone);
     }
 
     /** The AC (home) charger's rate: its off-peak price when it bills by time of use. */

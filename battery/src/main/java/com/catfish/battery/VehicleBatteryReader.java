@@ -227,7 +227,7 @@ public final class VehicleBatteryReader {
             Double dcdcActive = reading(floats, integers, DCDC_ACTIVE, 0d, 255d);
             Double dcChargeState = reading(floats, integers, DC_CHARGE_STATE, 0d, 255d);
             return new Snapshot(true, soc, source, range, rangeStatus, rangeSource,
-                    reading(floats, integers, ENERGY_WH, 0d, 200000d),
+                    packEnergy(reading(floats, integers, ENERGY_WH, 0d, 200000d), soc),
                     reading(floats, integers, BATTERY_TEMP, -40d, 120d), battVoltage, battCurrent,
                     powerKw(battVoltage, battCurrent), cellMax, cellMin, cellSnapshot(), analyzing,
                     analysisStartedAtMs, lastCellUpdateAtMs, cellPayloadCount, lastCellPayloadLength,
@@ -251,6 +251,22 @@ public final class VehicleBatteryReader {
         }
     }
 
+    /**
+     * The car's pack energy (Wh); null when it does not report one. The Galaxy E5 keeps EV_BATTERY_LEVEL at 0.0 with
+     * any SOC (EVCC logs, 2026-11), so a zero with a SOC above 1 % means "not reported", never an empty pack.
+     */
+    /** Usable energy left from the SOC and the detected pack (shown with "≈"); null without a SOC or a known pack. */
+    static Double estimatedEnergyWh(Double soc) {
+        VehicleProfile.Pack pack = VehicleProfile.pack();
+        if (soc == null || pack == null) return null;
+        return pack.whPerSoc() * soc;
+    }
+
+    static Double packEnergy(Double wh, Double soc) {
+        if (wh == null) return null;
+        return wh <= 0 && (soc == null || soc > 1) ? null : wh;
+    }
+
     private synchronized void ensureClient() {
         if (observer != null) return;
         observer = VhalStream.shared();
@@ -263,6 +279,7 @@ public final class VehicleBatteryReader {
         if (!isTrackedScalar(propertyId)) return;
         double value = floating ? floatValue.doubleValue() : integerValue.doubleValue();
         if (Double.isFinite(value)) {
+            if (propertyId == HV_BATT_CAP) VehicleProfile.observeCapacity(value);
             observedScalars.put(propertyId, value);
             observedAtMs.put(propertyId, System.currentTimeMillis());
             if (loggedScalarProperties.add(propertyId))
@@ -350,7 +367,9 @@ public final class VehicleBatteryReader {
     }
 
     private synchronized void acceptCellArray(int[] raw) {
-        List<CellSample> decoded = decodeCellSamples(raw);
+        DecodedCells struct = decodeCells(raw);
+        if (struct.cellCount > 0) VehicleProfile.observeCells(struct.cellCount);
+        List<CellSample> decoded = struct.cells;
         cellPayloadCount++;
         lastCellPayloadLength = raw == null ? 0 : raw.length;
         if (decoded.isEmpty()) {
@@ -370,7 +389,7 @@ public final class VehicleBatteryReader {
         if (observedCells.size() != previousCount || cellPayloadCount == 1)
             Log.i(TAG, "Cell struct received: " + lastCellPayloadLength + " integers, decoded " +
                     decoded.size() + " records, total " + observedCells.size() + "/" +
-                    EXPECTED_CELL_COUNT);
+                    VehicleProfile.cellCount());
     }
 
     private synchronized List<CellSample> cellSnapshot() {
@@ -382,27 +401,46 @@ public final class VehicleBatteryReader {
     }
 
     /** Decodes the observed 24-byte payload: valid, U1, U2, U3, U4 high, U4 low. */
-    static List<CellSample> decodeCellSamples(int[] raw) {
-        ArrayList<CellSample> best = new ArrayList<>();
+    /**
+     * PA_HvBattCellUIInfo_Res: records of six bytes {valid, frame, frames, number, value high, value low}; value =
+     * 13 bits of mV (the low 3 bits are flags). frames = cells + 3 on every record. Frame 0 carries the cell count in
+     * number (and the pack voltage in 0.1 V), frame 1 the highest cell (number, mV), frame 2 the lowest, frame 3.. the
+     * cells, number = frame - 2. Checked on 468 records from EX5 and Galaxy E5 logs (116 / 118 / 134 cells).
+     * Until 1.6.6 the frame was read as the cell number: cells 1-2 showed the max/min record and the last two were lost.
+     */
+    static List<CellSample> decodeCellSamples(int[] raw) { return decodeCells(raw).cells; }
+
+    static final class DecodedCells {
+        final List<CellSample> cells = new ArrayList<>();
+        /** From frame 0, else frames - 3 of any valid record; 0 when unknown. */
+        int cellCount;
+    }
+
+    static DecodedCells decodeCells(int[] raw) {
+        DecodedCells best = new DecodedCells();
         if (raw == null || raw.length < 6) return best;
         int lastOffset = Math.min(5, raw.length - 6);
         for (int offset = 0; offset <= lastOffset; offset++) {
-            ArrayList<CellSample> candidate = new ArrayList<>();
+            DecodedCells candidate = new DecodedCells();
+            int records = 0;
             for (int i = offset; i + 5 < raw.length; i += 6) {
-                int valid = byteValue(raw[i]);
-                int cell = byteValue(raw[i + 1]);
-                int u2 = byteValue(raw[i + 2]);
-                int u3 = byteValue(raw[i + 3]);
-                int high = byteValue(raw[i + 4]);
-                int low = byteValue(raw[i + 5]);
-                if (valid < 0 || cell < 0 || u2 < 0 || u3 < 0 || high < 0 || low < 0) continue;
-                int packed = (high << 8) | low;
-                int millivolts = packed >>> 3;
-                if (valid == 1 && cell >= 1 && cell <= EXPECTED_CELL_COUNT &&
-                        millivolts >= 2000 && millivolts <= 5000)
-                    candidate.add(new CellSample(cell, u2, u3, millivolts, packed & 7));
+                int valid = byteValue(raw[i]), frame = byteValue(raw[i + 1]), frames = byteValue(raw[i + 2]);
+                int number = byteValue(raw[i + 3]), high = byteValue(raw[i + 4]), low = byteValue(raw[i + 5]);
+                if (valid != 1 || frame < 0 || frames < 4 || number < 0 || high < 0 || low < 0 || frame >= frames) continue;
+                int cells = frames - 3;
+                if (cells > VehicleProfile.MAX_CELLS) continue;
+                records++;
+                int packed = (high << 8) | low, millivolts = packed >>> 3;
+                if (frame == 0) {
+                    if (number == cells) candidate.cellCount = cells;
+                    continue;
+                }
+                if (candidate.cellCount == 0) candidate.cellCount = cells;
+                if (frame < 3 || number != frame - 2 || number > cells) continue; // 1 = highest, 2 = lowest
+                if (millivolts >= 2000 && millivolts <= 5000)
+                    candidate.cells.add(new CellSample(number, frames, frame, millivolts, packed & 7));
             }
-            if (candidate.size() > best.size()) best = candidate;
+            if (records > 0 && (candidate.cells.size() > best.cells.size() || best.cellCount == 0)) best = candidate;
         }
         return best;
     }
@@ -503,7 +541,7 @@ public final class VehicleBatteryReader {
             this.cellMaxV = cellMaxV; this.cellMinV = cellMinV;
             this.cells = cells;
             this.analyzing = analyzing;
-            this.analysisComplete = cells.size() >= EXPECTED_CELL_COUNT;
+            this.analysisComplete = cells.size() >= VehicleProfile.cellCount();
             this.analysisStartedAtMs = analysisStartedAtMs;
             this.lastCellUpdateAtMs = lastCellUpdateAtMs;
             this.cellPayloadCount = cellPayloadCount;
@@ -525,12 +563,14 @@ public final class VehicleBatteryReader {
                     ",\"socSource\":\"" + socSource + "\",\"rangeKm\":" + number(rangeKm) +
                     ",\"rangeStatus\":" + rangeStatus + ",\"rangeSource\":\"" + rangeSource + "\"" +
                     ",\"energyWh\":" + number(energyWh) +
+                    ",\"energyEstWh\":" + number(energyWh != null ? null : estimatedEnergyWh(soc)) +
                     ",\"batteryTempC\":" + number(batteryTempC) +
                     ",\"battVoltageV\":" + number(battVoltageV) +
                     ",\"battCurrentA\":" + number(battCurrentA) +
                     ",\"battPowerKw\":" + number(battPowerKw) +
                     ",\"cellMaxV\":" + number(cellMaxV) + ",\"cellMinV\":" + number(cellMinV) +
-                    ",\"expectedCellCount\":" + EXPECTED_CELL_COUNT +
+                    ",\"expectedCellCount\":" + VehicleProfile.cellCount() +
+                    ",\"vehicle\":" + VehicleProfile.json() +
                     ",\"analyzing\":" + analyzing + ",\"analysisComplete\":" + analysisComplete +
                     ",\"analysisStartedAtMs\":" + analysisStartedAtMs +
                     ",\"lastCellUpdateAtMs\":" + lastCellUpdateAtMs +
@@ -540,7 +580,7 @@ public final class VehicleBatteryReader {
                     ",\"battTempMaxC\":" + number(battTempMaxC) + ",\"battTempMinC\":" + number(battTempMinC) +
                     ",\"battTempAvgC\":" + number(battTempAvgC) + ",\"lvBatteryV\":" + number(lvBatteryV) +
                     ",\"socRaw\":" + number(socRaw) +
-                    ",\"expectedCellTempCount\":" + EXPECTED_CELL_TEMP_COUNT +
+                    ",\"expectedCellTempCount\":" + VehicleProfile.sensorCount() +
                     ",\"cellTempCount\":" + cellTempCount + ",\"cellTemps\":" + cellsJson(cellTemps) +
                     ",\"dcdcOn\":" + dcdcOn + ",\"dcdcHiA\":" + number(dcdcHiA) + ",\"dcdcLoA\":" + number(dcdcLoA) +
                     ",\"dcChargeState\":" + dcChargeState + ",\"dcChargeKw\":" + number(dcChargeKw) +

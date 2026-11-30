@@ -129,10 +129,18 @@ public final class SchematicGeometry {
                 new Face(d,c,iso(x+w,y+h,z),iso(x,y+h,z)), new Face(a,b,c,d));
     }
 
-    static List<Box> solids() {
+    static List<Box> solids() { return solids(118); }
+
+    /**
+     * The BMS block and the cells in four modules: P1 back-left, P4 back-right, P2 front-left, P3 front-right. Cell
+     * ranges follow {@link VehicleProfile#modules(int)} (118 = 30 30 29 29, 116 = 29 x 4, 134 = 34 34 33 33); the
+     * module outlines stay where they are and the cells get narrower. Positions are illustrative.
+     */
+    static List<Box> solids(int cells) {
         List<Box> boxes = new ArrayList<>();
         boxes.add(box(0,0,0,12,54,180,42));
-        for (int[] module : new int[][]{{62,0,1,30},{216,0,90,29},{62,94,31,30},{216,94,61,29}}) {
+        int[] size = VehicleProfile.modules(cells), start = VehicleProfile.moduleStarts(cells);
+        for (int[] module : new int[][]{{62,0,start[0],size[0]},{216,0,start[3],size[3]},{62,94,start[1],size[1]},{216,94,start[2],size[2]}}) {
             float width = 146f / module[3];
             for (int k = 0; k < module[3]; k++) {
                 boxes.add(box(module[2]+k,module[0]+k*width,module[1],12,width-.4f,86,32));

@@ -43,10 +43,12 @@ final class SettingsPage extends FrameLayout {
     private static final String TAG = "CatfishBattery";
 
     private final ChargingUi ui;
-    private static final String[] SECTIONS = { "Region", "Preferences", "Chargers & prices", "Totals & reset", "Update", "About" };
-    private static final String[] ICONS = { "\uD83C\uDF0F", "\u2699\uFE0E", "\u26A1\uFE0E", "\u21BB", "\u2B07\uFE0E", "i" };
+    private static final String[] SECTIONS = { "Vehicle & language", "Region", "Preferences", "Chargers & prices", "Totals & reset", "Update", "About" };
+    private static final String[] ICONS = { "\uD83D\uDE97", "\uD83C\uDF0F", "\u2699\uFE0E", "\u26A1\uFE0E", "\u21BB", "\u2B07\uFE0E", "i" };
+    // summary slots, in SECTIONS order
+    private static final int S_VEHICLE = 0, S_REGION = 1, S_PREFS = 2, S_CHARGERS = 3, S_TOTALS = 4, S_UPDATE = 5, S_ABOUT = 6;
 
-    private final LinearLayout chargersBox, prefs, totals, region, pricesBox, update;
+    private final LinearLayout chargersBox, prefs, totals, region, pricesBox, update, vehicle;
     private TextView chargersNote;
     private final View[] items = new View[SECTIONS.length], panes;
     private final TextView[] summaries = new TextView[SECTIONS.length];
@@ -115,7 +117,8 @@ final class SettingsPage extends FrameLayout {
         region = ui.column();
         pricesBox = ui.column();
         update = ui.column();
-        panes = new View[] { region, prefs, chargers, totals, update, about() };
+        vehicle = ui.column();
+        panes = new View[] { vehicle, region, prefs, chargers, totals, update, about() };
         for (View p : panes) sections.addView(p, ChargingUi.fillWidth());
 
         // save bar
@@ -134,7 +137,8 @@ final class SettingsPage extends FrameLayout {
         setState("Loading…", ui.muted);
         saveEnabled(false);
         buildUpdate();
-        ChargingUi.set(summaries[5], "v" + BuildConfig.VERSION_NAME + " · built " + UiFormat.date(BuildConfig.BUILD_TIME, TimeZone.getDefault()));
+        buildVehicle();
+        ChargingUi.set(summaries[S_ABOUT], "v" + BuildConfig.VERSION_NAME + " · " + I18n.t("built") + " " + UiFormat.date(BuildConfig.BUILD_TIME, TimeZone.getDefault()));
         show(0);
     }
 
@@ -160,7 +164,7 @@ final class SettingsPage extends FrameLayout {
         TextView chevron = ui.text(34, ui.muted, 400);
         ChargingUi.set(chevron, "›");
         row.addView(chevron);
-        row.setContentDescription(title);
+        row.setContentDescription(I18n.t(title));
         return row;
     }
 
@@ -177,10 +181,10 @@ final class SettingsPage extends FrameLayout {
 
     private void summaries() {
         if (form == null) return;
-        ChargingUi.set(summaries[0], ChargerPrices.regionSummary(prices, form.currency));
-        ChargingUi.set(summaries[1], form.prefsSummary());
-        ChargingUi.set(summaries[2], form.chargersSummary());
-        ChargingUi.set(summaries[3], form.totalsSummary());
+        ChargingUi.set(summaries[S_REGION], ChargerPrices.regionSummary(prices, form.currency));
+        ChargingUi.set(summaries[S_PREFS], form.prefsSummary());
+        ChargingUi.set(summaries[S_CHARGERS], form.chargersSummary());
+        ChargingUi.set(summaries[S_TOTALS], form.totalsSummary());
     }
 
     private void saveEnabled(boolean on) {
@@ -249,21 +253,21 @@ final class SettingsPage extends FrameLayout {
         if (form == null) return;
         ChargerPrices.Region r = prices == null ? null : prices.forCurrency(form.currency);
         if (r == null) {
-            TextView none = hint("No public network list for " + form.currency + " yet; add your chargers by hand.");
+            TextView none = hint(I18n.f("No public network list for %s yet; add your chargers by hand.", form.currency));
             pricesBox.addView(none);
             return;
         }
         String updated = ChargerPrices.dateText(prices.updated);
-        pricesBox.addView(h3("Public charging · " + r.name,
-                (updated.isEmpty() ? "" : "Updated " + updated + " · ") + (pricesOnline ? "online copy" : "offline copy")
-                        + ". Tap Add to make one your charger, then Save."));
+        pricesBox.addView(h3(I18n.t("Public charging") + " · " + r.name,
+                (updated.isEmpty() ? "" : I18n.t("Updated") + " " + updated + " · ") + I18n.t(pricesOnline ? "online copy" : "offline copy")
+                        + I18n.t(". Tap Add to make one your charger, then Save.")));
         double loss = SettingsForm.priceOf(form.lossDc);
         Double kwh = ChargerPrices.kwhTo(live, 80);
         Double soc = live == null ? null : ChargingCost.num(live, "soc");
         String basis = kwh == null ? "Cost to 80 % needs the car's live SOC and pack energy."
-                : kwh == 0 ? "The pack is at " + UiFormat.fixed(soc, 0, " %") + ", already at 80 % or more."
-                : "Cost to 80 %: " + UiFormat.fixed(kwh, 1, " kWh") + " from " + UiFormat.fixed(soc, 0, " %")
-                        + (loss > 0 ? ", DC loss " + SettingsForm.shown(loss) + " % added." : ".");
+                : kwh == 0 ? I18n.f("The pack is at %s, already at 80 %% or more.", UiFormat.fixed(soc, 0, " %"))
+                : I18n.f("Cost to 80 %%: %s from %s", UiFormat.fixed(kwh, 1, " kWh"), UiFormat.fixed(soc, 0, " %"))
+                        + (loss > 0 ? I18n.f(", DC loss %s %% added.", SettingsForm.shown(loss)) : I18n.zh() ? "。" : ".");
         TextView note = hint(r.peakHours.isEmpty() ? basis : r.peakHours + ". " + basis);
         note.setPadding(0, 0, 0, ui.dp(8));
         pricesBox.addView(note);
@@ -281,11 +285,12 @@ final class SettingsPage extends FrameLayout {
         TextView name = ui.text(24, ui.text, 700);
         ChargingUi.set(name, n.detail.isEmpty() ? n.brand : n.brand + " · " + n.detail);
         text.addView(name);
-        String from = n.from ? "from " : "";
-        String rate = n.tou ? from + rate(n.peak) + " on-peak · " + rate(n.offPeak) + " off-peak" : from + rate(n.price);
+        String from = n.from ? I18n.t("from") + " " : "";
+        String rate = n.tou ? from + rate(n.peak) + " " + I18n.t("on-peak") + " · " + rate(n.offPeak) + " " + I18n.t("off-peak") : from + rate(n.price);
+        String to80 = "  ·  " + I18n.t("to 80 %") + " ";
         String cost = kwh == null ? "" : n.tou
-                ? "  ·  to 80 % " + money.money(ChargerPrices.cost(kwh, n.peak, loss)) + " / " + money.money(ChargerPrices.cost(kwh, n.offPeak, loss))
-                : "  ·  to 80 % " + money.money(ChargerPrices.cost(kwh, n.price, loss));
+                ? to80 + money.money(ChargerPrices.cost(kwh, n.peak, loss)) + " / " + money.money(ChargerPrices.cost(kwh, n.offPeak, loss))
+                : to80 + money.money(ChargerPrices.cost(kwh, n.price, loss));
         TextView price = ui.text(22, ui.accent2, 600);
         price.setPadding(0, ui.dp(4), 0, 0);
         ChargingUi.set(price, rate + cost);
@@ -297,7 +302,7 @@ final class SettingsPage extends FrameLayout {
         text.addView(source);
         row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button add = ui.button("+ Add", 22, false);
-        add.setContentDescription("Add " + n.chargerName() + " as a charger");
+        add.setContentDescription(I18n.f("Add %s as a charger", n.chargerName()));
         add.setOnClickListener(v -> addFromNetwork(n));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(76));
         lp.leftMargin = ui.dp(16);
@@ -324,7 +329,7 @@ final class SettingsPage extends FrameLayout {
         binding = false;
         markDefaults();
         changed();
-        Toast.makeText(getContext(), "Added " + c.name + " to Chargers & prices. Tap Save to keep it.", Toast.LENGTH_SHORT).show();
+        Toast.makeText(getContext(), I18n.f("Added %s to Chargers & prices. Tap Save to keep it.", c.name), Toast.LENGTH_SHORT).show();
     }
 
     private TextView hint(String text) {
@@ -347,7 +352,7 @@ final class SettingsPage extends FrameLayout {
             post(() -> {
                 checking = false;
                 if (fresh != null) releases = fresh;
-                else if (force) Toast.makeText(getContext(), "Could not reach GitHub", Toast.LENGTH_SHORT).show();
+                else if (force) Toast.makeText(getContext(), I18n.t("Could not reach GitHub"), Toast.LENGTH_SHORT).show();
                 buildUpdate();
             });
         });
@@ -365,7 +370,7 @@ final class SettingsPage extends FrameLayout {
                 UpdateInstaller.install(getContext(), release, step -> post(() -> { installState = step; buildUpdate(); }));
             } catch (java.io.IOException | RuntimeException e) {
                 String why = e.getMessage() == null ? e.toString() : e.getMessage();
-                post(() -> { installing = false; installFailed = true; installState = "Install failed: " + why; buildUpdate(); });
+                post(() -> { installing = false; installFailed = true; installState = I18n.t("Install failed:") + " " + why; buildUpdate(); });
             }
         });
     }
@@ -373,7 +378,7 @@ final class SettingsPage extends FrameLayout {
     private void buildUpdate() {
         update.removeAllViews();
         String installed = BuildConfig.VERSION_NAME;
-        ChargingUi.set(summaries[4], checking && releases == null ? "Checking… · you have " + installed : UpdateCheck.summary(releases, installed));
+        ChargingUi.set(summaries[S_UPDATE], checking && releases == null ? I18n.f("Checking… · you have %s", installed) : UpdateCheck.summary(releases, installed));
         update.addView(h3("Update", "Latest releases of Catfish Battery on GitHub. Install updates in place: settings and history stay."));
         UpdateCheck.Release latest = UpdateCheck.latest(releases);
         boolean available = latest != null && UpdateCheck.newer(latest.version, installed);
@@ -382,16 +387,16 @@ final class SettingsPage extends FrameLayout {
         top.setGravity(Gravity.TOP);
         LinearLayout status = ui.column();
         TextView big = ui.text(34, available ? ui.good : ui.text, 700);
-        ChargingUi.set(big, latest == null ? (checking ? "Checking…" : "Not checked") : available ? latest.version + " available" : "Up to date");
+        ChargingUi.set(big, latest == null ? I18n.t(checking ? "Checking…" : "Not checked") : available ? I18n.f("%s available", latest.version) : I18n.t("Up to date"));
         status.addView(big);
         TextView small = ui.text(21, ui.muted, 400);
         small.setPadding(0, ui.dp(8), 0, ui.dp(18));
-        ChargingUi.set(small, "Installed " + installed + " (build " + BuildConfig.VERSION_CODE + ")"
-                + (latest == null ? (checking ? "" : " · GitHub not reached") : " · latest " + latest.version + (latest.date.isEmpty() ? "" : ", " + latest.date)));
+        ChargingUi.set(small, I18n.f("Installed %s (build %d)", installed, BuildConfig.VERSION_CODE)
+                + (latest == null ? (checking ? "" : " · " + I18n.t("GitHub not reached")) : " · " + I18n.t("latest") + " " + latest.version + (latest.date.isEmpty() ? "" : ", " + latest.date)));
         status.addView(small);
         LinearLayout actions = ui.row();
         if (available && latest.apkUrl != null) {
-            Button install = ui.button(installing ? "Installing…" : "Install " + latest.version, 22, true);
+            Button install = ui.button(installing ? I18n.t("Installing…") : I18n.t("Install") + " " + latest.version, 22, true);
             install.setEnabled(!installing);
             install.setOnClickListener(v -> install(latest));
             actions.addView(install, ChargingUi.wrap());
@@ -418,7 +423,7 @@ final class SettingsPage extends FrameLayout {
         qr.setImageBitmap(qr(link, 360));
         qr.setBackground(ui.box(0xFFFFFFFF, 0, 14));
         qr.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        qr.setContentDescription("QR code for " + link);
+        qr.setContentDescription(I18n.t("QR code") + " " + link);
         qrBox.addView(qr, new LinearLayout.LayoutParams(ui.dp(200), ui.dp(200)));
         TextView cap = ui.text(18, ui.muted, 400);
         cap.setGravity(Gravity.CENTER);
@@ -470,9 +475,9 @@ final class SettingsPage extends FrameLayout {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.TOP);
         LinearLayout info = ui.column();
-        info.addView(h3("Catfish Battery", "Battery, charging and health for the Geely EX5. Read-only: it never writes to the car."));
-        fact(info, "Vehicle", VehiclePlatform.label(android.os.Build.PRODUCT), false);
-        fact(info, "Version", BuildConfig.VERSION_NAME + " (build " + BuildConfig.VERSION_CODE + ")", false);
+        info.addView(h3("Catfish Battery", "Battery, charging and health for Geely EVs (Galaxy E5, EX5). Read-only: it never writes to the car."));
+        fact(info, "Vehicle", VehicleProfile.model().title() + " (" + android.os.Build.MODEL + " · " + android.os.Build.PRODUCT + ")", false);
+        fact(info, "Version", BuildConfig.VERSION_NAME + " (" + I18n.t("build") + " " + BuildConfig.VERSION_CODE + ")", false);
         fact(info, "Built", UiFormat.dateTime(BuildConfig.BUILD_TIME, TimeZone.getDefault()), false);
         fact(info, "Commit", BuildConfig.GIT_COMMIT, true);
         fact(info, "Signer", signer(), true);
@@ -532,7 +537,7 @@ final class SettingsPage extends FrameLayout {
         qr.setImageBitmap(qr(KOFI_URL, 400));
         qr.setBackground(ui.box(0xFFFFFFFF, 0, 16));
         qr.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
-        qr.setContentDescription("Ko-fi QR code");
+        qr.setContentDescription(I18n.t("Ko-fi QR code"));
         c.addView(qr, new LinearLayout.LayoutParams(ui.dp(260), ui.dp(260)));
         TextView u = ui.text(21, ui.accent, 600);
         u.setPadding(0, ui.dp(14), 0, 0);
@@ -561,6 +566,7 @@ final class SettingsPage extends FrameLayout {
     /** Becoming visible reloads only when nothing is being edited, so unsaved edits stay. */
     void setVisibleNow(boolean visible) {
         if (visible && !dirty && !saving) load();
+        if (visible) buildVehicle();
         if (!visible) clearFocus();
     }
 
@@ -624,7 +630,7 @@ final class SettingsPage extends FrameLayout {
                 saving = false;
                 if (r != null && apply(r)) {
                     idle();
-                    Toast.makeText(getContext(), "Settings saved", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(getContext(), I18n.t("Settings saved"), Toast.LENGTH_SHORT).show();
                 } else {
                     setState("Not saved, try again", ui.danger);
                     saveEnabled(true);
@@ -675,7 +681,7 @@ final class SettingsPage extends FrameLayout {
         LinearLayout main = ui.column();
         EditText name = input(c.name, "Name", false);
         name.setFilters(new InputFilter[] { new InputFilter.LengthFilter(40) });
-        name.setContentDescription("Charger name");
+        name.setContentDescription(I18n.t("Charger name"));
         name.addTextChangedListener(watch(s -> { c.name = s; changed(); }));
         main.addView(name, ChargingUi.fillWidth());
         main.addView(error("charger." + c.id + ".name"));
@@ -719,10 +725,10 @@ final class SettingsPage extends FrameLayout {
 
         Button del = ui.button("✕", 26, false);
         del.setPadding(0, 0, 0, 0);
-        del.setContentDescription("Remove charger");
+        del.setContentDescription(I18n.t("Remove charger"));
         del.setOnClickListener(v -> {
             if (!form.remove(c.id)) {
-                Toast.makeText(getContext(), "Keep at least one charger", Toast.LENGTH_SHORT).show();
+                Toast.makeText(getContext(), I18n.t("Keep at least one charger"), Toast.LENGTH_SHORT).show();
                 return;
             }
             binding = true;
@@ -772,6 +778,63 @@ final class SettingsPage extends FrameLayout {
         return col;
     }
 
+    // ---- Vehicle & language: applied at once, not with Save (they are app settings, not charge settings) ----
+
+    /** Model and pack (auto-detected, or pinned by the driver) and the app language. */
+    private void buildVehicle() {
+        vehicle.removeAllViews();
+        vehicle.addView(h3("Vehicle & language", "The car and its battery pack are detected automatically. Pick one only when the detection is wrong."));
+
+        VehicleProfile.Model[] models = VehicleProfile.Model.values();
+        String[] modelLabels = new String[models.length + 1];
+        modelLabels[0] = I18n.t("Automatic") + " · " + VehicleProfile.detectedModel().title();
+        int modelAt = 0;
+        for (int i = 0; i < models.length; i++) {
+            modelLabels[i + 1] = models[i].title();
+            if (VehicleProfile.modelManual() && VehicleProfile.model() == models[i]) modelAt = i + 1;
+        }
+        VehicleProfile.Pack pinned = VehicleProfile.packManual() ? VehicleProfile.pack() : null;
+        prow(vehicle, "Vehicle model", "Galaxy E5 is code E245; the overseas EX5 shares its platform", spinner(modelLabels, modelAt, i -> {
+            VehicleProfile.save(getContext(), i == 0 ? VehicleProfile.AUTO : models[i - 1].name(),
+                    pinned == null ? VehicleProfile.AUTO : pinned.name());
+            vehicleChanged();
+        }));
+
+        VehicleProfile.Pack[] packs = VehicleProfile.Pack.values();
+        VehicleProfile.Pack detected = VehicleProfile.detectedPack();
+        String[] packLabels = new String[packs.length + 1];
+        packLabels[0] = I18n.t("Automatic") + " · " + (detected != null ? detected.summary()
+                : VehicleProfile.seenCells() > 0 ? VehicleProfile.seenCells() + " " + I18n.t("cells") : I18n.t("waiting for the BMS"));
+        int packAt = 0;
+        for (int i = 0; i < packs.length; i++) {
+            packLabels[i + 1] = packs[i].model.title() + " · " + packs[i].summary();
+            if (pinned == packs[i]) packAt = i + 1;
+        }
+        prow(vehicle, "Battery pack", "From the BMS cell count and capacity (Galaxy E5: 440 / 530 / 610 km)", spinner(packLabels, packAt, i -> {
+            VehicleProfile.save(getContext(), VehicleProfile.modelManual() ? VehicleProfile.model().name() : VehicleProfile.AUTO,
+                    i == 0 ? VehicleProfile.AUTO : packs[i - 1].name());
+            vehicleChanged();
+        }));
+
+        String[] languages = { "中文", "English" };
+        prow(vehicle, "Language", "中文 / English", spinner(languages, I18n.zh() ? 0 : 1, i -> {
+            I18n.save(getContext(), i == 0 ? I18n.ZH : I18n.EN);
+            if (getContext() instanceof BatteryActivity) ((BatteryActivity) getContext()).languageChanged();
+        }));
+        vehicleSummary();
+    }
+
+    private void vehicleChanged() {
+        vehicleSummary();
+        post(this::buildVehicle); // the Automatic rows show the new detection
+    }
+
+    private void vehicleSummary() {
+        VehicleProfile.Pack p = VehicleProfile.pack();
+        ChargingUi.set(summaries[S_VEHICLE], VehicleProfile.model().title() + (p == null ? "" : " · " + p.version)
+                + " · " + (I18n.zh() ? "中文" : "English"));
+    }
+
     private void buildPrefs() {
         prefs.removeAllViews();
         prefs.addView(h3("Preferences", "Cost, budget and alerts."));
@@ -810,10 +873,10 @@ final class SettingsPage extends FrameLayout {
             changed();
         }));
         String[] months = new String[11];
-        for (int m = 2; m <= 12; m++) months[m - 2] = "Every " + m + " months";
+        for (int m = 2; m <= 12; m++) months[m - 2] = I18n.f("Every %d months", m);
         monthsSpinner = spinner(months, form.resetMonths - 2, i -> { form.resetMonths = i + 2; resetShown(); changed(); });
         String[] days = new String[31];
-        for (int d = 1; d <= 31; d++) days[d - 1] = d == 31 ? "Last day" : "Day " + d;
+        for (int d = 1; d <= 31; d++) days[d - 1] = d == 31 ? I18n.t("Last day") : I18n.f("Day %d", d);
         daySpinner = spinner(days, form.resetDay - 1, i -> { form.resetDay = i + 1; resetShown(); changed(); });
         auto.addView(ui.space(12, 1));
         auto.addView(monthsSpinner);
@@ -854,7 +917,7 @@ final class SettingsPage extends FrameLayout {
             final boolean done = ok;
             final String j = json;
             post(() -> {
-                Toast.makeText(getContext(), done ? "Totals reset" : "Reset failed, try again", Toast.LENGTH_SHORT).show();
+                Toast.makeText(getContext(), I18n.t(done ? "Totals reset" : "Reset failed, try again"), Toast.LENGTH_SHORT).show();
                 if (done && j != null) {
                     try { nextReset = new JSONObject(j).isNull("nextReset") ? null : new JSONObject(j).optLong("nextReset"); }
                     catch (JSONException e) { nextReset = null; }
@@ -1017,7 +1080,7 @@ final class SettingsPage extends FrameLayout {
         e.setTextColor(ui.text);
         e.setHintTextColor(ui.muted2);
         e.setSingleLine(true);
-        e.setHint(placeholder);
+        e.setHint(I18n.t(placeholder));
         e.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         // the car's number pad has no decimal point: any non-digit typed is taken as one (SettingsForm.priceText)
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
@@ -1066,7 +1129,9 @@ final class SettingsPage extends FrameLayout {
 
     private Spinner spinner(String[] labels, int selected, IntConsumer onPick) {
         Spinner s = new Spinner(getContext(), Spinner.MODE_DROPDOWN);
-        ArrayAdapter<String> a = new ArrayAdapter<String>(getContext(), android.R.layout.simple_spinner_item, labels) {
+        String[] shown = new String[labels.length];
+        for (int i = 0; i < labels.length; i++) shown[i] = I18n.t(labels[i]);
+        ArrayAdapter<String> a = new ArrayAdapter<String>(getContext(), android.R.layout.simple_spinner_item, shown) {
             @Override public View getView(int position, View convertView, ViewGroup parent) {
                 return style((TextView) super.getView(position, convertView, parent), false);
             }

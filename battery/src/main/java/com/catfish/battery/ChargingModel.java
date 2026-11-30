@@ -27,7 +27,9 @@ final class ChargingModel {
     /** A saved range, or the last 24 hours when there is none or it is unknown. */
     static String range(String saved) { return RANGES.contains(saved) ? saved : "24h"; }
 
-    static String rangeLabel(String range) { return RANGE_LABELS[RANGES.indexOf(range(range))]; }
+    static String rangeLabel(String range) { return I18n.t(RANGE_LABELS[RANGES.indexOf(range(range))]); }
+
+    static final String[] DAYS_ZH = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
 
     /** "Last 24 hours · Tue 17 Nov – Wed 18 Nov": the range, and the days its samples span. */
     static String kicker(String range, JSONArray points, TimeZone tz) {
@@ -46,6 +48,8 @@ final class ChargingModel {
     }
 
     static String day(Calendar c) {
+        if (I18n.zh()) return (c.get(Calendar.MONTH) + 1) + "月" + c.get(Calendar.DAY_OF_MONTH) + "日 "
+                + DAYS_ZH[c.get(Calendar.DAY_OF_WEEK) - 1];
         return DAYS[c.get(Calendar.DAY_OF_WEEK) - 1] + " " + c.get(Calendar.DAY_OF_MONTH) + " "
                 + MONTHS[c.get(Calendar.MONTH)].substring(0, 3);
     }
@@ -79,14 +83,14 @@ final class ChargingModel {
                 hi = ChargingCost.num(st, "socMax"), price = cost.homeRate();
         Double net = out != null && regen != null ? out - regen : null;
         List<Tile> t = new ArrayList<>();
-        t.add(new Tile("Used", kwh(out), "pack → loads", ""));
-        t.add(new Tile("Charged", kwh(in), "charger → pack", ""));
-        t.add(new Tile("Regen", kwh(regen), "braking energy", "good"));
-        t.add(new Tile("Cost", cost.money(cost.driveCost(net)),
-                price != null && price > 0 ? cost.rateText(price) + " · used − regen" : "set prices in Settings", ""));
+        t.add(new Tile(I18n.t("Used"), kwh(out), I18n.t("pack → loads"), ""));
+        t.add(new Tile(I18n.t("Charged"), kwh(in), I18n.t("charger → pack"), ""));
+        t.add(new Tile(I18n.t("Regen"), kwh(regen), I18n.t("braking energy"), "good"));
+        t.add(new Tile(I18n.t("Cost"), cost.money(cost.driveCost(net)),
+                price != null && price > 0 ? cost.rateText(price) + " · " + I18n.t("used − regen") : I18n.t("set prices in Settings"), ""));
         t.add(new Tile("SOC", lo != null && hi != null ? fixed(lo, 0, "") + "–" + fixed(hi, 0, "%") : UiFormat.MISSING,
-                "lowest – highest", ""));
-        t.add(new Tile("Cell diff", fixed(ChargingCost.num(st, "cellDiffMax"), 0, " mV"), "widest spread", ""));
+                I18n.t("lowest – highest"), ""));
+        t.add(new Tile(I18n.t("Cell diff"), fixed(ChargingCost.num(st, "cellDiffMax"), 0, " mV"), I18n.t("widest spread"), ""));
         return t;
     }
 
@@ -158,11 +162,11 @@ final class ChargingModel {
                 peak = ChargingCost.num(s, "peakKw"), c = cost.chargeCost(s, kwh);
         double a = a0 == null ? 0 : a0, z = z0 == null ? a : z0;
         long start = s.optLong("start"), end = s.optLong("end");
-        String sub = s.optBoolean("parked") ? "parked · until " + hm(cal(end, tz)) : UiFormat.duration((end - start) / 60000d);
+        String sub = s.optBoolean("parked") ? I18n.t("parked · until") + " " + hm(cal(end, tz)) : UiFormat.duration((end - start) / 60000d);
         List<String> meta = new ArrayList<>();
         meta.add(fixed(a0, 0, "") + " → " + fixed(z0, 0, " %"));
         meta.add("+" + fixed(kwh, 1, " kWh"));
-        if (peak != null) meta.add(fixed(peak, 0, " kW peak"));
+        if (peak != null) meta.add(fixed(peak, 0, " kW " + I18n.t("peak")));
         return new Row(type == null || type.isEmpty() ? "–" : type.toUpperCase(Locale.ROOT), "ac".equals(type),
                 "dc".equals(type), when(start, false, tz), sub, c == null ? UiFormat.MISSING : cost.money(c),
                 Math.min(a, z), Math.max(a, z), meta);

@@ -190,3 +190,31 @@ Do not resolve signer mismatches by uninstalling or clearing data.
   APVP names, including the PA_HvBattCellTinfo_Res struct, so name resolution covers it; most built-in ids are 1-2 off
   there. Trimmed table: battery/src/test/resources/apvp/signal_config_263924_p145_trimmed.json. Its pack layout (cell
   and sensor counts) is not in the firmware and stays unknown until a live car is read. No EX2 firmware has been seen.
+
+## Galaxy E5, Chinese UI and pack polish (2026-12-01, 1.7.0)
+- Galaxy E5 (银河 E5) is model `E245` (VHAL INFO_MODEL 999722); the overseas EX5 shares Build.PRODUCT antora1000_e245 and
+  reports Build.MODEL "Geely EX5". `E245-A1` and `E06_E245-A2-LITE` are other cars and stay generic (owner). The header
+  shows the car's name and pack ("银河 E5 · 530 km"), never only the code. `VehicleProfile` holds models and packs; add a
+  row there for another car. Settings > Vehicle & language can pin the model or pack; automatic is the default.
+- Packs from the EVCC server logs (read-only, 130 Galaxy E5 logs from 30 cars, 2026-09..11; no VIN kept): 116 cells /
+  133.5 Ah (440 km, 49.52 kWh), 118 / 162.5 Ah (530 km, 60.22 kWh), 134 / 162.5 Ah (610 km; 68.39 kWh is scaled from
+  the 118-cell pack, not a published figure); 12 temperature sensors each. Detected from the cell struct's frame count.
+- Cell struct fix (also EX5): PA_HvBattCellUIInfo_Res records are {valid, frame, frames = cells + 3, number, mV}. Frame 0
+  carries the cell count, 1 the highest cell, 2 the lowest, 3.. the cells (number = frame - 2). Until 1.6.6 the frame was
+  taken as the cell number, so cells 1-2 showed the max/min records, every cell was shifted by two and the last two were
+  never shown. Checked on 468 records from both cars' logs.
+- The Galaxy E5 ships its APVP table as libapvp/apvp_signal_config.json (root), not signal_config.json; without it the
+  app fell back to EX5 ids, which are all different on this firmware (HvBattUDc 308282763 vs 308282803).
+- Galaxy E5 keeps EV_BATTERY_LEVEL at 0.0: a zero pack energy with SOC above 1 % is "not reported". Energy left is then
+  SOC x the detected pack's usable energy, shown with "≈" and the note "按 SOC 与电池包估算"; charges logged without the
+  car's energy use the pack's Wh per SOC % (550 Wh measured on the 60.22 kWh pack, the same 91.3 % share for others).
+- Chinese UI: `I18n.t("English")` looks the text up in `I18nStrings`; the language is saved in app prefs (Chinese when
+  never set) and Android resources follow it through attachBaseContext. Pure-Java models stay testable in English.
+  I18nStringsTest fails the build for a translated literal without Chinese. Night kickers keep normal spacing in Chinese.
+  Unsaved settings default to CNY on the Galaxy E5 (THB elsewhere); saved settings are not changed.
+- Pack polish (owner pointed at EnergyFlow 1.3.61's look, no layout change): a chamfered lit rim on the tray (cyan at
+  night, steel by day), a neon outline and a glass sheen on each module top, a soft day backdrop. Geometry, the 12 sensor
+  anchors, the flow paths and the Cells switch are unchanged; modules split the cells 30/30/29/29 (118), 29 x 4 (116),
+  34/34/33/33 (134). Positions stay illustrative.
+- `am start ... -e page <status|charging|history|health|settings> -e view <schematic|cells>` opens a tab; the emulator
+  sweep uses it where shell taps do not reach the VM.

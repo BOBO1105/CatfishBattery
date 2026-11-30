@@ -56,7 +56,7 @@ final class HealthModel {
         verdict = verdict(latest);
         source = last == null ? "" : SohRecorder.BECM.equals(last.source) ? "BECM" : "canspi";
         kmText = km(latestKm);
-        readAt = last == null ? "" : "read " + date(last.ts, zone, "d MMM yyyy");
+        readAt = last == null ? "" : I18n.t("read") + " " + (I18n.zh() ? UiFormat.date(last.ts, zone) : date(last.ts, zone, "d MMM yyyy"));
 
         firstTs = n == 0 ? now : rows.get(0).ts;
         days = new double[n];
@@ -84,24 +84,24 @@ final class HealthModel {
         enough = n >= 3 && readingDays.size() >= MIN_DAYS && changed;
         perYear = enough ? byTime.slope * YEAR_DAYS : Double.NaN;
         per10kKm = enough ? byKm.slope * 10_000 : Double.NaN;
-        per10kText = Double.isFinite(per10kKm) ? "about " + signed(per10kKm) + " % per 10,000 km" : "";
-        perYearText = Double.isFinite(perYear) ? "about " + signed(perYear) + " % per year" : "";
+        per10kText = Double.isFinite(per10kKm) ? I18n.f("about %s %% per 10,000 km", signed(per10kKm)) : "";
+        perYearText = Double.isFinite(perYear) ? I18n.f("about %s %% per year", signed(perYear)) : "";
         if (Double.isFinite(per10kKm) && per10kKm < 0 && latest > 90 && Double.isFinite(latestKm)) {
             km90 = latestKm + (90 - latest) / byKm.slope;
             String year = Double.isFinite(perYear) && perYear < 0
                     ? " (" + date(now + (long) ((90 - latest) / (perYear / YEAR_DAYS) * DAY), zone, "yyyy") + ")" : "";
-            projection = "At this rate 90 % at about " + km(Math.round(km90 / 1000) * 1000d) + year;
+            projection = I18n.f("At this rate 90 %% at about %s", km(Math.round(km90 / 1000) * 1000d)) + year;
         } else {
             km90 = Double.NaN;
             projection = "";
         }
         collectDays = Math.min(MIN_DAYS, readingDays.size());
         // the trend charts always show their slope; until MIN_DAYS it is a rough figure and says so
-        roughNote = enough ? "" : "rough until " + MIN_DAYS + " days of readings (" + collectDays + " so far)";
-        collecting = collectDays + " of " + MIN_DAYS + " days · " + n
+        roughNote = enough ? "" : I18n.f("rough until %d days of readings (%d so far)", MIN_DAYS, collectDays);
+        collecting = I18n.zh() ? collectDays + " / " + MIN_DAYS + " 天 · " + n + " 条读数" : collectDays + " of " + MIN_DAYS + " days · " + n
                 + (n == 1 ? " reading" : " readings");
         sinceNew = last != null && Double.isFinite(latestKm) && latestKm > 1000 && latest < 100
-                ? "about " + signed((latest - 100) / latestKm * 10_000) + " % per 10,000 km since new" : "";
+                ? I18n.f("about %s %% per 10,000 km since new", signed((latest - 100) / latestKm * 10_000)) : "";
 
         for (int i = table.size() - 1; i >= 0; i--) {
             SohRecorder.Entry e = table.get(i);

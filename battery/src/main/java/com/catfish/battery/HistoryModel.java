@@ -63,18 +63,19 @@ final class HistoryModel {
         Double share = budget > 0 && mc != null ? mc / budget : null;
         Double avg = allCost != null && total > 0 ? allCost / total : null;
         List<Kpi> k = new ArrayList<>();
-        k.add(new Kpi("This month · " + ChargingModel.MONTHS[today.get(Calendar.MONTH)], cost.money(mc),
-                budget > 0 ? "of " + cost.money(budget) : "",
+        k.add(new Kpi(I18n.t("This month") + " · " + (I18n.zh() ? (today.get(Calendar.MONTH) + 1) + "月"
+                : ChargingModel.MONTHS[today.get(Calendar.MONTH)]), cost.money(mc),
+                budget > 0 ? I18n.t("of") + " " + cost.money(budget) : "",
                 budget > 0 ? (share == null ? 0 : (int) Math.min(100, Math.round(share * 100))) : -1,
                 share == null ? "" : budgetTone(share),
                 plural(month.size()) + " · " + kwhText(month.isEmpty() ? null : mk)
-                        + (share != null ? " · " + Math.round(share * 100) + " % of budget" : "")));
-        k.add(new Kpi("Average price", avg != null ? cost.money(avg) : UiFormat.MISSING, avg != null ? "/kWh" : "", -1, "",
-                avg != null ? "with charging losses, all charges" : all.isEmpty() ? "" : "set prices in Settings"));
+                        + (share != null ? " · " + I18n.f("%d %% of budget", Math.round(share * 100)) : "")));
+        k.add(new Kpi(I18n.t("Average price"), avg != null ? cost.money(avg) : UiFormat.MISSING, avg != null ? "/kWh" : "", -1, "",
+                I18n.t(avg != null ? "with charging losses, all charges" : all.isEmpty() ? "" : "set prices in Settings")));
         JSONObject first = all.isEmpty() ? null : all.get(0);
-        k.add(new Kpi("All time", kwhText(all.isEmpty() ? null : total), plural(all.size()), -1, "",
+        k.add(new Kpi(I18n.t("All time"), kwhText(all.isEmpty() ? null : total), plural(all.size()), -1, "",
                 (allCost != null ? cost.money(allCost) + " · " : "")
-                        + (first != null ? "since " + ChargingModel.day(ChargingModel.cal(first.optLong("start"), tz)) : "none yet")));
+                        + (first != null ? I18n.t("since") + " " + ChargingModel.day(ChargingModel.cal(first.optLong("start"), tz)) : I18n.t("none yet"))));
         return k;
     }
 
@@ -150,7 +151,7 @@ final class HistoryModel {
         String pick = ChargingCost.str(s, "charger");
         return new Row(s.optLong("start"), isLive, ChargingCost.str(s, "type"), when(s), sub(s, isLive),
                 ChargingModel.fixed(a0, 0, "") + " → " + ChargingModel.fixed(z0, 0, " %"), Math.min(a, z), Math.max(a, z),
-                "+" + kwhText(ChargingCost.kwhOf(s)), peak == null ? "" : UiFormat.fixed(peak, 0, " kW peak"),
+                "+" + kwhText(ChargingCost.kwhOf(s)), peak == null ? "" : UiFormat.fixed(peak, 0, " kW " + I18n.t("peak")),
                 ch == null ? null : ch.optString("name"), pick == null || pick.isEmpty(),
                 cost.money(cost.chargeCost(s, ChargingCost.kwhOf(s))));
     }
@@ -159,12 +160,12 @@ final class HistoryModel {
 
     /** A parked charge happened between the head unit sleeping and waking: say until when, not a duration. */
     private String sub(JSONObject s, boolean isLive) {
-        if (isLive) return "charging now";
+        if (isLive) return I18n.t("charging now");
         long a = s.optLong("start"), z = s.optLong("end");
         if (!s.optBoolean("parked")) return UiFormat.duration((z - a) / 60000d);
         Calendar ca = ChargingModel.cal(a, tz), cz = ChargingModel.cal(z, tz);
         boolean sameDay = ca.get(Calendar.YEAR) == cz.get(Calendar.YEAR) && ca.get(Calendar.DAY_OF_YEAR) == cz.get(Calendar.DAY_OF_YEAR);
-        return "parked · until " + (sameDay ? "" : ChargingModel.day(cz) + " ") + ChargingModel.hm(cz);
+        return I18n.t("parked · until") + " " + (sameDay ? "" : ChargingModel.day(cz) + " ") + ChargingModel.hm(cz);
     }
 
     /** The charger picker: Default (the AC or DC default from Settings), then every charger with its price. */
@@ -199,8 +200,8 @@ final class HistoryModel {
         String pick = ChargingCost.str(s, "charger");
         if (pick == null) pick = "";
         JSONObject def = cost.defaultCharger(dc);
-        Picker p = new Picker(start, "Charger for " + when(s));
-        p.options.add(new Option("", "Default" + (def != null ? " · " + def.optString("name") : ""), dc ? "DC" : "AC",
+        Picker p = new Picker(start, I18n.t("Charger for") + " " + when(s));
+        p.options.add(new Option("", I18n.t("Default") + (def != null ? " · " + def.optString("name") : ""), dc ? "DC" : "AC",
                 pick.isEmpty()));
         JSONArray list = settingsChargers();
         for (int i = 0; list != null && i < list.length(); i++) {
@@ -219,7 +220,7 @@ final class HistoryModel {
         return k == null ? UiFormat.MISSING : UiFormat.fixed(k, k < 100 ? 1 : 0, " kWh");
     }
 
-    static String plural(int n) { return n + " charge" + (n == 1 ? "" : "s"); }
+    static String plural(int n) { return I18n.zh() ? n + " 次充电" : n + " charge" + (n == 1 ? "" : "s"); }
 
     private double budgetOf() { return Math.max(0, cost.settingsNumber("budget")); }
     private JSONArray settingsChargers() { return cost.settingsChargers(); }

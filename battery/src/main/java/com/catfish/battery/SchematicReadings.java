@@ -58,13 +58,13 @@ final class SchematicReadings {
     }
 
     static String cellTip(int cell, double mv) {
-        return "Cell " + UiFormat.fixed(cell,0,"") + " · "
-                + (Double.isFinite(mv) ? UiFormat.fixed(mv / 1000,3," V") : "waiting");
+        return I18n.t("Cell") + " " + UiFormat.fixed(cell,0,"") + " · "
+                + (Double.isFinite(mv) ? UiFormat.fixed(mv / 1000,3," V") : I18n.t("waiting"));
     }
 
     static String sensorTip(int sensor, String name, double temp) {
         return "T" + UiFormat.fixed(sensor,0,"") + " · " + name + " · "
-                + (Double.isFinite(temp) ? UiFormat.fixed(temp,0," °C") : "not seen yet");
+                + (Double.isFinite(temp) ? UiFormat.fixed(temp,0," °C") : I18n.t("not seen yet"));
     }
 
     /** BECM DID 496D comes in 0.01 % steps, canspi EgyCdn in 0.5 % steps: show only the digits the source has. */
@@ -73,7 +73,7 @@ final class SchematicReadings {
     }
 
     static String chargeNote(double kwh, double minutes) {
-        return UiFormat.fixed(kwh,1," kWh") + " in · " + UiFormat.duration(minutes) + " left";
+        return I18n.f("%s in · %s left",UiFormat.fixed(kwh,1," kWh"),UiFormat.duration(minutes));
     }
 
     /** "391.5 V × 2.7 A = 1.1 kW OUT": the pack's volts times amps, then the power with its direction. */
@@ -108,7 +108,7 @@ final class SchematicReadings {
 
     static String packPower(double watts) {
         double absolute = Math.abs(watts);
-        return UiFormat.power(absolute) + (absolute >= 30 ? watts < 0 ? " IN" : " OUT" : "");
+        return UiFormat.power(absolute) + (absolute >= 30 ? " " + I18n.t(watts < 0 ? "IN" : "OUT") : "");
     }
 
     static double knownLoad(double value) { return Double.isFinite(value) ? Math.max(0,value) : 0; }

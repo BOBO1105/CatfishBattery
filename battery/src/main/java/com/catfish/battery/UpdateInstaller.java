@@ -66,12 +66,12 @@ final class UpdateInstaller {
         if (expected == null) throw new IOException("The release checksum is unreadable");
         File apk = new File(context.getCacheDir(), "update.apk");
         try {
-            progress.accept("Downloading " + release.version + "…");
+            progress.accept(I18n.f("Downloading %s…", release.version));
             byte[] hash = download(release.apkUrl, APK_MAX, apk);
             if (!hex(hash).equals(expected)) throw new IOException("Download does not match the release checksum");
             progress.accept("Checking the signature…");
             checkSigner(context, apk);
-            progress.accept("Installing " + release.version + "… the app restarts by itself");
+            progress.accept(I18n.f("Installing %s… the app restarts by itself", release.version));
             try (LoopbackAdb adb = LoopbackAdb.connect()) {
                 adb.readTimeout(60_000); // adbd answers a big upload's DONE only once it is written
                 adb.push(apk, STAGED, 0644);

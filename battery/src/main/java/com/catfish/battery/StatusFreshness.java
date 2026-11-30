@@ -36,12 +36,12 @@ final class StatusFreshness {
         boolean fresh = connected && have && age < STALE_MS;
         int kind;
         String label;
-        if (fresh) { kind = LIVE; label = "Live"; }
-        else if (connected && lastGood < 0) { kind = OFFLINE; label = "Connecting"; }
-        else if (connected) { kind = STALE; label = "Stale"; }
-        else if (lastGood >= 0) { kind = STALE; label = "Reconnecting"; }
-        else { kind = OFFLINE; label = "No vehicle data"; }
-        String updated = lastGood >= 0 ? "Updated " + StatusFormat.relAge(Math.max(0, age)) : "No data yet";
+        if (fresh) { kind = LIVE; label = I18n.t("Live"); }
+        else if (connected && lastGood < 0) { kind = OFFLINE; label = I18n.t("Connecting"); }
+        else if (connected) { kind = STALE; label = I18n.t("Stale"); }
+        else if (lastGood >= 0) { kind = STALE; label = I18n.t("Reconnecting"); }
+        else { kind = OFFLINE; label = I18n.t("No vehicle data"); }
+        String updated = lastGood >= 0 ? I18n.t("Updated") + " " + StatusFormat.relAge(Math.max(0, age)) : I18n.t("No data yet");
         return new State(kind, label, updated, !fresh, connected && !fresh && lastGood >= 0);
     }
 }

@@ -21,6 +21,8 @@ final class BatteryDataHub {
         if (users++ > 0) return;
         Context app = context.getApplicationContext();
         appContext = app;
+        I18n.init(app);
+        VehicleProfile.init(app);
         reader = new VehicleBatteryReader(app);
         // the gRPC stream never pushes RANGE_REMAINING: read it through CarPropertyManager every 20 s
         reader.setRangeProbe(SohRecorder.carRange(app));
@@ -45,12 +47,12 @@ final class BatteryDataHub {
 
     /** The charge alert: a toast over whatever is on screen, and a notification that stays until read. */
     private static void announce(Context app, int soc) {
-        String text = "Battery charged to " + soc + " %";
+        String text = I18n.f("Battery charged to %d %%", soc);
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
                 android.widget.Toast.makeText(app, text, android.widget.Toast.LENGTH_LONG).show());
         try {
             android.app.NotificationManager nm = app.getSystemService(android.app.NotificationManager.class);
-            nm.createNotificationChannel(new android.app.NotificationChannel("battery_alert", "Charge alert",
+            nm.createNotificationChannel(new android.app.NotificationChannel("battery_alert", I18n.t("Charge alert"),
                     android.app.NotificationManager.IMPORTANCE_HIGH));
             nm.notify(9003, new android.app.Notification.Builder(app, "battery_alert")
                     .setSmallIcon(android.R.drawable.ic_lock_idle_charging).setContentTitle(text)

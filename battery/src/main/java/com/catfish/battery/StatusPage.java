@@ -86,7 +86,7 @@ final class StatusPage extends FrameLayout {
         head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
         resetButton = s.text(context, 22, 700, s.muted);
-        resetButton.setText(StatusResetArming.IDLE);
+        resetButton.setText(I18n.t(StatusResetArming.IDLE));
         resetButton.setGravity(Gravity.CENTER);
         resetButton.setMinHeight(s.px(76));
         resetButton.setPadding(s.px(24), s.px(10), s.px(24), s.px(10));
@@ -97,16 +97,16 @@ final class StatusPage extends FrameLayout {
         LinearLayout tabs = new LinearLayout(context);
         tabs.setPadding(s.px(6), s.px(6), s.px(6), s.px(6));
         tabs.setBackground(s.night ? s.round(0, 999, StatusStyle.alpha(s.accent, 0.18f), 1) : s.round(s.bgDeep, 20, s.line, 1));
-        tabSchematic = tab(context, "Schematic");
-        tabCells = tab(context, "Cells");
+        tabSchematic = tab(context, I18n.t("Schematic"));
+        tabCells = tab(context, I18n.t("Cells"));
         tabs.addView(tabSchematic);
         tabs.addView(tabCells, margins(wrap(), s.px(23), 0, 0, 0));
         tabSchematic.setOnClickListener(v -> showCells(false, true));
         tabCells.setOnClickListener(v -> showCells(true, true));
         cellCount = badge(context, s.accent);
         sensorCount = badge(context, s.accent);
-        cellCount.setContentDescription("Cell voltages collected");
-        sensorCount.setContentDescription("Temperature sensors seen");
+        cellCount.setContentDescription(I18n.t("Cell voltages collected"));
+        sensorCount.setContentDescription(I18n.t("Temperature sensors seen"));
         // cells over sensors, right-aligned, compact so the stack stays within the header height
         LinearLayout counts = new LinearLayout(context);
         counts.setOrientation(LinearLayout.VERTICAL);
@@ -129,7 +129,7 @@ final class StatusPage extends FrameLayout {
         FrameLayout wrap = new FrameLayout(context);
         // no panel here: PackSchematicView paints its own themed panel; a second one drew a double frame
         wrap.setClipToOutline(true);
-        wrap.setContentDescription(CAPTION);
+        wrap.setContentDescription(I18n.t(CAPTION));
         // the flow dots must sit exactly over the drawing: both fill the same FrameLayout and share its 1180x470 mapping
         FrameLayout packBox = new FrameLayout(context);
         schematic = new PackSchematicView(context);
@@ -163,19 +163,19 @@ final class StatusPage extends FrameLayout {
         LinearLayout facts = new LinearLayout(context);
         facts.setBaselineAligned(false);
         LinearLayout cellGroup = group(context), tempGroup = group(context), energyGroup = group(context);
-        cellMax = fact(context, cellGroup, "Max", null);
-        cellMin = fact(context, cellGroup, "Min", null);
-        cellDelta = fact(context, cellGroup, "Diff", null);
-        tMax = fact(context, tempGroup, "T max", null);
-        tMin = fact(context, tempGroup, "T min", null);
-        tSpread = fact(context, tempGroup, "Spread", null);
-        since = note(context, "from boot");
-        used = fact(context, energyGroup, "Used", since);
-        charged = fact(context, energyGroup, "Charged", note(context, "charger \u2192 pack"));
-        regen = fact(context, energyGroup, "Regen", note(context, "braking energy"));
+        cellMax = fact(context, cellGroup, I18n.t("Max"), null);
+        cellMin = fact(context, cellGroup, I18n.t("Min"), null);
+        cellDelta = fact(context, cellGroup, I18n.t("Diff"), null);
+        tMax = fact(context, tempGroup, I18n.t("T max"), null);
+        tMin = fact(context, tempGroup, I18n.t("T min"), null);
+        tSpread = fact(context, tempGroup, I18n.t("Spread"), null);
+        since = note(context, I18n.t("from boot"));
+        used = fact(context, energyGroup, I18n.t("Used"), since);
+        charged = fact(context, energyGroup, I18n.t("Charged"), note(context, I18n.t("charger \u2192 pack")));
+        regen = fact(context, energyGroup, I18n.t("Regen"), note(context, I18n.t("braking energy")));
         regen.setTextColor(s.text); // green only once real regen is recorded (draw)
-        costNote = note(context, "set prices in Settings");
-        cost = fact(context, energyGroup, "Cost", costNote);
+        costNote = note(context, I18n.t("set prices in Settings"));
+        cost = fact(context, energyGroup, I18n.t("Cost"), costNote);
         facts.addView(cellGroup, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 3));
         facts.addView(tempGroup, margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 3), s.px(18), 0, 0, 0));
         facts.addView(energyGroup, margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 4.5f), s.px(18), 0, 0, 0));
@@ -241,8 +241,8 @@ final class StatusPage extends FrameLayout {
         set(cost, x.cost);
         set(costNote, x.costNote);
         set(since, x.since);
-        legendCells.setText(scaleText("Cells", x.legendVmin, x.legendVmax));
-        legendSensors.setText(scaleText("Sensors", x.legendTmin, x.legendTmax));
+        legendCells.setText(scaleText(I18n.t("Cells"), x.legendVmin, x.legendVmax));
+        legendSensors.setText(scaleText(I18n.t("Sensors"), x.legendTmin, x.legendTmax));
 
         if (cellsShown) cells.setModel(CellsModel.from(data));
         else {
@@ -259,6 +259,9 @@ final class StatusPage extends FrameLayout {
         if (UiFormat.MISSING.equals(shown)) return s.text;
         return l == StatusFormat.DANGER ? s.danger : l == StatusFormat.WARN ? s.warn : s.good;
     }
+
+    /** "cells" or "schematic", from the launch intent. */
+    void showView(String view) { showCells("cells".equals(view), true); }
 
     private void showCells(boolean on, boolean save) {
         cellsShown = on;

@@ -16,9 +16,13 @@ import org.json.JSONObject;
 final class CellsModel {
     static final int WAIT = -1, GOOD = 0, WARN = 1, DANGER = 2;
     static final int CELLS = 118, SENSORS = 12;
-    /** Name, first cell, cell count, in drawing order. Same table as BatteryWebPages.MODULES. */
+    /** Module names in drawing order (rows P1 P4 / P2 P3); their cell ranges come from {@link #moduleRanges(int)}. */
     static final String[] MODULE_NAMES = { "P1", "P4", "P2", "P3" };
-    static final int[][] MODULE_RANGES = { { 1, 30 }, { 90, 29 }, { 31, 30 }, { 61, 29 } };
+    /** {first cell, count} per module in drawing order; 118 cells = {1,30} {90,29} {31,30} {61,29} as on the EX5. */
+    static int[][] moduleRanges(int cells) {
+        int[] size = VehicleProfile.modules(cells), start = VehicleProfile.moduleStarts(cells);
+        return new int[][] { { start[0], size[0] }, { start[3], size[3] }, { start[1], size[1] }, { start[2], size[2] } };
+    }
     static final String[] SENSOR_NAMES = { "P1", "P2", "P3", "P4", "Coolant out", "Coolant in", "B+", "B\u2212", "DC+",
             "DC\u2212", "BMS board", "Air" };
 
@@ -63,7 +67,8 @@ final class CellsModel {
     }
 
     static CellsModel from(JSONObject data) {
-        Map<Integer, Integer> cells = cellSamples(data);
+        int cellCount = SchematicData.cellCount(data);
+        Map<Integer, Integer> cells = cellSamples(data, cellCount);
         Map<Integer, Integer> temps = sensorTemps(data);
         List<Integer> sorted = new ArrayList<>(cells.values());
         Collections.sort(sorted);
@@ -71,8 +76,9 @@ final class CellsModel {
         double median = n == 0 ? 0 : (sorted.get((n - 1) / 2) + sorted.get(n / 2)) / 2.0;
         Marks cellMarks = new Marks(cells);
         List<Module> modules = new ArrayList<>();
+        int[][] ranges = moduleRanges(cellCount);
         for (int m = 0; m < MODULE_NAMES.length; m++) {
-            int first = MODULE_RANGES[m][0], count = MODULE_RANGES[m][1];
+            int first = ranges[m][0], count = ranges[m][1];
             List<Tile> tiles = new ArrayList<>();
             int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE, seen = 0;
             long sum = 0;
@@ -87,15 +93,15 @@ final class CellsModel {
                 tiles.add(new Tile(String.valueOf(c), v == null ? UiFormat.MISSING : String.valueOf(v),
                         v == null ? WAIT : cellBand(v, median), cellMarks.of(v), c, v == null ? Double.NaN : v - median));
             }
-            String head = "cells " + first + "\u2013" + (first + count - 1)
-                    + (seen == 0 ? "" : " \u00b7 " + min + "\u2013" + max + " mV \u00b7 avg " + Math.round((double) sum / seen));
+            String head = I18n.t("cells") + " " + first + "\u2013" + (first + count - 1)
+                    + (seen == 0 ? "" : " \u00b7 " + min + "\u2013" + max + " mV \u00b7 " + I18n.t("avg") + " " + Math.round((double) sum / seen));
             modules.add(new Module(MODULE_NAMES[m], head, tiles));
         }
         Marks tempMarks = new Marks(temps);
         List<Tile> sensors = new ArrayList<>();
         for (int s = 1; s <= SENSORS; s++) {
             Integer v = temps.get(s);
-            sensors.add(new Tile("S" + s + " \u00b7 " + SENSOR_NAMES[s - 1], StatusFormat.whole(v, " \u00b0C"),
+            sensors.add(new Tile("S" + s + " \u00b7 " + I18n.t(SENSOR_NAMES[s - 1]), StatusFormat.whole(v, " \u00b0C"),
                     v == null ? WAIT : tempBand(v), tempMarks.of(v)));
         }
         return new CellsModel(modules, sensors);
@@ -117,15 +123,17 @@ final class CellsModel {
         return c > 42 ? DANGER : c >= 35 ? WARN : GOOD;
     }
 
-    /** Valid cell voltages by cell number (1-118, 2000-5000 mV). Not gated on the stream, like the WebView. */
-    static Map<Integer, Integer> cellSamples(JSONObject data) {
+    /** Valid cell voltages by cell number (1..the pack's cells, 2000-5000 mV). Not gated on the stream, like the WebView. */
+    static Map<Integer, Integer> cellSamples(JSONObject data) { return cellSamples(data, SchematicData.cellCount(data)); }
+
+    static Map<Integer, Integer> cellSamples(JSONObject data, int cellCount) {
         Map<Integer, Integer> out = new LinkedHashMap<>();
         JSONArray a = data == null ? null : data.optJSONArray("cells");
         for (int i = 0; a != null && i < a.length(); i++) {
             JSONObject x = a.optJSONObject(i);
             if (x == null) continue;
             Integer cell = whole(x.opt("cell")), mv = whole(x.opt("millivolts"));
-            if (cell != null && cell >= 1 && cell <= CELLS && mv != null && mv >= 2000 && mv <= 5000) out.put(cell, mv);
+            if (cell != null && cell >= 1 && cell <= cellCount && mv != null && mv >= 2000 && mv <= 5000) out.put(cell, mv);
         }
         return out;
     }

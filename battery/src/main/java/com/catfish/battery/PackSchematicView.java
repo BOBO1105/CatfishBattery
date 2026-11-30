@@ -2,7 +2,9 @@ package com.catfish.battery;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Matrix;
@@ -36,10 +38,14 @@ final class PackSchematicView extends View {
 
     private final Shader nightPanel = new RadialGradient(0,0,1,
             new int[]{0xff10202e,0xff08121b,0xff050c13},new float[]{0,.6f,1},Shader.TileMode.CLAMP);
+    // day: a soft grey-blue floor, lighter at the top, like a studio backdrop
+    private final Shader dayPanel = new LinearGradient(0,0,0,HEIGHT,new int[]{0xfff6f9fc,0xffe6edf4,0xffdbe4ee},
+            new float[]{0,.6f,1},Shader.TileMode.CLAMP);
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final List<DrawableBox> solids = new ArrayList<>();
     private final DrawableBox base = new DrawableBox(box(0,-6,-6,0,372,192,12));
-    private final DrawableBox[] cells = new DrawableBox[118];
+    private final DrawableBox[] cells = new DrawableBox[VehicleProfile.MAX_CELLS];
+    private int cellCount = -1;
     private final List<DrawableSensor> sensors = new ArrayList<>();
     private final Path[] flows = new Path[FLOW_KEYS.length];
     private final float[][] flowPaths = new float[FLOW_KEYS.length][];
@@ -62,11 +68,19 @@ final class PackSchematicView extends View {
     private final Path bmsGlint = polyline(new float[]{iso(0,0,54).x(),iso(0,0,54).y(),iso(54,0,54).x(),iso(54,0,54).y(),
             iso(54,180,54).x(),iso(54,180,54).y()});
     private SchematicData data = new SchematicData(null);
+    // 2026-12 polish (owner asked for the EnergyFlow look, no layout change): a chamfered, lit rim on the tray, a neon
+    // outline and a glass sheen on each module's top. Module origins and sizes mirror SchematicGeometry.solids().
+    private static final float[][] MODULE_AT = {{62,0},{216,0},{62,94},{216,94}};
+    private static final float MODULE_W = 146, MODULE_H = 86, MODULE_TOP = 44;
+    private final Path[] moduleTops = new Path[MODULE_AT.length];
+    private final Shader[] moduleSheen = new Shader[MODULE_AT.length];
+    private final Path trayRim = chamfer(-2,-2,362,182,14,12);
+    private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
     // cell lift (CellMotion): targets are rebuilt in setData/setNight, never in onDraw
-    private final CellMotion motion = new CellMotion(118, ValueAnimator.areAnimatorsEnabled());
-    private final float[] lifts = new float[118];
-    private final int[] liftColors = new int[118];
-    private final boolean[] dangers = new boolean[118];
+    private final CellMotion motion = new CellMotion(VehicleProfile.MAX_CELLS, ValueAnimator.areAnimatorsEnabled());
+    private final float[] lifts = new float[VehicleProfile.MAX_CELLS];
+    private final int[] liftColors = new int[VehicleProfile.MAX_CELLS];
+    private final boolean[] dangers = new boolean[VehicleProfile.MAX_CELLS];
     private UiPalette palette;
     private Selection selected;
     private float downX, downY;
@@ -81,23 +95,47 @@ final class PackSchematicView extends View {
         Matrix glow = new Matrix();
         glow.setScale(232,24);
         floorGlow.setLocalMatrix(glow);
-        for (Box box : solids()) {
-            DrawableBox drawable = new DrawableBox(box);
-            solids.add(drawable);
-            if (box.cell() > 0) cells[box.cell() - 1] = drawable;
+        buildSolids(data.cellCount);
+        for (int m = 0; m < MODULE_AT.length; m++) {
+            float x = MODULE_AT[m][0], y = MODULE_AT[m][1];
+            Point a = iso(x,y,MODULE_TOP), b = iso(x+MODULE_W,y,MODULE_TOP), c = iso(x+MODULE_W,y+MODULE_H,MODULE_TOP),
+                    d = iso(x,y+MODULE_H,MODULE_TOP);
+            moduleTops[m] = polyline(new float[]{a.x(),a.y(),b.x(),b.y(),c.x(),c.y(),d.x(),d.y()});
+            moduleTops[m].close();
+            // light from the back-left corner towards the front-right one
+            moduleSheen[m] = new LinearGradient(a.x(),a.y(),c.x(),c.y(),new int[]{0x40ffffff,0x0dffffff,0x00ffffff},
+                    new float[]{0,.45f,1},Shader.TileMode.CLAMP);
         }
+        this.glow.setStyle(Paint.Style.STROKE);
+        this.glow.setStrokeJoin(Paint.Join.ROUND);
+        this.glow.setMaskFilter(new BlurMaskFilter(7,BlurMaskFilter.Blur.NORMAL));
         for (Sensor sensor : sensors()) sensors.add(new DrawableSensor(sensor));
         for (int i = 0; i < flows.length; i++) {
             flowPaths[i] = flowPath(FLOW_KEYS[i]);
             flows[i] = polyline(flowPaths[i]);
         }
         setClickable(true);
-        setContentDescription("Battery pack schematic and energy flow");
+        setContentDescription(I18n.t("Battery pack schematic and energy flow"));
         retargetCells(); // grey WAIT colours until the first reading, which then blends in
+    }
+
+    /** The BMS block and one box per cell of the detected pack, drawn back to front. */
+    private void buildSolids(int count) {
+        if (count == cellCount) return;
+        cellCount = count;
+        solids.clear();
+        java.util.Arrays.fill(cells,null);
+        for (Box box : solids(count)) {
+            DrawableBox drawable = new DrawableBox(box);
+            solids.add(drawable);
+            if (box.cell() > 0) cells[box.cell() - 1] = drawable;
+        }
+        if (selected != null && selected.cell > count) selected = null;
     }
 
     void setData(JSONObject batteryData) {
         data = new SchematicData(batteryData);
+        buildSolids(data.cellCount);
         retargetCells();
         invalidate();
     }
@@ -119,7 +157,7 @@ final class PackSchematicView extends View {
         canvas.translate(fit.offsetX(),fit.offsetY());
         canvas.scale(fit.scale(),fit.scale());
         canvas.clipRect(LEFT,0,LEFT+WIDTH,HEIGHT);
-        paint.setShader(palette.night ? nightPanel : null);
+        paint.setShader(palette.night ? nightPanel : dayPanel);
         round(canvas,LEFT,0,LEFT+WIDTH,HEIGHT,12,palette.bgDeep,0);
         paint.setShader(null);
         round(canvas,LEFT,0,LEFT+WIDTH,HEIGHT,12,0,tone(0x144cc9f0,palette.line));
@@ -137,8 +175,9 @@ final class PackSchematicView extends View {
         canvas.drawOval(-232,-24,232,24,paint);
         paint.setShader(null);
         canvas.restore();
-        int tray = tone(0xff141a24,0xffb7c8d9);
-        drawBox(canvas,base,tray,tone(0xff06101a,0xff8599af),shade(tray,.65f),edge,.85f);
+        int tray = tone(0xff141a24,0xffc9d7e5);
+        drawBox(canvas,base,tray,tone(0xff06101a,0xff93a7bd),shade(tray,.7f),edge,.85f);
+        drawTrayRim(canvas);
         for (DrawableBox box : solids) {
             if (box.geometry.cell() == 0) {
                 drawBox(canvas,box,tone(0xff2a3446,0xffe7eff7),tone(0xff191f2b,0xffbbccdc),
@@ -170,6 +209,7 @@ final class PackSchematicView extends View {
                 canvas.restore();
             }
         }
+        drawModuleRims(canvas);
         stroke(canvas,busPositive,edge,7);
         stroke(canvas,busPositive,0xfff2616b,4);
         stroke(canvas,busNegative,edge,7);
@@ -189,12 +229,59 @@ final class PackSchematicView extends View {
         if (motion.moving() || motion.hovering() || pager.moving() || pager.dragging()) postInvalidateOnAnimation();
     }
 
+    /** The tray's chamfered top rim: a soft glow (cyan at night, steel by day) under a crisp line. */
+    private void drawTrayRim(Canvas c) {
+        int rim = tone(0xff4cc9f0,0xff7f97b0);
+        glow.setColor((rim & 0xffffff) | tone(0x8c000000,0x55000000));
+        glow.setStrokeWidth(5);
+        c.drawPath(trayRim,glow);
+        stroke(c,trayRim,(rim & 0xffffff) | tone(0xcc000000,0xb3000000),1.4f);
+    }
+
+    /**
+     * Each module's top: a glass sheen over the cells and a lit outline, green while the module's cells read and grey
+     * while waiting. Night glows like a neon tray; day stays a clean white rim.
+     */
+    private void drawModuleRims(Canvas c) {
+        boolean any = false;
+        for (SchematicReadings.Band band : data.cellBands) any |= band != SchematicReadings.Band.WAIT;
+        int lit = any ? tone(0xff3ee07f,0xffffffff) : tone(0xff4a5a6e,0xffffffff);
+        for (int m = 0; m < moduleTops.length; m++) {
+            paint.setShader(moduleSheen[m]);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setAlpha(palette.night ? 150 : 255);
+            c.drawPath(moduleTops[m],paint);
+            paint.setShader(null);
+            if (palette.night && any) {
+                glow.setColor((lit & 0xffffff) | 0x73000000);
+                glow.setStrokeWidth(4);
+                c.drawPath(moduleTops[m],glow);
+            }
+            stroke(c,moduleTops[m],(lit & 0xffffff) | tone(any ? 0xd9000000 : 0x80000000,0xcc000000),palette.night ? 1.3f : 1.6f);
+        }
+    }
+
+    /** A rectangle in plan with cut corners, at height z, as an iso outline. */
+    private static Path chamfer(float x0, float y0, float x1, float y1, float cut, float z) {
+        float[][] plan = {{x0+cut,y0},{x1-cut,y0},{x1,y0+cut},{x1,y1-cut},{x1-cut,y1},{x0+cut,y1},{x0,y1-cut},{x0,y0+cut}};
+        float[] xy = new float[plan.length*2];
+        for (int i = 0; i < plan.length; i++) {
+            Point p = iso(plan[i][0],plan[i][1],z);
+            xy[2*i] = p.x();
+            xy[2*i+1] = p.y();
+        }
+        Path path = polyline(xy);
+        path.close();
+        return path;
+    }
+
     /** New lift and colour targets from the current readings; the ripple starts at the most deviating cell. */
     private void retargetCells() {
         double median = data.extremes.median();
         int hot = 0;
         double worst = -1;
         for (int i = 0; i < lifts.length; i++) {
+            if (i >= data.cellBands.length) { lifts[i] = 0; liftColors[i] = cellColor(SchematicReadings.Band.WAIT); dangers[i] = false; continue; }
             SchematicReadings.Band band = data.cellBands[i];
             double deviation = data.cells[i] - median;
             lifts[i] = CellMotion.lift(band,deviation);
@@ -256,8 +343,8 @@ final class PackSchematicView extends View {
         // HV pack card: SOC, SOH, power line, SOC graph
         node(canvas,HERO_L,HERO_T,HERO_R,HERO_B);
         float hx = HERO_L + 16;
-        title(canvas,"HV pack",hx,HERO_T+25);
-        label(canvas,"400 V",hx+82,HERO_T+25,13,muted(),NORMAL,Paint.Align.LEFT);
+        title(canvas,I18n.t("HV pack"),hx,HERO_T+25);
+        label(canvas,data.packTag,hx+measure(I18n.t("HV pack"),18,BOLD)+10,HERO_T+25,13,muted(),NORMAL,Paint.Align.LEFT);
         Typeface socFont = palette.night ? LIGHT : BOLD;
         label(canvas,data.soc,hx,HERO_T+82,46,ink(),socFont,Paint.Align.LEFT);
         float sep = hx + 150;
@@ -276,17 +363,17 @@ final class PackSchematicView extends View {
             label(canvas,data.chargeTitle,lx,LOADS_T+27,18,palette.good,BOLD,Paint.Align.LEFT);
             if (!data.chargeEta.isEmpty()) pill(canvas,data.chargeEta,rx,LOADS_T+26,palette.good,true);
             row(canvas,"SOC",data.socTarget,LOADS_T+62,data.socProgress,palette.good);
-            row(canvas,"Added",data.chargeAdded,LOADS_T+103,-1,0);
-            row(canvas,LOAD_NAMES[1],data.loadPower[1],LOADS_T+144,data.shares[1],active);
-            row(canvas,LOAD_NAMES[2],data.loadPower[2],LOADS_T+185,data.shares[2],active);
+            row(canvas,I18n.t("Added"),data.chargeAdded,LOADS_T+103,-1,0);
+            row(canvas,I18n.t(LOAD_NAMES[1]),data.loadPower[1],LOADS_T+144,data.shares[1],active);
+            row(canvas,I18n.t(LOAD_NAMES[2]),data.loadPower[2],LOADS_T+185,data.shares[2],active);
         } else {
             if (v2l) label(canvas,data.loadsTitle,lx,LOADS_T+27,18,inletColor,BOLD,Paint.Align.LEFT);
             else {
-                title(canvas,"Loads",lx,LOADS_T+27);
+                title(canvas,I18n.t("Loads"),lx,LOADS_T+27);
                 pill(canvas,data.loadsTitle,rx,LOADS_T+26,data.hvOn ? active : muted(),data.hvOn);
             }
             for (int i = 0; i < LOAD_NAMES.length; i++) {
-                row(canvas,LOAD_NAMES[i],data.loadPower[i],LOADS_T+62+i*41,data.shares[i],active);
+                row(canvas,I18n.t(LOAD_NAMES[i]),data.loadPower[i],LOADS_T+62+i*41,data.shares[i],active);
             }
         }
         if (inletOn) drawInlet(canvas,inletColor,data.inlet == SchematicReadings.INLET_DC);
@@ -294,16 +381,16 @@ final class PackSchematicView extends View {
         // DC-DC and the 12 V battery
         node(canvas,DC_L,LOW_T,DC_R,LOW_B);
         title(canvas,"DC-DC",DC_L+16,LOW_T+27);
-        pill(canvas,data.dcState,DC_R-16,LOW_T+26,data.dcOn ? palette.good : muted(),data.dcOn);
-        readLabel(canvas,"HV side",DC_L+16,LOW_T+58,muted());
+        pill(canvas,I18n.t(data.dcState),DC_R-16,LOW_T+26,data.dcOn ? palette.good : muted(),data.dcOn);
+        readLabel(canvas,I18n.t("HV side"),DC_L+16,LOW_T+58,muted());
         value(canvas,data.dcHigh,DC_R-16,LOW_T+58);
         readLabel(canvas,"12 V",DC_L+16,LOW_T+84,muted());
         value(canvas,data.dcLow,DC_R-16,LOW_T+84);
         node(canvas,LV_L,LOW_T,RIGHT,LOW_B);
-        title(canvas,"12 V battery",LV_L+16,LOW_T+27);
+        title(canvas,I18n.t("12 V battery"),LV_L+16,LOW_T+27);
         boolean lvCharging = "charging".equals(data.lvState);
-        if (!UiFormat.MISSING.equals(data.lvState)) pill(canvas,data.lvState,RIGHT-16,LOW_T+26,lvCharging ? palette.good : muted(),lvCharging);
-        readLabel(canvas,"Voltage",LV_L+16,LOW_T+58,muted());
+        if (!UiFormat.MISSING.equals(data.lvState)) pill(canvas,I18n.t(data.lvState),RIGHT-16,LOW_T+26,lvCharging ? palette.good : muted(),lvCharging);
+        readLabel(canvas,I18n.t("Voltage"),LV_L+16,LOW_T+58,muted());
         label(canvas,data.lvVoltage,RIGHT-16,LOW_T+58,18,bandInk(data.lvBand,ink()),BOLD,Paint.Align.RIGHT);
         readLabel(canvas,"SOC",LV_L+16,LOW_T+84,muted());
         value(canvas,data.lvSoc,RIGHT-16,LOW_T+84);
@@ -331,7 +418,7 @@ final class PackSchematicView extends View {
             c.save();
             c.translate(dx,0);
             node(c,SWIPE_L,SWIPE_T,SWIPE_R,SWIPE_B);
-            title(c,PAGES[i],SWIPE_L+16,SWIPE_T+27);
+            title(c,I18n.t(PAGES[i]),SWIPE_L+16,SWIPE_T+27);
             if (i == 0) drawRangePage(c);
             else if (i == 1) drawPowerPage(c);
             else drawExtremesPage(c);
@@ -354,13 +441,13 @@ final class PackSchematicView extends View {
         label(c,"km",l+22+measure(data.rangeKm,38,big),b-15,16,muted(),NORMAL,Paint.Align.LEFT);
         float sx = l + 190;
         round(c,sx-14,t+44,sx-12.5f,b-10,0,tone(0x214cc9f0,palette.line),0);
-        label(c,"Energy left",sx,t+56,13,muted(),NORMAL,Paint.Align.LEFT);
+        label(c,I18n.t("Energy left"),sx,t+56,13,muted(),NORMAL,Paint.Align.LEFT);
         value(c,data.energyLeft,r-16,t+56);
         round(c,sx,b-26,r-16,b-22,2,track(),0);
         if (Double.isFinite(data.energyShare)) {
             round(c,sx,b-26,sx+(r-16-sx)*(float) Math.min(1,data.energyShare),b-22,2,tone(NIGHT_ACCENT,palette.accent),0);
         }
-        label(c,"Usable at this SOC",sx,b-8,12,muted(),NORMAL,Paint.Align.LEFT);
+        label(c,I18n.t(data.energyEstimated ? "Estimated from SOC and pack" : "Usable at this SOC"),sx,b-8,12,muted(),NORMAL,Paint.Align.LEFT);
     }
 
     private void drawPowerPage(Canvas c) {
@@ -368,7 +455,7 @@ final class PackSchematicView extends View {
         int accent = tone(NIGHT_ACCENT,palette.accent);
         String state = data.powerState;
         boolean green = "Charging".equals(state) || "Regen".equals(state);
-        pill(c,state,r-16,t+26,green ? palette.good : "In use".equals(state) ? accent : muted(),green || "In use".equals(state));
+        pill(c,I18n.t(state),r-16,t+26,green ? palette.good : "In use".equals(state) ? accent : muted(),green || "In use".equals(state));
         Typeface big = palette.night ? LIGHT : BOLD;
         boolean in = data.packKw <= -.05;
         label(c,data.packKwText,l+16,b-14,30,in ? palette.good : ink(),big,Paint.Align.LEFT);
@@ -382,8 +469,8 @@ final class PackSchematicView extends View {
             round(c,Math.min(x,zero),y-3,Math.max(x,zero),y+3,3,data.packKw > 0 ? accent : palette.good,0);
         }
         round(c,zero-.75f,y-8,zero+.75f,y+8,0,muted(),0);
-        label(c,data.charging ? "Into pack" : "Regen",bl,y-10,11.5f,muted(),NORMAL,Paint.Align.LEFT);
-        label(c,"Drive",br,y-10,11.5f,muted(),NORMAL,Paint.Align.RIGHT);
+        label(c,I18n.t(data.charging ? "Into pack" : "Regen"),bl,y-10,11.5f,muted(),NORMAL,Paint.Align.LEFT);
+        label(c,I18n.t("Drive"),br,y-10,11.5f,muted(),NORMAL,Paint.Align.RIGHT);
         label(c,String.valueOf(REGEN_KW),bl,y+18,11,muted(),NORMAL,Paint.Align.LEFT);
         label(c,"0",zero,y+18,11,muted(),NORMAL,Paint.Align.CENTER);
         label(c,String.valueOf(DRIVE_KW),br,y+18,11,muted(),NORMAL,Paint.Align.RIGHT);
@@ -392,11 +479,11 @@ final class PackSchematicView extends View {
     private void drawExtremesPage(Canvas c) {
         float l = SWIPE_L, t = SWIPE_T, col = (SWIPE_R - SWIPE_L - 32) / 3;
         int hot = data.hotSensor, cool = data.coolSensor;
-        extreme(c,l+16,"\u25b2 Highest cell",data.highCellV,data.highCell == 0 ? "cell --" : "cell #" + data.highCell,ink());
-        extreme(c,l+16+col,"\u25b2 Hottest",hot == 0 ? UiFormat.MISSING : data.sensorReadings[hot-1] + "C",
-                hot == 0 ? "sensor --" : "S" + hot + " \u00b7 " + sensorName(hot),hot == 0 ? ink() : bandInk(data.sensorBands[hot-1],ink()));
-        extreme(c,l+16+2*col,"\u25bc Coolest",cool == 0 ? UiFormat.MISSING : data.sensorReadings[cool-1] + "C",
-                cool == 0 ? "sensor --" : "S" + cool + " \u00b7 " + sensorName(cool),ink());
+        extreme(c,l+16,"\u25b2 " + I18n.t("Highest cell"),data.highCellV,data.highCell == 0 ? I18n.t("cell") + " --" : I18n.t("cell") + " #" + data.highCell,ink());
+        extreme(c,l+16+col,"\u25b2 " + I18n.t("Hottest"),hot == 0 ? UiFormat.MISSING : data.sensorReadings[hot-1] + "C",
+                hot == 0 ? I18n.t("sensor") + " --" : "S" + hot + " \u00b7 " + sensorName(hot),hot == 0 ? ink() : bandInk(data.sensorBands[hot-1],ink()));
+        extreme(c,l+16+2*col,"\u25bc " + I18n.t("Coolest"),cool == 0 ? UiFormat.MISSING : data.sensorReadings[cool-1] + "C",
+                cool == 0 ? I18n.t("sensor") + " --" : "S" + cool + " \u00b7 " + sensorName(cool),ink());
     }
 
     private void extreme(Canvas c,float x,String head,String main,String sub,int color) {
@@ -406,7 +493,7 @@ final class PackSchematicView extends View {
     }
 
     private String sensorName(int number) {
-        for (DrawableSensor d : sensors) if (d.sensor.number() == number) return d.sensor.name();
+        for (DrawableSensor d : sensors) if (d.sensor.number() == number) return I18n.t(d.sensor.name());
         return "";
     }
 
@@ -462,7 +549,7 @@ final class PackSchematicView extends View {
         SocTrend t = trend;
         label(c,t == null ? "SOC" : t.label,SPARK_L,HERO_T+25,12,kicker(),MONO,Paint.Align.LEFT);
         if (t == null || t.empty()) {
-            label(c,"collecting data",(SPARK_L+SPARK_R)/2,(SPARK_T+SPARK_B)/2+5,13,muted(),NORMAL,Paint.Align.CENTER);
+            label(c,I18n.t("collecting data"),(SPARK_L+SPARK_R)/2,(SPARK_T+SPARK_B)/2+5,13,muted(),NORMAL,Paint.Align.CENTER);
             return;
         }
         label(c,t.delta,SPARK_R,HERO_T+25,13,ink(),BOLD,Paint.Align.RIGHT);
@@ -494,7 +581,7 @@ final class PackSchematicView extends View {
         stroke(c,sparkLine,color,2.2f);
         circle(c,new Point(sparkEndX,sparkEndY),4,color,0,0);
         label(c,t.fromText,SPARK_L,SPARK_B+16,11,muted(),NORMAL,Paint.Align.LEFT);
-        label(c,"now",SPARK_R,SPARK_B+16,11,muted(),NORMAL,Paint.Align.RIGHT);
+        label(c,I18n.t("now"),SPARK_R,SPARK_B+16,11,muted(),NORMAL,Paint.Align.RIGHT);
     }
 
     /** Group headers of the sensor legend with a bar beside each group's rows (LEGEND_HEADER_Y in the geometry). */
@@ -504,7 +591,7 @@ final class PackSchematicView extends View {
         paint.setLetterSpacing(1/12f);
         for (int g = 0; g < LEGEND_GROUPS.length; g++) {
             float header = LEGEND_HEADER_Y[g], last = header + 22 + (rowsPerGroup[g]-1) * 26;
-            label(canvas,LEGEND_GROUPS[g],LEGEND_X,header,12,color,MONO,Paint.Align.LEFT);
+            label(canvas,I18n.t(LEGEND_GROUPS[g]),LEGEND_X,header,12,color,MONO,Paint.Align.LEFT);
             round(canvas,LEGEND_X-12,header-11,LEGEND_X-9,last+9,1.5f,(tone(0xff5f7890,0xff9fb2c6) & 0xffffff) | 0x8c000000,0);
         }
         paint.setLetterSpacing(0);
@@ -519,15 +606,15 @@ final class PackSchematicView extends View {
         String reading = data.sensorReadings[index];
         int readingColor = bandInk(data.sensorBands[index],ink());
         if (sensor.tag()) {
-            float nameWidth = measure(sensor.label(),12,NORMAL), width = nameWidth + 6 + measure(reading,14,BOLD) + 20;
+            float nameWidth = measure(I18n.t(sensor.label()),12,NORMAL), width = nameWidth + 6 + measure(reading,14,BOLD) + 20;
             RectF r = drawable.labelBounds;
             r.set(at.x()-width/2,at.y()-12,at.x()+width/2,at.y()+12);
             round(canvas,r.left,r.top,r.right,r.bottom,7,tone(0xd9080c14,0xf2ffffff),tone(0x59a0afc8,palette.line));
-            label(canvas,sensor.label(),r.left+10,at.y()+5,12,muted(),NORMAL,Paint.Align.LEFT);
+            label(canvas,I18n.t(sensor.label()),r.left+10,at.y()+5,12,muted(),NORMAL,Paint.Align.LEFT);
             label(canvas,reading,r.left+16+nameWidth,at.y()+5,14,readingColor,BOLD,Paint.Align.LEFT);
         } else {
             circle(canvas,new Point(at.x()+5,at.y()-5),5,sensor.color(),sensor.outline(),1);
-            label(canvas,sensor.label(),at.x()+17,at.y(),16,muted(),NORMAL,Paint.Align.LEFT);
+            label(canvas,I18n.t(sensor.label()),at.x()+17,at.y(),16,muted(),NORMAL,Paint.Align.LEFT);
             label(canvas,reading,LEGEND_VALUE_X,at.y(),17,readingColor,BOLD,Paint.Align.RIGHT);
         }
     }
@@ -636,7 +723,7 @@ final class PackSchematicView extends View {
 
     private int cellColor(SchematicReadings.Band band) {
         return switch (band) {
-            case GOOD -> tone(0xff42cb80,0xff3ddba0);
+            case GOOD -> tone(0xff35d47c,0xff34cf96); // neon jade at night, glass mint by day
             case WARN -> tone(0xffeb9a04,0xfff5b73c);
             case DANGER -> tone(0xfffa7fb3,0xfff2616b); // night: berry, not red (red reads as broken)
             case WAIT -> tone(0xff2a3645,0xffc1d1df);
@@ -801,7 +888,7 @@ final class PackSchematicView extends View {
 
         String text(SchematicData data) {
             return cell != 0 ? SchematicReadings.cellTip(cell,data.cells[cell-1])
-                    : SchematicReadings.sensorTip(sensor.number(),sensor.name(),data.temperatures[sensor.number()-1]);
+                    : SchematicReadings.sensorTip(sensor.number(),I18n.t(sensor.name()),data.temperatures[sensor.number()-1]);
         }
     }
 }

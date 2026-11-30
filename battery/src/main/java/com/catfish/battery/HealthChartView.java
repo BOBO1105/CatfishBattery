@@ -36,7 +36,7 @@ final class HealthChartView extends View {
         this.slopeScale = slopeScale;
         this.slopeUnit = slopeUnit;
         this.note = note;
-        setContentDescription(title);
+        setContentDescription(I18n.t(title));
     }
 
     void setNote(String note) {
@@ -107,7 +107,7 @@ final class HealthChartView extends View {
         paint.setTextSize(ui.dp(sp));
         paint.setTypeface(bold ? MEDIUM : Typeface.DEFAULT);
         paint.setTextAlign(align);
-        c.drawText(s, x, y, paint);
+        c.drawText(I18n.t(s), x, y, paint);
     }
 
     private static double min(double[] v) { double m = Double.POSITIVE_INFINITY; for (double d : v) m = Math.min(m, d); return m; }

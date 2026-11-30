@@ -43,7 +43,9 @@ final class SocTrend {
         hi = Math.min(100, Math.ceil(high + 1));
         if (soc.length < 2) { delta = ""; return; }
         double change = soc[soc.length - 1] - soc[0];
-        delta = (change >= 0 ? "+" : "\u2212") + String.format(Locale.ROOT, "%.1f %%", Math.abs(change)) + note;
+        // round first, so a drift of -0.02 reads "+0.0 %", not "−0.0 %"
+        double shown = Math.round(change * 10) / 10.0;
+        delta = (shown >= 0 ? "+" : "\u2212") + String.format(Locale.ROOT, "%.1f %%", Math.abs(shown)) + note;
     }
 
     boolean empty() { return soc.length < 2; }
@@ -59,26 +61,26 @@ final class SocTrend {
         double target = Double.NaN;
         if (live != null && live.optLong("start", 0) > 0) {
             from = live.optLong("start");
-            label = "SOC · THIS CHARGE";
-            fromText = "plugged " + clock(from, zone);
+            label = "SOC · " + I18n.t("THIS CHARGE");
+            fromText = I18n.t("plugged") + " " + clock(from, zone);
             double t = flow == null ? Double.NaN : flow.optDouble("targetSoc", Double.NaN);
             if (t > 0 && t <= 100) target = t;
             note = " · " + UiFormat.duration((now - from) / (double) MIN);
         } else if (gear != null && gear != PARK) {
             if (leftPark > 0 && leftPark <= now) {
                 from = leftPark;
-                label = "SOC · THIS TRIP";
-                fromText = "left P " + clock(from, zone);
+                label = "SOC · " + I18n.t("THIS TRIP");
+                fromText = I18n.t("left P") + " " + clock(from, zone);
                 note = " · " + UiFormat.duration((now - from) / (double) MIN);
             } else {
                 from = now - HOUR;
-                label = "SOC · 1 H";
-                fromText = "\u22121 h";
+                label = "SOC · " + I18n.t("1 H");
+                fromText = "\u22121 " + I18n.t("h");
             }
         } else {
             from = now - 24 * HOUR;
-            label = "SOC · 24 H";
-            fromText = "\u221224 h";
+            label = "SOC · " + I18n.t("24 H");
+            fromText = "\u221224 " + I18n.t("h");
         }
         from = Math.min(from, now - 15 * MIN);
         JSONArray points = history == null ? null : history.optJSONArray("points");

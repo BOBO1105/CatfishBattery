@@ -56,7 +56,7 @@ final class ChargingPage extends FrameLayout {
         LinearLayout head = ui.row();
         head.setMinimumHeight(ui.dp(76));
         LinearLayout titles = ui.column();
-        titles.addView(ui.title("Charging"));
+        titles.addView(ui.title(I18n.zh() ? "充电" : "Charging")); // "Charging" alone is the state 充电中
         kicker = ui.kicker();
         titles.addView(kicker);
         head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -154,7 +154,7 @@ final class ChargingPage extends FrameLayout {
         kwNow = f[0]; soc = f[1]; kwhIn = f[2]; peak = f[3]; eta80 = f[4]; eta100 = f[5];
         curve = new ChargeCurveView(context);
         curve.setNight(ui.night);
-        curve.setContentDescription("Charge power versus SOC");
+        curve.setContentDescription(I18n.t("Charge power versus SOC"));
         LinearLayout.LayoutParams curveLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(130));
         curveLp.topMargin = ui.dp(12);
         liveBox.addView(curve, curveLp);
@@ -314,14 +314,15 @@ final class ChargingPage extends FrameLayout {
         LinearLayout rail = ui.row();
         rail.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6));
         rail.setBackground(ui.night ? ui.box(0, 0x2E4CC9F0, 999) : ui.box(ui.panel, ui.panelEdge, 20));
-        rail.setContentDescription("Chart range");
+        rail.setContentDescription(I18n.t("Chart range"));
         for (String r : ChargingModel.RANGES) {
             TextView b = ui.text(24, ui.muted, 700);
             b.setGravity(Gravity.CENTER);
             b.setMinWidth(ui.dp(92));
             b.setMinHeight(ui.dp(76));
             b.setPadding(ui.dp(26), ui.dp(12), ui.dp(26), ui.dp(12));
-            ChargingUi.set(b, r);
+            ChargingUi.set(b, rangeName(r));
+            b.setTag(r);
             b.setClickable(true);
             b.setFocusable(true);
             b.setOnClickListener(v -> setRange(r));
@@ -334,10 +335,16 @@ final class ChargingPage extends FrameLayout {
 
     private void markRange() {
         for (TextView b : rangeButtons) {
-            boolean on = range.contentEquals(b.getText());
+            boolean on = range.equals(b.getTag());
             ui.pill(b, on, ui.night ? 999 : 15);
             b.setSelected(on);
         }
+    }
+
+    /** "24h" as "24 小时" in Chinese; the English buttons keep the short codes. */
+    static String rangeName(String r) {
+        if (!I18n.zh()) return r;
+        return r.replace("h", " 小时").replace("d", " 天");
     }
 
     private View legend() {

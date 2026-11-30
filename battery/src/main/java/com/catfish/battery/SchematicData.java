@@ -21,14 +21,21 @@ final class SchematicData {
     // swipe card pages: range and energy, pack power, extremes ("--" / NaN / 0 when unknown)
     final String rangeKm, energyLeft, packKwText, powerState, highCellV;
     final double energyShare, packKw;
-    final int highCell, hotSensor, coolSensor; // cell 1-118, sensor 1-12, 0 = unknown
-    final boolean sohReading; // BECM DID 496D read in progress: the view shows a spinner in place of the value
+    final int highCell, hotSensor, coolSensor; // cell 1..cellCount, sensor 1-12, 0 = unknown
+    /** Cells in this pack (116 / 118 / 134 ...), from the reader's detected pack; 118 when unknown. */
+    final int cellCount;
+    final boolean sohReading;
+    /** energyLeft is the SOC x the detected pack's usable energy: the car does not report it (Galaxy E5). */
+    final boolean energyEstimated;
+    /** Nominal pack voltage class next to "HV pack": "400 V" (all supported packs run 360-460 V). */
+    final String packTag; // BECM DID 496D read in progress: the view shows a spinner in place of the value
 
     SchematicData(JSONObject data) {
         boolean live = data != null && Boolean.TRUE.equals(data.opt("streamConnected"));
         JSONObject flow = live ? data.optJSONObject("flow") : null;
         JSONObject current = live ? data : null;
-        cells = samples(data,"cells","cell","millivolts",118,2000,5000);
+        cellCount = cellCount(data);
+        cells = samples(data,"cells","cell","millivolts",cellCount,2000,5000);
         temperatures = samples(current,"cellTemps","sensor","tempC",12,-40,120);
         extremes = SchematicReadings.Cells.of(cells);
         cellBands = new SchematicReadings.Band[cells.length];
@@ -79,11 +86,12 @@ final class SchematicData {
         packPower = SchematicReadings.packPower(watts);
         powerIn = watts < 0;
         range = Double.isFinite(km) ? "≈ " + UiFormat.fixed(km,0," km") : "";
+        packTag = packTag(data);
         packVA = UiFormat.fixed(volts,1," V") + " · " + UiFormat.fixed(amps,1," A");
         inlet = SchematicReadings.inlet(data);
         double v2lW = number(flow,"v2lV",0,300) * number(flow,"v2lA",0,100);
-        loadsTitle = inlet == SchematicReadings.INLET_V2L ? "Power out \u00b7 V2L " + UiFormat.power(v2lW)
-                : (into && !plugged ? "Regen" : out || charging ? "In use" : "Idle")
+        loadsTitle = inlet == SchematicReadings.INLET_V2L ? I18n.t("Power out") + " \u00b7 V2L " + UiFormat.power(v2lW)
+                : I18n.t(into && !plugged ? "Regen" : out || charging ? "In use" : "Idle")
                 + (hvOn && Double.isFinite(watts) ? " · " + UiFormat.power(Math.abs(watts)) : "");
         dcState = dcdcOn instanceof Boolean ? (dcOn ? "ON" : "OFF") : UiFormat.MISSING;
         lvState = dcdcOn instanceof Boolean ? (dcOn ? "charging" : "discharging") : UiFormat.MISSING;
@@ -99,31 +107,48 @@ final class SchematicData {
         double socNow = number(current,"soc",0,100), target = number(flow,"targetSoc",1,100);
         double eta = charging ? number(flow,"chargeEtaMin",0,1440) : Double.NaN;
         double chargerW = Double.isFinite(charger) ? charger : charging ? -watts : Double.NaN;
-        kicker = "HV PACK \u00b7 400 V" + (range.isEmpty() ? "" : " \u00b7 " + range);
+        kicker = I18n.t("HV PACK") + " \u00b7 " + packTag + (range.isEmpty() ? "" : " \u00b7 " + range);
         powerLine = SchematicReadings.powerLine(volts,amps);
-        chargeTitle = "Charging \u00b7 " + (dcPlug ? "DC" : "AC") + (Double.isFinite(chargerW) ? " " + UiFormat.power(chargerW) : "");
-        chargeEta = Double.isNaN(eta) ? "" : (Double.isNaN(target) || target >= 100 ? "Full in " : "To " + UiFormat.fixed(target,0," %") + " in ")
-                + UiFormat.duration(eta);
+        chargeTitle = I18n.t("Charging") + " \u00b7 " + (dcPlug ? "DC" : "AC") + (Double.isFinite(chargerW) ? " " + UiFormat.power(chargerW) : "");
+        chargeEta = Double.isNaN(eta) ? "" : Double.isNaN(target) || target >= 100
+                ? I18n.f("Full in %s",UiFormat.duration(eta))
+                : I18n.f("To %s in %s",UiFormat.fixed(target,0," %"),UiFormat.duration(eta));
         socTarget = UiFormat.fixed(socNow,0," %") + (Double.isNaN(target) ? "" : " \u2192 " + UiFormat.fixed(target,0," %"));
         socProgress = Double.isFinite(socNow) ? socNow / (Double.isFinite(target) ? target : 100) : 0;
         chargeAdded = UiFormat.fixed(number(flow,"chargeKwh",0,200),1," kWh");
         inletName = inlet == SchematicReadings.INLET_DC ? "CCS2" : "AC Type 2";
-        inletValue = inlet == SchematicReadings.INLET_V2L ? UiFormat.power(v2lW) + " out" : UiFormat.power(chargerW);
+        inletValue = inlet == SchematicReadings.INLET_V2L ? UiFormat.power(v2lW) + " " + I18n.t("out") : UiFormat.power(chargerW);
         rangeKm = UiFormat.fixed(km,0,"");
-        double energy = number(current,"energyWh",0,200000);
-        energyLeft = UiFormat.fixed(energy / 1000,1," kWh");
+        double reported = number(current,"energyWh",0,200000);
+        energyEstimated = Double.isNaN(reported) && Double.isFinite(number(current,"energyEstWh",0,200000));
+        double energy = energyEstimated ? number(current,"energyEstWh",0,200000) : reported;
+        energyLeft = (energyEstimated ? "≈ " : "") + UiFormat.fixed(energy / 1000,1," kWh");
         energyShare = Double.isFinite(energy) && Double.isFinite(socNow) ? socNow / 100 : Double.NaN;
         packKw = watts / 1000;
         packKwText = Double.isNaN(packKw) ? UiFormat.MISSING
                 : (packKw >= .05 ? "+" : packKw <= -.05 ? "\u2212" : "") + String.format(java.util.Locale.US,"%.1f",Math.abs(packKw));
         powerState = Double.isNaN(watts) ? "" : charging ? "Charging" : into && !plugged ? "Regen" : out ? "In use" : "Idle";
-        double maxNo = number(flow,"cellMaxNo",1,118);
+        double maxNo = number(flow,"cellMaxNo",1,cellCount);
         highCell = Double.isNaN(maxNo) ? 0 : (int) maxNo; // the BMS's highest cell (HvBattVoltMaxSerlNr)
         highCellV = UiFormat.fixed(number(current,"cellMaxV",2,5),3," V");
         hotSensor = extreme(temperatures,true) + 1;
         coolSensor = extreme(temperatures,false) + 1;
         chargeNote = SchematicReadings.chargeNote(number(flow,"chargeKwh",0,200),
                 charging ? number(flow,"chargeEtaMin",0,1440) : Double.NaN);
+    }
+
+    /** "400 V", or "118 串" / "118 cells" once the reader knows the pack. */
+    static String packTag(JSONObject data) {
+        JSONObject v = data == null ? null : data.optJSONObject("vehicle");
+        int cells = v == null ? 0 : v.optInt("cells", 0);
+        if (v == null || v.isNull("pack") && v.optInt("seenCells", 0) == 0) return "400 V";
+        return cells + (I18n.zh() ? " 串" : " cells");
+    }
+
+    /** expectedCellCount from the reader (the detected pack), 118 (the EX5 drawing) when absent or out of range. */
+    static int cellCount(JSONObject data) {
+        int n = data == null ? 0 : data.optInt("expectedCellCount", 0);
+        return n >= 1 && n <= VehicleProfile.MAX_CELLS ? n : 118;
     }
 
     /** Index of the first highest (or lowest) finite reading, -1 when there is none. */

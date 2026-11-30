@@ -26,6 +26,9 @@ final class BatterySettings {
 
     private BatterySettings() { }
 
+    /** Currency for settings never saved: THB (the EX5 owners), CNY on the Galaxy E5 (set by VehicleProfile.init). */
+    static volatile String defaultCurrency = "THB";
+
     /** A clean copy of {@code raw}: defaults for whatever is missing, broken or out of range. */
     static String clean(String raw) {
         JSONObject in;
@@ -33,8 +36,8 @@ final class BatterySettings {
         catch (JSONException e) { in = new JSONObject(); }
         try {
             JSONObject out = new JSONObject();
-            String currency = in.optString("currency", "THB");
-            out.put("currency", CURRENCIES.contains(currency) ? currency : "THB");
+            String currency = in.optString("currency", defaultCurrency);
+            out.put("currency", CURRENCIES.contains(currency) ? currency : defaultCurrency);
             JSONArray chargers = new JSONArray();
             Set<String> ids = new HashSet<>();
             JSONArray list = in.optJSONArray("chargers");
@@ -54,7 +57,7 @@ final class BatterySettings {
             }
             if (chargers.length() == 0) {
                 ids.add("home");
-                chargers.put(new JSONObject().put("id", "home").put("name", "Home").put("price", 0)
+                chargers.put(new JSONObject().put("id", "home").put("name", I18n.zh() ? "家充" : "Home").put("price", 0)
                         .put("tou", false).put("peak", 0).put("offPeak", 0));
             }
             out.put("chargers", chargers);

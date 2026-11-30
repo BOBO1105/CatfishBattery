@@ -53,7 +53,7 @@ final class HealthPage extends FrameLayout {
         ChargingUi.set(kicker, "SOH from the BECM, once a day in Park · tap to read now");
         kicker.setOnClickListener(v -> {
             BatteryDataHub.readBecmSohNow();
-            android.widget.Toast.makeText(context, "Reading the BECM (Park only)…", android.widget.Toast.LENGTH_SHORT).show();
+            android.widget.Toast.makeText(context, I18n.t("Reading the BECM (Park only)…"), android.widget.Toast.LENGTH_SHORT).show();
         });
         titles.addView(kicker);
         head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -121,8 +121,8 @@ final class HealthPage extends FrameLayout {
         ((LinearLayout.LayoutParams) collectTrack.getLayoutParams()).topMargin = ui.dp(20);
         collectCol.addView(collectTrack);
         collectBody = ui.text(24, ui.muted, 400);
-        ChargingUi.set(collectBody, "A rate needs readings over " + HealthModel.MIN_DAYS
-                + " days and at least one SOH change. The BECM is read once a day when the app opens in Park.");
+        ChargingUi.set(collectBody, I18n.f("A rate needs readings over %d days and at least one SOH change. "
+                + "The BECM is read once a day when the app opens in Park.", HealthModel.MIN_DAYS));
         collectCol.addView(collectBody, margins(ChargingUi.fillWidth(), 14));
         // a bare View with WRAP_CONTENT height measures to all the space left; keep the divider's own 1 dp height
         View rule = ui.divider(false);

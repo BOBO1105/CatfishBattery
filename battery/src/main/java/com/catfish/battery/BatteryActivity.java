@@ -31,6 +31,7 @@ public final class BatteryActivity extends Activity {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private Button[] tabs;
+    private android.widget.TextView vehicleTitle;
     private View[] pages;
     private StatusPage status;
     private ChargingPage charging;
@@ -45,8 +46,13 @@ public final class BatteryActivity extends Activity {
 
     private static final String CAR_ENERGY = "android.car.permission.CAR_ENERGY";
 
+    @Override protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(I18n.wrap(base));
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        VehicleProfile.init(this);
         BatteryService.start(this);
         BatteryDataHub.acquire(this);
         // range (RANGE_REMAINING) needs the car's energy permission; ask once, the range probe picks it up when granted
@@ -55,6 +61,9 @@ public final class BatteryActivity extends Activity {
         }
         setContentView(R.layout.activity_battery);
         if (state != null) page = state.getString("page", page);
+        else page = requestedPage(getIntent(), page);
+        vehicleTitle = findViewById(R.id.vehicle_title);
+        updateVehicleTitle();
         tabs = new Button[] { findViewById(R.id.battery_tab_status), findViewById(R.id.battery_tab_charging),
                 findViewById(R.id.battery_tab_history), findViewById(R.id.battery_tab_health),
                 findViewById(R.id.battery_tab_settings) };
@@ -74,6 +83,21 @@ public final class BatteryActivity extends Activity {
             tabs[i].setOnClickListener(v -> select(name));
         }
         show(page);
+        if (getIntent() != null && getIntent().getStringExtra("view") != null) status.showView(getIntent().getStringExtra("view"));
+    }
+
+    /** "am start ... -e page settings" opens that tab (and "-e view cells" the Cells view); unknown names are ignored. */
+    private static String requestedPage(android.content.Intent intent, String fallback) {
+        String asked = intent == null ? null : intent.getStringExtra("page");
+        for (String p : PAGES) if (p.equals(asked)) return p;
+        return fallback;
+    }
+
+    @Override protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        String asked = requestedPage(intent, null);
+        if (asked != null) select(asked);
+        if (intent != null && intent.getStringExtra("view") != null) status.showView(intent.getStringExtra("view"));
     }
 
     @Override protected void onResume() {
@@ -167,9 +191,19 @@ public final class BatteryActivity extends Activity {
         }
         final JSONObject snapshot = data;
         main.post(() -> {
+            updateVehicleTitle(); // the pack (440 / 530 / 610 km) is known once the first cell struct arrives
             if (resumed && "status".equals(page)) status.refresh(snapshot);
         });
     }
+
+    /** "银河 E5 · 530 km" under the app name: the car's name, never only its code (E245). */
+    private void updateVehicleTitle() {
+        String title = VehicleProfile.title();
+        if (vehicleTitle != null && !title.contentEquals(vehicleTitle.getText())) vehicleTitle.setText(title);
+    }
+
+    /** Settings changed the language: rebuild every page in it (the selected page survives, as on day/night). */
+    void languageChanged() { recreate(); }
 
     private static JSONObject offline() {
         try {

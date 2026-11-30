@@ -116,8 +116,8 @@ final class UpdateCheck {
     /** The Update card's one line. */
     static String summary(List<Release> list, String installed) {
         Release l = latest(list);
-        if (l == null) return "Not checked yet · you have " + installed;
-        return newer(l.version, installed) ? l.version + " available · you have " + installed : "Up to date · " + installed;
+        if (l == null) return I18n.f("Not checked yet · you have %s", installed);
+        return newer(l.version, installed) ? I18n.f("%s available · you have %s", l.version, installed) : I18n.f("Up to date · %s", installed);
     }
 
     /** Off the UI thread: the release list, or null when offline or GitHub answers anything but 200. */
