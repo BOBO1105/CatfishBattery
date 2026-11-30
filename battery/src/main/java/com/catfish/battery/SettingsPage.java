@@ -43,12 +43,12 @@ final class SettingsPage extends FrameLayout {
     private static final String TAG = "CatfishBattery";
 
     private final ChargingUi ui;
-    private static final String[] SECTIONS = { "Vehicle & language", "Region", "Preferences", "Chargers & prices", "Totals & reset", "Update", "About" };
-    private static final String[] ICONS = { "\uD83D\uDE97", "\uD83C\uDF0F", "\u2699\uFE0E", "\u26A1\uFE0E", "\u21BB", "\u2B07\uFE0E", "i" };
+    private static final String[] SECTIONS = { "Vehicle & language", "Region", "Preferences", "Chargers & prices", "Totals & reset", "About" };
+    private static final String[] ICONS = { "\uD83D\uDE97", "\uD83C\uDF0F", "\u2699\uFE0E", "\u26A1\uFE0E", "\u21BB", "i" };
     // summary slots, in SECTIONS order
-    private static final int S_VEHICLE = 0, S_REGION = 1, S_PREFS = 2, S_CHARGERS = 3, S_TOTALS = 4, S_UPDATE = 5, S_ABOUT = 6;
+    private static final int S_VEHICLE = 0, S_REGION = 1, S_PREFS = 2, S_CHARGERS = 3, S_TOTALS = 4, S_ABOUT = 5;
 
-    private final LinearLayout chargersBox, prefs, totals, region, pricesBox, update, vehicle;
+    private final LinearLayout chargersBox, prefs, totals, region, pricesBox, vehicle;
     private TextView chargersNote;
     private final View[] items = new View[SECTIONS.length], panes;
     private final TextView[] summaries = new TextView[SECTIONS.length];
@@ -65,10 +65,7 @@ final class SettingsPage extends FrameLayout {
     private TextView nextResetLine;
     private Spinner monthsSpinner, daySpinner;
     private ChargerPrices prices;
-    private boolean pricesOnline, fetchStarted, updateStarted, checking;
-    private List<UpdateCheck.Release> releases;
-    private boolean installing, installFailed;
-    private String installState; // null until Install is tapped
+    private boolean pricesOnline, fetchStarted;
     private JSONObject live; // the dataJson() poll read when the page was shown, for the cost to 80 %
 
     SettingsPage(Context context) {
@@ -116,9 +113,8 @@ final class SettingsPage extends FrameLayout {
         totals = ui.column();
         region = ui.column();
         pricesBox = ui.column();
-        update = ui.column();
         vehicle = ui.column();
-        panes = new View[] { vehicle, region, prefs, chargers, totals, update, about() };
+        panes = new View[] { vehicle, region, prefs, chargers, totals, about() };
         for (View p : panes) sections.addView(p, ChargingUi.fillWidth());
 
         // save bar
@@ -136,7 +132,6 @@ final class SettingsPage extends FrameLayout {
         card.addView(bar, barLp);
         setState("Loading…", ui.muted);
         saveEnabled(false);
-        buildUpdate();
         buildVehicle();
         ChargingUi.set(summaries[S_ABOUT], "v" + BuildConfig.VERSION_NAME + " · " + I18n.t("built") + " " + UiFormat.date(BuildConfig.BUILD_TIME, TimeZone.getDefault()));
         show(0);
@@ -339,133 +334,6 @@ final class SettingsPage extends FrameLayout {
         return t;
     }
 
-    // ---- Update: latest GitHub release and changelog ----
-
-    /** Once per app run, or when the driver taps Check now: read the release list off the UI thread. */
-    private void checkUpdate(boolean force) {
-        if (checking || (updateStarted && !force)) return;
-        updateStarted = true;
-        checking = true;
-        buildUpdate();
-        ChargingUi.background(() -> {
-            List<UpdateCheck.Release> fresh = UpdateCheck.fetch();
-            post(() -> {
-                checking = false;
-                if (fresh != null) releases = fresh;
-                else if (force) Toast.makeText(getContext(), I18n.t("Could not reach GitHub"), Toast.LENGTH_SHORT).show();
-                buildUpdate();
-            });
-        });
-    }
-
-    /** Install button: download, check and install off the UI thread; the app is replaced and reopens by itself. */
-    private void install(UpdateCheck.Release release) {
-        if (installing) return;
-        installing = true;
-        installFailed = false;
-        installState = "Starting…";
-        buildUpdate();
-        ChargingUi.background(() -> {
-            try {
-                UpdateInstaller.install(getContext(), release, step -> post(() -> { installState = step; buildUpdate(); }));
-            } catch (java.io.IOException | RuntimeException e) {
-                String why = e.getMessage() == null ? e.toString() : e.getMessage();
-                post(() -> { installing = false; installFailed = true; installState = I18n.t("Install failed:") + " " + why; buildUpdate(); });
-            }
-        });
-    }
-
-    private void buildUpdate() {
-        update.removeAllViews();
-        String installed = BuildConfig.VERSION_NAME;
-        ChargingUi.set(summaries[S_UPDATE], checking && releases == null ? I18n.f("Checking… · you have %s", installed) : UpdateCheck.summary(releases, installed));
-        update.addView(h3("Update", "Latest releases of Catfish Battery on GitHub. Install updates in place: settings and history stay."));
-        UpdateCheck.Release latest = UpdateCheck.latest(releases);
-        boolean available = latest != null && UpdateCheck.newer(latest.version, installed);
-
-        LinearLayout top = ui.row();
-        top.setGravity(Gravity.TOP);
-        LinearLayout status = ui.column();
-        TextView big = ui.text(34, available ? ui.good : ui.text, 700);
-        ChargingUi.set(big, latest == null ? I18n.t(checking ? "Checking…" : "Not checked") : available ? I18n.f("%s available", latest.version) : I18n.t("Up to date"));
-        status.addView(big);
-        TextView small = ui.text(21, ui.muted, 400);
-        small.setPadding(0, ui.dp(8), 0, ui.dp(18));
-        ChargingUi.set(small, I18n.f("Installed %s (build %d)", installed, BuildConfig.VERSION_CODE)
-                + (latest == null ? (checking ? "" : " · " + I18n.t("GitHub not reached")) : " · " + I18n.t("latest") + " " + latest.version + (latest.date.isEmpty() ? "" : ", " + latest.date)));
-        status.addView(small);
-        LinearLayout actions = ui.row();
-        if (available && latest.apkUrl != null) {
-            Button install = ui.button(installing ? I18n.t("Installing…") : I18n.t("Install") + " " + latest.version, 22, true);
-            install.setEnabled(!installing);
-            install.setOnClickListener(v -> install(latest));
-            actions.addView(install, ChargingUi.wrap());
-        }
-        Button check = ui.button(checking ? "Checking…" : "Check now", 22, false);
-        check.setEnabled(!checking && !installing);
-        check.setOnClickListener(v -> checkUpdate(true));
-        LinearLayout.LayoutParams checkLp = ChargingUi.wrap();
-        if (actions.getChildCount() > 0) checkLp.leftMargin = ui.dp(14);
-        actions.addView(check, checkLp);
-        status.addView(actions, ChargingUi.wrap());
-        if (installState != null) {
-            TextView note = ui.text(20, installFailed ? ui.danger : ui.muted, 400);
-            note.setPadding(0, ui.dp(12), 0, 0);
-            ChargingUi.set(note, installState);
-            status.addView(note);
-        }
-        top.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        String link = latest == null ? UpdateCheck.RELEASES_PAGE : latest.url;
-        LinearLayout qrBox = ui.column();
-        qrBox.setGravity(Gravity.CENTER_HORIZONTAL);
-        android.widget.ImageView qr = new android.widget.ImageView(getContext());
-        qr.setImageBitmap(qr(link, 360));
-        qr.setBackground(ui.box(0xFFFFFFFF, 0, 14));
-        qr.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        qr.setContentDescription(I18n.t("QR code") + " " + link);
-        qrBox.addView(qr, new LinearLayout.LayoutParams(ui.dp(200), ui.dp(200)));
-        TextView cap = ui.text(18, ui.muted, 400);
-        cap.setGravity(Gravity.CENTER);
-        cap.setPadding(0, ui.dp(8), 0, 0);
-        ChargingUi.set(cap, "Scan to open the release\non your phone");
-        qrBox.addView(cap);
-        LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(ui.dp(260), ViewGroup.LayoutParams.WRAP_CONTENT);
-        qlp.leftMargin = ui.dp(24);
-        top.addView(qrBox, qlp);
-        update.addView(top, ChargingUi.fillWidth());
-
-        if (releases == null || releases.isEmpty()) return;
-        TextView head = ui.text(26, ui.text, 700);
-        head.setPadding(0, ui.dp(26), 0, ui.dp(4));
-        ChargingUi.set(head, "Changelog");
-        update.addView(head);
-        for (UpdateCheck.Release r : releases) {
-            update.addView(ui.divider(false));
-            LinearLayout row = ui.row();
-            row.setPadding(0, ui.dp(14), 0, ui.dp(6));
-            TextView v = ui.text(24, ui.accent, 700);
-            ChargingUi.set(v, r.version + (r.date.isEmpty() ? "" : "  ·  " + r.date));
-            row.addView(v, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            String tag = r.version.equals(installed) ? "Installed" : UpdateCheck.newer(r.version, installed) ? "New" : "";
-            if (!tag.isEmpty()) {
-                TextView t = ui.text(18, tag.equals("New") ? ui.good : ui.muted, 700);
-                t.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6));
-                t.setBackground(ui.box(0, tag.equals("New") ? ui.good : ui.panelEdge, 999));
-                ChargingUi.set(t, tag);
-                row.addView(t);
-            }
-            update.addView(row, ChargingUi.fillWidth());
-            for (String line : r.notes) {
-                TextView n = ui.text(20, line.startsWith("•") || line.startsWith("   ") ? ui.text : ui.muted, 400);
-                n.setPadding(ui.dp(4), ui.dp(4), 0, ui.dp(4));
-                n.setLineSpacing(ui.dp(3), 1f);
-                ChargingUi.set(n, line);
-                update.addView(n);
-            }
-        }
-    }
-
     // ---- About ----
 
     /** Set to the owner's https://ko-fi.com/<name> to show the Ko-fi card with its QR code; empty hides it. */
@@ -588,7 +456,6 @@ final class SettingsPage extends FrameLayout {
                 live = p;
                 if (prices == null) prices = list;
                 fetchPrices();
-                checkUpdate(false);
                 if (form != null) buildRegion();
                 if (dirty || saving) return; // the driver started editing meanwhile
                 if (!apply(j)) { if (form == null) setState("Settings unavailable", ui.danger); return; }

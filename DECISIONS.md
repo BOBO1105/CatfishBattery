@@ -218,3 +218,8 @@ Do not resolve signer mismatches by uninstalling or clearing data.
   34/34/33/33 (134). Positions stay illustrative.
 - `am start ... -e page <status|charging|history|health|settings> -e view <schematic|cells>` opens a tab; the emulator
   sweep uses it where shell taps do not reach the VM.
+
+## No in-app update (2026-12-01, 1.7.1)
+- Owner request: Settings > Update is gone, with UpdateCheck, UpdateInstaller and LoopbackAdb. The app no longer reads
+  the original author's GitHub releases and has no install path of its own; updates go through `adb install -r` as in
+  the README. The charger price list (`charger-prices.json`) is still fetched read-only when online.
