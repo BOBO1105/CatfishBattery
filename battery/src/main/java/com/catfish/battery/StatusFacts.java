@@ -24,13 +24,16 @@ final class StatusFacts {
     final String cellMax, cellMin, cellDelta;
     final int deltaLevel, tempMaxLevel, tempMinLevel;
     final String tempMax, tempMin, tempSpread;
+    /** Under each extreme: which cell / sensor it is ("BMS" for the BMS's own max / min); under each spread: how many it covers. */
+    final String cellMaxNote, cellMinNote, cellDeltaNote, tempMaxNote, tempMinNote, tempSpreadNote;
     final String used, charged, regen, cost, costNote, since;
     final String cellCount, sensorCount;
     final boolean regenReal;
     final String legendVmin, legendVmax, legendTmin, legendTmax;
 
-    private StatusFacts(Integer vMax, Integer vMin, Integer tMax, Integer tMin, int cells, int sensors, int cellTotal,
-                        int sensorTotal, JSONObject totals, JSONObject settings, TimeZone zone) {
+    private StatusFacts(Integer vMax, Integer vMin, Integer vMaxNo, Integer vMinNo, Integer tMax, Integer tMin, Integer tMaxNo,
+                        Integer tMinNo, int cells, int sensors, int cellTotal, int sensorTotal, JSONObject totals,
+                        JSONObject settings, TimeZone zone) {
         Integer delta = vMax != null && vMin != null && vMax >= vMin ? vMax - vMin : null;
         cellMax = StatusFormat.whole(vMax, " mV");
         cellMin = StatusFormat.whole(vMin, " mV");
@@ -42,6 +45,13 @@ final class StatusFacts {
         tempMinLevel = StatusFormat.tempLevel(tMin);
         tempMin = StatusFormat.whole(tMin, " \u00b0C");
         tempSpread = StatusFormat.whole(spread, " \u00b0C");
+        String bms = vMax == null ? UiFormat.MISSING : "BMS";
+        cellMaxNote = vMaxNo != null ? I18n.f("Cell %d", vMaxNo) : bms;
+        cellMinNote = vMinNo != null ? I18n.f("Cell %d", vMinNo) : bms;
+        cellDeltaNote = cells > 0 ? I18n.f(cells == 1 ? "%d cell" : "%d cells", cells) : bms;
+        tempMaxNote = tMaxNo != null ? I18n.f("Sensor %d", tMaxNo) : UiFormat.MISSING;
+        tempMinNote = tMinNo != null ? I18n.f("Sensor %d", tMinNo) : UiFormat.MISSING;
+        tempSpreadNote = sensors > 0 ? I18n.f(sensors == 1 ? "%d sensor" : "%d sensors", sensors) : UiFormat.MISSING;
         legendVmin = cellMin;
         legendVmax = cellMax;
         legendTmin = tempMin;
@@ -72,10 +82,11 @@ final class StatusFacts {
     static StatusFacts from(JSONObject data, JSONObject settingsData, TimeZone zone) {
         boolean live = data.optBoolean("streamConnected", false);
         Map<Integer, Integer> cells = CellsModel.cellSamples(data);
-        Integer max = null, min = null;
-        for (int v : cells.values()) {
-            if (max == null || v > max) max = v;
-            if (min == null || v < min) min = v;
+        Integer max = null, min = null, maxNo = null, minNo = null;
+        for (Map.Entry<Integer, Integer> e : new java.util.TreeMap<>(cells).entrySet()) {
+            int v = e.getValue();
+            if (max == null || v > max) { max = v; maxNo = e.getKey(); }
+            if (min == null || v < min) { min = v; minNo = e.getKey(); }
         }
         if (max == null) {
             Double bmsMax = live ? range(data, "cellMaxV", 2, 5) : null, bmsMin = live ? range(data, "cellMinV", 2, 5) : null;
@@ -83,16 +94,17 @@ final class StatusFacts {
             min = bmsMin == null ? null : (int) Math.round(bmsMin * 1000);
         }
         Map<Integer, Integer> temps = CellsModel.sensorTemps(data);
-        Integer tMax = null, tMin = null;
-        for (int v : temps.values()) {
-            if (tMax == null || v > tMax) tMax = v;
-            if (tMin == null || v < tMin) tMin = v;
+        Integer tMax = null, tMin = null, tMaxNo = null, tMinNo = null;
+        for (Map.Entry<Integer, Integer> e : new java.util.TreeMap<>(temps).entrySet()) {
+            int v = e.getValue();
+            if (tMax == null || v > tMax) { tMax = v; tMaxNo = e.getKey(); }
+            if (tMin == null || v < tMin) { tMin = v; tMinNo = e.getKey(); }
         }
         JSONObject settings = settingsData == null ? null : settingsData.optJSONObject("settings");
         int sensorTotal = data.optInt("expectedCellTempCount", CellsModel.SENSORS);
         if (sensorTotal < 1 || sensorTotal > CellsModel.SENSORS) sensorTotal = CellsModel.SENSORS;
-        return new StatusFacts(max, min, tMax, tMin, cells.size(), temps.size(), SchematicData.cellCount(data), sensorTotal,
-                data.optJSONObject("totals"), settings, zone);
+        return new StatusFacts(max, min, maxNo, minNo, tMax, tMin, tMaxNo, tMinNo, cells.size(), temps.size(),
+                SchematicData.cellCount(data), sensorTotal, data.optJSONObject("totals"), settings, zone);
     }
 
     /** The AC (home) charger's rate: its off-peak price when it bills by time of use. */

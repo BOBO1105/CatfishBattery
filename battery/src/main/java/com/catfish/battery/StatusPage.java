@@ -52,6 +52,7 @@ final class StatusPage extends FrameLayout {
 
     private final TextView liveBadge, resetButton, tabSchematic, tabCells, cellCount, sensorCount;
     private final TextView cellMax, cellMin, cellDelta, tMax, tMin, tSpread, used, charged, regen, cost, since, costNote;
+    private final TextView cellMaxNote, cellMinNote, cellDeltaNote, tMaxNote, tMinNote, tSpreadNote;
     private final TextView legendCells, legendSensors;
     private final View packWrap, legend, schematicPanel;
     private final PackSchematicView schematic;
@@ -163,12 +164,19 @@ final class StatusPage extends FrameLayout {
         LinearLayout facts = new LinearLayout(context);
         facts.setBaselineAligned(false);
         LinearLayout cellGroup = group(context), tempGroup = group(context), energyGroup = group(context);
-        cellMax = fact(context, cellGroup, I18n.t("Max"), null);
-        cellMin = fact(context, cellGroup, I18n.t("Min"), null);
-        cellDelta = fact(context, cellGroup, I18n.t("Diff"), null);
-        tMax = fact(context, tempGroup, I18n.t("T max"), null);
-        tMin = fact(context, tempGroup, I18n.t("T min"), null);
-        tSpread = fact(context, tempGroup, I18n.t("Spread"), null);
+        // every cell has a note line, so the six on the left line up with the four energy figures
+        cellMaxNote = note(context, UiFormat.MISSING);
+        cellMinNote = note(context, UiFormat.MISSING);
+        cellDeltaNote = note(context, UiFormat.MISSING);
+        tMaxNote = note(context, UiFormat.MISSING);
+        tMinNote = note(context, UiFormat.MISSING);
+        tSpreadNote = note(context, UiFormat.MISSING);
+        cellMax = fact(context, cellGroup, I18n.t("Max"), cellMaxNote);
+        cellMin = fact(context, cellGroup, I18n.t("Min"), cellMinNote);
+        cellDelta = fact(context, cellGroup, I18n.t("Diff"), cellDeltaNote);
+        tMax = fact(context, tempGroup, I18n.t("T max"), tMaxNote);
+        tMin = fact(context, tempGroup, I18n.t("T min"), tMinNote);
+        tSpread = fact(context, tempGroup, I18n.t("Spread"), tSpreadNote);
         since = note(context, I18n.t("from boot"));
         used = fact(context, energyGroup, I18n.t("Used"), since);
         charged = fact(context, energyGroup, I18n.t("Charged"), note(context, I18n.t("charger \u2192 pack")));
@@ -234,6 +242,12 @@ final class StatusPage extends FrameLayout {
         tMax.setTextColor(level(x.tempMax, x.tempMaxLevel));
         tMin.setTextColor(level(x.tempMin, x.tempMinLevel));
         set(tSpread, x.tempSpread);
+        set(cellMaxNote, x.cellMaxNote);
+        set(cellMinNote, x.cellMinNote);
+        set(cellDeltaNote, x.cellDeltaNote);
+        set(tMaxNote, x.tempMaxNote);
+        set(tMinNote, x.tempMinNote);
+        set(tSpreadNote, x.tempSpreadNote);
         set(used, x.used);
         set(charged, x.charged);
         set(regen, x.regen);

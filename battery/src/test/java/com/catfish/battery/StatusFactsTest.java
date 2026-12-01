@@ -25,6 +25,8 @@ public class StatusFactsTest {
         assertEquals("--", f.tempMax);
         assertEquals("--", f.tempMin);
         assertEquals("--", f.tempSpread);
+        assertEquals("--", f.cellMaxNote); // a note line even without data, so the row keeps its height
+        assertEquals("--", f.tempSpreadNote);
         assertEquals("--", f.used);
         assertEquals("--", f.charged);
         assertEquals("--", f.regen);
@@ -47,6 +49,9 @@ public class StatusFactsTest {
         assertEquals("3690 mV", f.cellMin);
         assertEquals("35 mV", f.cellDelta);
         assertEquals(StatusFormat.WARN, f.deltaLevel);
+        assertEquals("Cell 2", f.cellMaxNote);
+        assertEquals("Cell 3", f.cellMinNote);
+        assertEquals("3 cells", f.cellDeltaNote);
         assertEquals("3/118 cells", f.cellCount);
         assertEquals("3690 mV", f.legendVmin);
         assertEquals("3725 mV", f.legendVmax);
@@ -59,6 +64,8 @@ public class StatusFactsTest {
         assertEquals("3650 mV", f.cellMin);
         assertEquals("62 mV", f.cellDelta);
         assertEquals(StatusFormat.DANGER, f.deltaLevel);
+        assertEquals("BMS", f.cellMaxNote); // the BMS's own max / min: no cell number to name
+        assertEquals("BMS", f.cellDeltaNote);
         f = facts("{\"streamConnected\":false,\"cellMaxV\":3.712,\"cellMinV\":3.65,\"cells\":[]}", null);
         assertEquals("--", f.cellMax);
     }
@@ -70,6 +77,9 @@ public class StatusFactsTest {
         assertEquals("31 \u00b0C", f.tempMax);
         assertEquals("27 \u00b0C", f.tempMin);
         assertEquals("4 \u00b0C", f.tempSpread);
+        assertEquals("Sensor 1", f.tempMaxNote);
+        assertEquals("Sensor 5", f.tempMinNote);
+        assertEquals("2 sensors", f.tempSpreadNote);
         assertEquals("2/12 sensors", f.sensorCount);
         assertEquals("27 \u00b0C", f.legendTmin);
         f = facts("{\"streamConnected\":false,\"cells\":[]," + temps + "}", null);
