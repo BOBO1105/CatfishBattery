@@ -1,0 +1,136 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (e.g. v1.9.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build Signed Release APK & Publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify signing secrets and decode keystore
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in SIGNING_KEYSTORE_BASE64 SIGNING_KEYSTORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required repository secret: $var"
+              exit 1
+            fi
+          done
+          KEYSTORE_FILE="$RUNNER_TEMP/catfish-release.keystore"
+          printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          echo "CATFISH_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+
+      - name: Build, test, lint, and sign release APK
+        env:
+          CATFISH_REQUIRE_RELEASE_SIGNING: "true"
+          CATFISH_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          CATFISH_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          CATFISH_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: ./gradlew :battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease --console=plain
+
+      - name: Verify APK signature and compute SHA256SUMS
+        id: verify
+        env:
+          EXPECTED_SIGNER_SHA256: ${{ vars.EXPECTED_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          APK_PATH="$(ls battery/build/outputs/apk/release/catfish_battery_*_release.apk | head -n 1)"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Release APK not found"
+            exit 1
+          fi
+          APK_NAME="$(basename "$APK_PATH")"
+          APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          CERT_OUT="$("$APKSIGNER" verify --print-certs "$APK_PATH")"
+          echo "$CERT_OUT"
+          SIGNER_SHA256="$(echo "$CERT_OUT" | awk '/certificate SHA-256 digest:/ {print tolower($NF); exit}')"
+          EXPECTED="${EXPECTED_SIGNER_SHA256:-9ba0cfc4cc9c1dba3fb9a7d42b02513ebddba6757daeae7667fa70e64ddae7d2}"
+          if [ "$SIGNER_SHA256" != "$(echo "$EXPECTED" | tr '[:upper:]' '[:lower:]')" ]; then
+            echo "::error::APK signer SHA-256 mismatch! got=$SIGNER_SHA256 expected=$EXPECTED"
+            exit 1
+          fi
+          (cd "$(dirname "$APK_PATH")" && sha256sum "$APK_NAME") > "$RUNNER_TEMP/SHA256SUMS"
+          APK_SHA256="$(awk '{print $1}' "$RUNNER_TEMP/SHA256SUMS")"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
+          echo "signer_sha256=$SIGNER_SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/catfish-release.keystore"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          APK_PATH: ${{ steps.verify.outputs.apk_path }}
+          APK_NAME: ${{ steps.verify.outputs.apk_name }}
+          APK_SHA256: ${{ steps.verify.outputs.apk_sha256 }}
+          SIGNER_SHA256: ${{ steps.verify.outputs.signer_sha256 }}
+        run: |
+          set -euo pipefail
+          SIGNER_SHORT="${SIGNER_SHA256:0:8}…${SIGNER_SHA256:60:4}"
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$APK_PATH" "$RUNNER_TEMP/SHA256SUMS" --clobber
+          else
+            gh release create "$TAG_NAME" \
+              "$APK_PATH" "$RUNNER_TEMP/SHA256SUMS" \
+              --title "Catfish Battery ${TAG_NAME#v}" \
+              --generate-notes
+            EXISTING_BODY="$(gh release view "$TAG_NAME" --json body -q .body 2>/dev/null || true)"
+            {
+              printf '%s\n\n' "$EXISTING_BODY"
+              printf '%s\n' "---"
+              printf '\n### 校验信息\n\n'
+              printf -- '- 文件：`%s`\n' "$APK_NAME"
+              printf -- '- Signer SHA-256：`%s`（完整：`%s`）\n' "$SIGNER_SHORT" "$SIGNER_SHA256"
+              printf -- '- APK SHA-256：`%s`\n' "$APK_SHA256"
+              printf -- '- 升级方式：驻车状态下使用 `adb install -r` 覆盖安装（保留充电历史、设置与 EVCC 授权，切勿卸载）。\n'
+            } > "$RUNNER_TEMP/release-notes.md"
+            gh release edit "$TAG_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+
+      - name: Upload APK to distribution store (optional)
+        env:
+          EVCC_STORE_MANAGE_URL: ${{ secrets.EVCC_STORE_MANAGE_URL }}
+          APK_PATH: ${{ steps.verify.outputs.apk_path }}
+        run: |
+          set -euo pipefail
+          if [ -z "${EVCC_STORE_MANAGE_URL:-}" ]; then
+            echo "Optional store upload skipped (secret not configured)."
+            exit 0
+          fi
+          python3 battery/tools/store-upload.py "$APK_PATH"

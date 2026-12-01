@@ -20,10 +20,36 @@ android {
 
     buildFeatures { buildConfig true }
 
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("CATFISH_KEYSTORE_PATH")
+            def ksPass = System.getenv("CATFISH_KEYSTORE_PASSWORD")
+            def kAlias = System.getenv("CATFISH_KEY_ALIAS")
+            def kPass = System.getenv("CATFISH_KEY_PASSWORD")
+            if (ksPath != null && !ksPath.trim().isEmpty()) {
+                def ksFile = file(ksPath.trim())
+                if (!ksFile.isFile()) {
+                    throw new GradleException("CATFISH_KEYSTORE_PATH does not point to an existing file: ${ksPath}")
+                }
+                if (!ksPass || !kAlias || !kPass) {
+                    throw new GradleException("CATFISH_KEYSTORE_PATH is set, but CATFISH_KEYSTORE_PASSWORD / CATFISH_KEY_ALIAS / CATFISH_KEY_PASSWORD are incomplete.")
+                }
+                storeFile ksFile
+                storePassword ksPass
+                keyAlias kAlias
+                keyPassword kPass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Same signer as :app and :split (the developer's ~/.android/debug.keystore).
-            signingConfig signingConfigs.debug
+            def hasExternalKeystore = System.getenv("CATFISH_KEYSTORE_PATH")?.trim()
+            if ("true".equalsIgnoreCase(System.getenv("CATFISH_REQUIRE_RELEASE_SIGNING")) && !hasExternalKeystore) {
+                throw new GradleException("CATFISH_REQUIRE_RELEASE_SIGNING=true requires CATFISH_KEYSTORE_PATH and signing credentials.")
+            }
+            // CI / official releases sign with the maintainer keystore via env vars; local dev falls back to ~/.android/debug.keystore.
+            signingConfig hasExternalKeystore ? signingConfigs.release : signingConfigs.debug
             minifyEnabled false
         }
     }
