@@ -81,8 +81,17 @@ final class PackEnergy {
         load();
     }
 
-    /** The latest BMS reading, null before the first one (or when the car does not forward the frames). */
-    static Reading latest() { return latest; }
+    /** The latest BMS reading: EVCC first (when in EVCC mode and live), else the native canspi CAN reading. */
+    static Reading latest() {
+        if (EvccApiChannel.useEvcc()) {
+            Reading ev = EvccApiChannel.bmsEnergyReading(System.currentTimeMillis());
+            if (ev != null) return ev;
+        }
+        return latest;
+    }
+
+    /** Native canspi reading only (ignoring EVCC), for Settings channel diagnostics. */
+    static Reading nativeLatest() { return latest; }
 
     /** Test hook. */
     static void setLatest(Reading r) { latest = r; }
@@ -129,15 +138,17 @@ final class PackEnergy {
     }
 
     void tick(long now) {
+        Reading evcc = EvccApiChannel.useEvcc() ? EvccApiChannel.bmsEnergyReading(now) : null;
         CanSpiDecoder.Snapshot snapshot = fetch.get();
         double odo = snapshot == null ? Double.NaN : CanSpiDecoder.ODOMETER.value(snapshot);
         if (odo > 0 && odo < 2_000_000) { odometerKm = odo; odometerAt = now; }
         double[] window = socWindow(snapshot);
         if (window != null) VehicleProfile.observeSocWindow(window[0], window[1]);
         Reading r = decode(snapshot, now);
-        if (r == null) return;
-        latest = r;
-        VehicleProfile.observeUsableEnergy(r.usableWh());
+        if (r != null) latest = r;
+        Reading active = evcc != null ? evcc : r;
+        if (active == null) return;
+        VehicleProfile.observeUsableEnergy(active.usableWh());
         Integer g = gear.get();
         synchronized (this) {
             if (g == null || g != SohRecorder.GEAR_PARK) { recordedThisPark = false; return; }
@@ -145,7 +156,7 @@ final class PackEnergy {
             recordedThisPark = true;
             if (!shouldRecord(entries.isEmpty() ? null : entries.get(entries.size() - 1), now)) return;
             Double s = soc.get();
-            append(new Entry(now, r.usableWh(), s == null ? Double.NaN : s));
+            append(new Entry(now, active.usableWh(), s == null ? Double.NaN : s));
         }
     }
 

@@ -25,6 +25,7 @@ final class BatteryDataHub {
         appContext = app;
         I18n.init(app);
         VehicleProfile.init(app);
+        EvccApiChannel.init(app);
         reader = new VehicleBatteryReader(app);
         CarSignals.carGear = SohRecorder.carGear(app);
         // the gRPC stream never pushes RANGE_REMAINING: read it through CarPropertyManager every 20 s
@@ -37,13 +38,16 @@ final class BatteryDataHub {
         BatteryLogger asking = logger;
         logger.onSessionClosed = start -> { if (asking.askAfterCharge()) ChargePrompt.closed(app, start); };
         logger.start();
-        soh = new SohRecorder(new java.io.File(app.getFilesDir(), "battery-history"), SohRecorder.carGear(app),
-                SohRecorder::fetchEgyCdn);
-        // PERF_ODOMETER from the read-only VHAL stream cache (the stream sends every property once on connect)
-        soh.setOdometer(() -> {
-            Float km = VhalStream.floats().get(0x11600204);
-            return km == null ? Double.NaN : km.doubleValue();
-        });
+        java.util.function.Supplier<Integer> gearSupplier = () -> {
+            double g = CarSignals.value(CarSignals.Q.GEAR);
+            return Double.isFinite(g) ? (int) Math.round(g) : null;
+        };
+        soh = new SohRecorder(new java.io.File(app.getFilesDir(), "battery-history"), gearSupplier,
+                () -> {
+                    Double evccSoh = EvccApiChannel.bmsSohPct();
+                    return evccSoh != null ? evccSoh : SohRecorder.fetchEgyCdn();
+                });
+        soh.setOdometer(() -> CarSignals.value(CarSignals.Q.ODOMETER));
         VehicleBatteryReader cellsFrom = reader;
         soh.setCellDiff(() -> {
             VehicleBatteryReader.Snapshot s = cellsFrom.read();
@@ -51,8 +55,8 @@ final class BatteryDataHub {
             return max == null || min == null ? Double.NaN : (double) (max - min);
         });
         soh.start();
-        // the BMS's energy left and usable window from CAN (canspi, subscribe-only) every 30 s
-        energy = new PackEnergy(new java.io.File(app.getFilesDir(), "battery-history"), SohRecorder.carGear(app),
+        // the BMS's energy left and usable window from EVCC (when enabled) or CAN (canspi, subscribe-only)
+        energy = new PackEnergy(new java.io.File(app.getFilesDir(), "battery-history"), gearSupplier,
                 SohRecorder::fetchEnergySnapshot,
                 () -> cellsFrom.read().soc);
         energy.start();
@@ -82,6 +86,7 @@ final class BatteryDataHub {
         energy.stop();
         if (ledger != null) ledger.saveOpen();
         reader.close();
+        EvccApiChannel.stop();
         logger = null;
         soh = null;
         energy = null;
@@ -137,8 +142,11 @@ final class BatteryDataHub {
         // every quantity with its source (CarSignals), the BMS's own energy figures and its SOC window, for the pages
         PackEnergy.Reading bms = PackEnergy.latest();
         long now = System.currentTimeMillis();
-        Float carSoc = VhalStream.floats().get(CarSignals.TYPE_EV_BATTERY_PERCENTAGE);
-        json = json.substring(0, json.length() - 1) + ",\"socCar\":" + (carSoc == null || !Float.isFinite(carSoc) ? "null" : carSoc)
+        Double evCarSoc = EvccApiChannel.useEvcc() ? EvccApiChannel.scalar(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100) : null;
+        Float nativeCarSoc = VhalStream.floats().get(CarSignals.TYPE_EV_BATTERY_PERCENTAGE);
+        Double carSoc = evCarSoc != null ? evCarSoc : (nativeCarSoc == null || !Float.isFinite(nativeCarSoc) ? null : nativeCarSoc.doubleValue());
+        json = json.substring(0, json.length() - 1) + ",\"socCar\":" + (carSoc == null ? "null" : carSoc)
+                + ",\"dataChannel\":\"" + EvccApiChannel.modeName() + "\""
                 + ",\"signals\":" + CarSignals.valuesJson()
                 + ",\"bms\":" + (bms == null ? "null" : "{\"leftWh\":" + Math.round(bms.leftWh) + ",\"roomWh\":" + Math.round(bms.roomWh)
                         + ",\"sohPct\":" + (Double.isFinite(bms.sohPct) ? bms.sohPct : "null") + ",\"ageMs\":" + (now - bms.atMs) + "}")

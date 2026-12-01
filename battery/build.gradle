@@ -11,8 +11,8 @@ android {
         applicationId "com.catfish.battery"
         minSdk 30
         targetSdk 33
-        versionCode 26
-        versionName "1.8.5"
+        versionCode 27
+        versionName "1.9.0"
         // shown in Settings > About
         buildConfigField "long", "BUILD_TIME", "${System.currentTimeMillis()}L"
         buildConfigField "String", "GIT_COMMIT", "\"${providers.exec { commandLine 'git', 'rev-parse', '--short', 'HEAD' }.standardOutput.asText.get().trim()}\""

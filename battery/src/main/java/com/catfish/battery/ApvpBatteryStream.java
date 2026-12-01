@@ -263,6 +263,7 @@ final class ApvpBatteryStream implements AutoCloseable {
             if(!Double.isNaN(pair[1])) temp=pair[1];
             return any?cellTempPair(new double[]{sensor,temp}):null;
         }
+        void reset() { sensor=Double.NaN; temp=Double.NaN; }
     }
 
     /** {sensor 1..24, degC -40..120} from an integral sensor number and temperature, else null. */

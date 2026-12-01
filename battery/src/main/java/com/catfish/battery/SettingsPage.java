@@ -43,12 +43,18 @@ final class SettingsPage extends FrameLayout {
     private static final String TAG = "CatfishBattery";
 
     private final ChargingUi ui;
-    private static final String[] SECTIONS = { "Vehicle & language", "Region", "Preferences", "Chargers & prices", "Totals & reset", "About" };
-    private static final String[] ICONS = { "\uD83D\uDE97", "\uD83C\uDF0F", "\u2699\uFE0E", "\u26A1\uFE0E", "\u21BB", "i" };
+    private static final String[] SECTIONS = { "Vehicle & language", "Data connection", "Region", "Preferences", "Chargers & prices", "Totals & reset", "About" };
+    private static final String[] ICONS = { "\uD83D\uDE97", "\u21C4", "\uD83C\uDF0F", "\u2699\uFE0E", "\u26A1\uFE0E", "\u21BB", "i" };
     // summary slots, in SECTIONS order
-    private static final int S_VEHICLE = 0, S_REGION = 1, S_PREFS = 2, S_CHARGERS = 3, S_TOTALS = 4, S_ABOUT = 5;
+    private static final int S_VEHICLE = 0, S_CONNECTION = 1, S_REGION = 2, S_PREFS = 3, S_CHARGERS = 4, S_TOTALS = 5, S_ABOUT = 6;
+    private static final long CONNECTION_POLL_MS = 2_000L;
 
-    private final LinearLayout chargersBox, prefs, totals, region, pricesBox, vehicle;
+    private final LinearLayout chargersBox, prefs, totals, region, pricesBox, vehicle, connection, connectionStatusBox;
+    private Spinner connectionModeSpinner;
+    private boolean connectionBinding, visibleNow;
+    private int currentSection;
+    private final Runnable connectionTick = this::tickConnection;
+    private final Runnable evccListener = () -> post(this::refreshConnection);
     private TextView chargersNote;
     private final View[] items = new View[SECTIONS.length], panes;
     private final TextView[] summaries = new TextView[SECTIONS.length];
@@ -79,6 +85,8 @@ final class SettingsPage extends FrameLayout {
         card.addView(body, ChargingUi.fillHeight());
 
         // left: one card per section with its current values, so the state reads without opening it
+        ScrollView navScroll = new ScrollView(context);
+        navScroll.setVerticalScrollBarEnabled(false);
         LinearLayout list = ui.column();
         for (int i = 0; i < SECTIONS.length; i++) {
             final int at = i;
@@ -89,7 +97,8 @@ final class SettingsPage extends FrameLayout {
             if (i > 0) lp.topMargin = ui.dp(12);
             list.addView(items[i], lp);
         }
-        body.addView(list, new LinearLayout.LayoutParams(ui.dp(560), ViewGroup.LayoutParams.MATCH_PARENT));
+        navScroll.addView(list, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        body.addView(navScroll, new LinearLayout.LayoutParams(ui.dp(560), ViewGroup.LayoutParams.MATCH_PARENT));
         body.addView(ui.space(24, 1));
 
         // right: the open section
@@ -114,7 +123,9 @@ final class SettingsPage extends FrameLayout {
         region = ui.column();
         pricesBox = ui.column();
         vehicle = ui.column();
-        panes = new View[] { vehicle, region, prefs, chargers, totals, about() };
+        connection = ui.column();
+        connectionStatusBox = ui.column();
+        panes = new View[] { vehicle, connection, region, prefs, chargers, totals, about() };
         for (View p : panes) sections.addView(p, ChargingUi.fillWidth());
 
         // save bar
@@ -133,6 +144,7 @@ final class SettingsPage extends FrameLayout {
         setState("Loading…", ui.muted);
         saveEnabled(false);
         buildVehicle();
+        buildConnection();
         ChargingUi.set(summaries[S_ABOUT], "v" + BuildConfig.VERSION_NAME + " · " + I18n.t("built") + " " + UiFormat.date(BuildConfig.BUILD_TIME, TimeZone.getDefault()));
         show(0);
     }
@@ -165,6 +177,7 @@ final class SettingsPage extends FrameLayout {
 
     /** Opens one section on the right and marks its card. */
     private void show(int at) {
+        currentSection = at;
         for (int i = 0; i < panes.length; i++) {
             boolean on = i == at;
             panes[i].setVisibility(on ? VISIBLE : GONE);
@@ -172,9 +185,10 @@ final class SettingsPage extends FrameLayout {
             items[i].setSelected(on);
         }
         detail.scrollTo(0, 0);
+        updateConnectionPolling();
     }
 
-    static final String[] VIEWS = { "vehicle", "region", "prefs", "chargers", "totals", "about" };
+    static final String[] VIEWS = { "vehicle", "connection", "region", "prefs", "chargers", "totals", "about" };
 
     /** One of {@link #VIEWS} opens that section; other names are ignored. */
     void showView(String view) {
@@ -470,9 +484,40 @@ final class SettingsPage extends FrameLayout {
 
     /** Becoming visible reloads only when nothing is being edited, so unsaved edits stay. */
     void setVisibleNow(boolean visible) {
+        visibleNow = visible;
         if (visible && !dirty && !saving) load();
-        if (visible) buildVehicle();
+        if (visible) {
+            buildVehicle();
+            refreshConnection();
+        }
         if (!visible) clearFocus();
+        updateConnectionPolling();
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        EvccApiChannel.addListener(evccListener);
+        updateConnectionPolling();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        EvccApiChannel.removeListener(evccListener);
+        removeCallbacks(connectionTick);
+        super.onDetachedFromWindow();
+    }
+
+    private void updateConnectionPolling() {
+        removeCallbacks(connectionTick);
+        if (visibleNow && currentSection == S_CONNECTION) {
+            refreshConnection();
+            postDelayed(connectionTick, CONNECTION_POLL_MS);
+        }
+    }
+
+    private void tickConnection() {
+        if (!visibleNow || currentSection != S_CONNECTION) return;
+        refreshConnection();
+        postDelayed(connectionTick, CONNECTION_POLL_MS);
     }
 
     private void load() {
@@ -739,6 +784,276 @@ final class SettingsPage extends FrameLayout {
 
     private void vehicleSummary() {
         ChargingUi.set(summaries[S_VEHICLE], VehicleProfile.title() + " · " + (I18n.zh() ? "中文" : "English"));
+    }
+
+    // ---- Data connection: built-in channels vs EVCC Open API (with per-property fallback), applied at once ----
+
+    private void buildConnection() {
+        connection.removeAllViews();
+        connection.addView(h3("Data connection",
+                "Choose built-in vehicle channels or EVCC Open API. In EVCC mode, any property EVCC cannot provide falls back to the built-in channels automatically."));
+        String[] modeLabels = { "EVCC Open API (auto fallback)", "Built-in channels" };
+        connectionBinding = true;
+        connectionModeSpinner = spinner(modeLabels, EvccApiChannel.useEvcc() ? 0 : 1, i -> {
+            if (connectionBinding) return;
+            EvccApiChannel.setMode(getContext(), i == 0 ? EvccApiChannel.Mode.EVCC : EvccApiChannel.Mode.NATIVE);
+            refreshConnection();
+        });
+        connectionBinding = false;
+        prow(connection, "Connection mode", "Applies at once; read-only in both modes", connectionModeSpinner);
+        LinearLayout.LayoutParams boxLp = ChargingUi.fillWidth();
+        boxLp.topMargin = ui.dp(18);
+        if (connectionStatusBox.getParent() != null) ((ViewGroup) connectionStatusBox.getParent()).removeView(connectionStatusBox);
+        connection.addView(connectionStatusBox, boxLp);
+        refreshConnection();
+    }
+
+    private void refreshConnection() {
+        ChargingUi.set(summaries[S_CONNECTION], EvccApiChannel.summaryLine());
+        if (connectionModeSpinner != null) {
+            int want = EvccApiChannel.useEvcc() ? 0 : 1;
+            if (connectionModeSpinner.getSelectedItemPosition() != want) {
+                connectionBinding = true;
+                connectionModeSpinner.setSelection(want, false);
+                connectionBinding = false;
+            }
+        }
+        ChargingUi.background(() -> {
+            EvccApiChannel.StatusSnapshot snap = EvccApiChannel.statusSnapshot();
+            post(() -> renderConnection(snap));
+        });
+    }
+
+    private void renderConnection(EvccApiChannel.StatusSnapshot snap) {
+        if (snap == null) return;
+        ChargingUi.set(summaries[S_CONNECTION], EvccApiChannel.summaryLine());
+        connectionStatusBox.removeAllViews();
+        connectionStatusBox.addView(evccStatusCard(snap), ChargingUi.fillWidth());
+        LinearLayout.LayoutParams nativeLp = ChargingUi.fillWidth();
+        nativeLp.topMargin = ui.dp(16);
+        connectionStatusBox.addView(nativeStatusCard(snap), nativeLp);
+        LinearLayout.LayoutParams propsLp = ChargingUi.fillWidth();
+        propsLp.topMargin = ui.dp(16);
+        connectionStatusBox.addView(propertyStatusCard(snap), propsLp);
+    }
+
+    private View evccStatusCard(EvccApiChannel.StatusSnapshot snap) {
+        LinearLayout card = ui.column();
+        card.setBackground(ui.box(ui.night ? 0x0AFFFFFF : ui.surface, ui.panelEdge, 18));
+        card.setPadding(ui.dp(22), ui.dp(18), ui.dp(22), ui.dp(18));
+
+        LinearLayout head = ui.row();
+        LinearLayout titleCol = ui.column();
+        TextView title = ui.text(24, ui.text, 700);
+        ChargingUi.set(title, "EVCC Open API status");
+        titleCol.addView(title);
+        TextView badge = ui.text(21, stateColor(snap.state), 700);
+        badge.setPadding(0, ui.dp(6), 0, 0);
+        ChargingUi.set(badge, "●  " + I18n.t(EvccApiChannel.stateLabel(snap.state)));
+        titleCol.addView(badge);
+        head.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (snap.mode == EvccApiChannel.Mode.EVCC) {
+            Button auth = ui.button("Authorize in EVCC", 20, false);
+            auth.setOnClickListener(v -> {
+                if (!EvccApiChannel.openAuthorization(getContext())) {
+                    Toast.makeText(getContext(), I18n.t("EVCC is not installed or does not support direct authorization"),
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
+            head.addView(auth);
+            Button retry = ui.button("Reconnect", 20, false);
+            retry.setOnClickListener(v -> EvccApiChannel.reconnect());
+            LinearLayout.LayoutParams retryLp = ChargingUi.wrap();
+            retryLp.leftMargin = ui.dp(12);
+            head.addView(retry, retryLp);
+        }
+        card.addView(head, ChargingUi.fillWidth());
+
+        if (snap.mode == EvccApiChannel.Mode.NATIVE) {
+            addConnNote(card, I18n.t("Currently using built-in channels; EVCC Open API stays disconnected to save resources."), ui.muted);
+            return card;
+        }
+
+        if (snap.state == EvccApiChannel.State.CONNECTED && snap.apiInfo != null) {
+            StringBuilder meta = new StringBuilder();
+            meta.append("EvccApi ").append(snap.apiInfo.apiMajor).append('.').append(snap.apiInfo.apiMinor);
+            if (!snap.apiInfo.serviceVersionName.isEmpty()) meta.append(" · EVCC ").append(snap.apiInfo.serviceVersionName);
+            if (snap.sessionInfo != null && !snap.sessionInfo.preset.isEmpty()) {
+                meta.append(" · ").append(I18n.t("Preset")).append(' ').append(snap.sessionInfo.preset);
+            }
+            if (snap.acceptedSubscriptions > 0) {
+                meta.append(" · ").append(I18n.f("Subscribed %d", snap.acceptedSubscriptions));
+            }
+            addConnNote(card, meta.toString(), ui.muted);
+            if (snap.readPollFallback) {
+                addConnNote(card, I18n.t("Property listen permission is not granted; polling every 10 s instead of push updates."), ui.warn);
+            }
+            if (!snap.evccSources.isEmpty()) {
+                List<EvccApiProtocol.SourceState> active = new ArrayList<>();
+                int offCount = 0;
+                for (EvccApiProtocol.SourceState ss : snap.evccSources) {
+                    if (EvccApiProtocol.Status.UNAVAILABLE.equals(ss.state)) offCount++;
+                    else active.add(ss);
+                }
+                StringBuilder src = new StringBuilder(I18n.t("EVCC property sources")).append(I18n.zh() ? "：" : ": ");
+                if (active.isEmpty()) {
+                    src.append(I18n.t("none active"));
+                } else {
+                    for (int i = 0; i < active.size(); i++) {
+                        EvccApiProtocol.SourceState ss = active.get(i);
+                        if (i > 0) src.append(" · ");
+                        src.append(ss.source).append(' ').append(I18n.t(evccSourceStateWord(ss.state)));
+                    }
+                }
+                if (offCount > 0) {
+                    src.append(I18n.zh() ? "（" : " (")
+                            .append(I18n.f("%d off", offCount))
+                            .append(I18n.zh() ? "）" : ")");
+                }
+                addConnNote(card, src.toString(), ui.muted);
+            }
+        } else if (snap.state == EvccApiChannel.State.UNAUTHORIZED || snap.state == EvccApiChannel.State.SERVICE_DISABLED
+                || snap.state == EvccApiChannel.State.MISSING_PERMISSION) {
+            addConnNote(card, I18n.t("Tap Authorize in EVCC, enable Read-only (or Standard) permission and save, then return here. Falling back to built-in channels meanwhile."), ui.warn);
+        } else if (snap.state == EvccApiChannel.State.NOT_INSTALLED) {
+            addConnNote(card, I18n.t("EVCC is not installed on this device. Automatically using built-in channels."), ui.warn);
+        } else if (!snap.detail.isEmpty()) {
+            addConnNote(card, snap.detail, ui.muted);
+        }
+        return card;
+    }
+
+    private View nativeStatusCard(EvccApiChannel.StatusSnapshot snap) {
+        LinearLayout card = ui.column();
+        card.setBackground(ui.box(ui.night ? 0x0AFFFFFF : ui.surface, ui.panelEdge, 18));
+        card.setPadding(ui.dp(22), ui.dp(16), ui.dp(22), ui.dp(16));
+
+        TextView title = ui.text(22, ui.text, 700);
+        ChargingUi.set(title, snap.mode == EvccApiChannel.Mode.EVCC ? "Built-in fallback channels" : "Built-in channels");
+        card.addView(title);
+
+        LinearLayout row = ui.row();
+        row.setPadding(0, ui.dp(12), 0, 0);
+        row.addView(channelChip("VHAL (40004)",
+                snap.nativeVhalConnected ? I18n.f("Connected · %d", snap.nativeVhalCount) : I18n.t("Disconnected"),
+                snap.nativeVhalConnected ? ui.good : ui.muted), cell(1f, 0));
+        row.addView(channelChip("APVP (40005)",
+                snap.nativeApvpConnected ? I18n.f("Connected · %d", snap.nativeApvpCount) : I18n.t("Disconnected"),
+                snap.nativeApvpConnected ? ui.good : ui.muted), cell(1f, ui.dp(12)));
+        row.addView(channelChip("CAN (canspi)",
+                snap.nativeCanFresh ? I18n.f("Live · %ds ago", (int) snap.nativeCanAgeS) : I18n.t("Waiting"),
+                snap.nativeCanFresh ? ui.good : ui.muted), cell(1f, ui.dp(12)));
+        card.addView(row, ChargingUi.fillWidth());
+        return card;
+    }
+
+    private View channelChip(String name, String status, int color) {
+        LinearLayout box = ui.column();
+        box.setBackground(ui.box(ui.night ? 0x08FFFFFF : ui.panel, ui.panelEdge, 14));
+        box.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+        TextView t = ui.oneLine(ui.text(19, ui.muted, 600));
+        t.setText(name);
+        box.addView(t);
+        TextView s = ui.oneLine(ui.text(20, color, 700));
+        s.setPadding(0, ui.dp(6), 0, 0);
+        s.setText("● " + status);
+        box.addView(s);
+        return box;
+    }
+
+    private View propertyStatusCard(EvccApiChannel.StatusSnapshot snap) {
+        LinearLayout card = ui.column();
+        card.setBackground(ui.box(ui.night ? 0x0AFFFFFF : ui.surface, ui.panelEdge, 18));
+        card.setPadding(ui.dp(22), ui.dp(18), ui.dp(22), ui.dp(14));
+
+        LinearLayout head = ui.row();
+        TextView title = ui.text(24, ui.text, 700);
+        ChargingUi.set(title, "Property link status");
+        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        String counts = snap.mode == EvccApiChannel.Mode.EVCC
+                ? I18n.f("EVCC %d · Fallback %d · Unavailable %d", snap.evccCount, snap.fallbackCount, snap.unavailableCount)
+                : I18n.f("Built-in %d · Unavailable %d", snap.nativeCount, snap.unavailableCount);
+        TextView stat = ui.text(20, ui.muted, 600);
+        stat.setText(counts);
+        head.addView(stat);
+        card.addView(head, ChargingUi.fillWidth());
+
+        // Table header
+        LinearLayout th = ui.row();
+        th.setPadding(0, ui.dp(14), 0, ui.dp(10));
+        th.addView(propCell(I18n.t("Property"), 19, ui.muted, 600, Gravity.START), cell(1.2f, 0));
+        th.addView(propCell(I18n.t("Channel"), 19, ui.muted, 600, Gravity.START), cell(1.0f, ui.dp(12)));
+        th.addView(propCell(I18n.t("Source & value"), 19, ui.muted, 600, Gravity.END), cell(1.8f, ui.dp(12)));
+        card.addView(th, ChargingUi.fillWidth());
+
+        for (EvccApiChannel.PropertyRow pr : snap.properties) {
+            card.addView(ui.divider(false));
+            LinearLayout r = ui.row();
+            r.setPadding(0, ui.dp(12), 0, ui.dp(12));
+            r.addView(propCell(I18n.t(pr.label), 21, ui.text, 600, Gravity.START), cell(1.2f, 0));
+            r.addView(propCell(pr.channelTag, 19, routeColor(pr.route), 700, Gravity.START), cell(1.0f, ui.dp(12)));
+
+            LinearLayout right = ui.column();
+            right.setGravity(Gravity.END);
+            TextView val = ui.oneLine(ui.text(21, pr.route == EvccApiChannel.Route.UNAVAILABLE ? ui.muted : ui.text, 700));
+            val.setGravity(Gravity.END);
+            val.setText(pr.valueText);
+            right.addView(val);
+            TextView src = ui.oneLine(ui.text(17, ui.muted, 400));
+            src.setGravity(Gravity.END);
+            src.setPadding(0, ui.dp(2), 0, 0);
+            src.setText(pr.sourceDetail);
+            right.addView(src);
+            r.addView(right, cell(1.8f, ui.dp(12)));
+            card.addView(r, ChargingUi.fillWidth());
+        }
+        return card;
+    }
+
+    private TextView propCell(String text, float sp, int color, int weight, int gravity) {
+        TextView t = ui.oneLine(ui.text(sp, color, weight));
+        t.setGravity(gravity);
+        t.setText(text);
+        return t;
+    }
+
+    private void addConnNote(LinearLayout into, String text, int color) {
+        TextView t = ui.text(19, color, 400);
+        t.setPadding(0, ui.dp(10), 0, 0);
+        t.setLineSpacing(ui.dp(4), 1f);
+        t.setText(text);
+        into.addView(t, ChargingUi.fillWidth());
+    }
+
+    private int stateColor(EvccApiChannel.State s) {
+        switch (s) {
+            case CONNECTED: return ui.good;
+            case BINDING:
+            case WAITING_TO_RETRY:
+            case MISSING_PERMISSION: return ui.warn;
+            case UNAUTHORIZED:
+            case SERVICE_DISABLED:
+            case NOT_INSTALLED:
+            case INCOMPATIBLE: return ui.danger;
+            default: return ui.muted;
+        }
+    }
+
+    private int routeColor(EvccApiChannel.Route r) {
+        switch (r) {
+            case EVCC: return ui.good;
+            case FALLBACK: return ui.warn;
+            case NATIVE: return ui.accent;
+            default: return ui.muted;
+        }
+    }
+
+    private static String evccSourceStateWord(String s) {
+        if (EvccApiProtocol.Status.AVAILABLE.equals(s)) return "Available";
+        if (EvccApiProtocol.Status.PENDING.equals(s)) return "Pending";
+        return "Off";
     }
 
     private void buildPrefs() {

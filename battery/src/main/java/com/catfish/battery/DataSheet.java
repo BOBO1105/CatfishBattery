@@ -88,6 +88,9 @@ final class DataSheet {
         group("Vehicle", "车辆");
         row("Model", "车型", v == null ? "" : v.optString("modelName"), "Build.MODEL",
                 "From the head unit's build; pinned in Settings if wrong", "取自车机系统型号；识别错误时可在设置中指定");
+        String ch = d.optString("dataChannel", "evcc");
+        row("Data channel", "数据通道", "native".equals(ch) ? t("Built-in channels", "自有通道") : t("EVCC Open API (auto fallback)", "EVCC 开放 API（自动回退）"),
+                t("Settings", "设置"), "Switchable in Settings > Data connection", "可在 设置 › 数据连接 中切换");
         double gear = sigV(sig, "GEAR");
         row("Gear", "挡位", Double.isFinite(gear) ? gearName((int) gear) : "", src(sig, "GEAR"), "VehicleGear: P = 4, R = 2, N = 1, D = 8", "车辆挡位枚举：P=4，R=2，N=1，D=8");
         row("Speed", "车速", f(sigV(sig, "SPEED"), 1, " km/h"), src(sig, "SPEED"), "The signal is m/s; x 3.6", "信号单位为 m/s，乘以 3.6 换算为 km/h");
@@ -141,7 +144,8 @@ final class DataSheet {
 
         group("Range", "续航");
         double mode = sigV(sig, "RANGE_MODE");
-        row("Car range", "车机续航", f(n(d, "rangeKm"), 0, " km"), "VHAL RANGE_REMAINING", "As the car shows it, under its display mode", "车机显示的续航，跟随车机的显示模式");
+        String rangeSrc = d.optString("rangeSource", "");
+        row("Car range", "车机续航", f(n(d, "rangeKm"), 0, " km"), rangeSrc.isEmpty() ? "VHAL RANGE_REMAINING" : rangeSrc, "As the car shows it, under its display mode", "车机显示的续航，跟随车机的显示模式");
         row("Range display mode", "续航显示模式", mode == 1 ? t("Rated", "标称") : mode == 2 ? t("Dynamic", "动态") : "", src(sig, "RANGE_MODE"), "1 = rated, 2 = dynamic", "1 = 标称，2 = 动态");
         row("Rated-condition range", "标准工况续航", f(sigV(sig, "RANGE_RATED"), 0, " km"), src(sig, "RANGE_RATED"), "Remaining range under rated conditions, in either mode", "按标准工况算的剩余续航，两种模式下都有");
         row("Range at charge target", "目标 SOC 续航", f(sigV(sig, "FULL_RANGE"), 0, " km"), src(sig, "FULL_RANGE"), "Range once charged to the target SOC", "充到目标 SOC 后的续航");

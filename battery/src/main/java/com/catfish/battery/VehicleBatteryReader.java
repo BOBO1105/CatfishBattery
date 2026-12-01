@@ -33,38 +33,38 @@ public final class VehicleBatteryReader {
     static final int[] SOC_IDS = {SOC_APVP, SOC_PERCENT, SOC_DISPLAY};
     static final String[] SOC_SOURCES = {"HvBattSoc", "TYPE_EV_BATTERY_PERCENTAGE", "DispHvBattLvlOfChrg"};
     // Explicitly selected for the web dashboard from the supplied EVCC export.
-    private static final int RANGE_KM = 291504904;
-    private static final int ENERGY_WH = 0x11600309;
-    private static final int BATTERY_TEMP = 0x21607653;
-    private static final int BATT_CURRENT_A = 308282801;
-    private static final int BATT_VOLTAGE_V = 308282803;
-    private static final int CELL_MAX_V = 0x126005BD;
-    private static final int CELL_MIN_V = 0x126005BF;
+    static final int RANGE_KM = 291504904;
+    static final int ENERGY_WH = 0x11600309;
+    static final int BATTERY_TEMP = 0x21607653;
+    static final int BATT_CURRENT_A = 308282801;
+    static final int BATT_VOLTAGE_V = 308282803;
+    static final int CELL_MAX_V = 0x126005BD;
+    static final int CELL_MIN_V = 0x126005BF;
     private static final int CELL_UI_ARRAY = 0x12700B9E;
     // Read-only ZCU->AP diagnostics on the same APVP subscription.
-    private static final int HV_TEMP_MAX_C = 308282837;
-    private static final int HV_TEMP_MIN_C = 308282838;
-    private static final int HV_TEMP_AVG_C = 308282836;
-    private static final int LV_BATTERY_V = 308282129;
-    private static final int SOC_RAW = 308282181;
+    static final int HV_TEMP_MAX_C = 308282837;
+    static final int HV_TEMP_MIN_C = 308282838;
+    static final int HV_TEMP_AVG_C = 308282836;
+    static final int LV_BATTERY_V = 308282129;
+    static final int SOC_RAW = 308282181;
     // Battery health inputs (read-only, same subscription): estimated present capacity + HV pack capacity.
     // BattCpEstimdRaw is the numerator for a derived SOH; unit unconfirmed on this car, so expose it raw.
-    private static final int BATT_CAP_ESTIMD = 306185030;
-    private static final int HV_BATT_CAP = 308282798;
+    static final int BATT_CAP_ESTIMD = 306185030;
+    static final int HV_BATT_CAP = 308282798;
     // DC-DC converter and DC charging, read-only on the same subscription.
-    private static final int DCDC_ACTIVE = 306185790;
-    private static final int DCDC_HI_A = 308282947;
-    private static final int DCDC_LO_A = 308282958;
-    private static final int DC_CHARGE_STATE = 306185644;
-    private static final int DC_CHARGE_KW = 308282795;
+    static final int DCDC_ACTIVE = 306185790;
+    static final int DCDC_HI_A = 308282947;
+    static final int DCDC_LO_A = 308282958;
+    static final int DC_CHARGE_STATE = 306185644;
+    static final int DC_CHARGE_KW = 308282795;
     // HV load breakdown and ISG bus. The three PwrCns/PwrAct counters are watts (HvConvPwrAct 620 against the measured
     // DC-DC 13.6 V x 44 A on 2026-09-29); TotDrvPwrAct is logged raw, scale unknown.
-    private static final int CABIN_THERM_W = 306184675;
-    private static final int BATT_THERM_W = 306184674;
-    private static final int DCDC_W = 306184676;
-    private static final int ISG_CURRENT_A = 308281832;
-    private static final int ISG_VOLTAGE_V = 308282990;
-    private static final int TOT_DRIVE_PWR = 306184741;
+    static final int CABIN_THERM_W = 306184675;
+    static final int BATT_THERM_W = 306184674;
+    static final int DCDC_W = 306184676;
+    static final int ISG_CURRENT_A = 308281832;
+    static final int ISG_VOLTAGE_V = 308282990;
+    static final int TOT_DRIVE_PWR = 306184741;
     // Energy-flow tab (read-only, same subscription): HV relay, on-board charger, plug handles, charge lid, session
     // energy / ETA / target SOC, V2L output, warnings. Exposed raw under "flow" in the JSON; enums decoded in the page.
     static final int[] FLOW_IDS = {306185657, 306185799, 308282952, 308282950, 306185797, 306185645, 306184632, 306184633,
@@ -202,50 +202,63 @@ public final class VehicleBatteryReader {
         try {
             ensureClient();
             boolean vhalConnected = observer.isConnected();
-            if (!vhalConnected && !apvpConnected) return unavailableSnapshot();
+            boolean evccMode = EvccApiChannel.useEvcc();
+            boolean evccConnected = evccMode && EvccApiChannel.isConnected();
+            if (!vhalConnected && !apvpConnected && !evccConnected) return unavailableSnapshot();
             Map<Integer, Float> floats = VhalStream.floats();
             Map<Integer, Integer> integers = VhalStream.ints();
-            int socAt = pickSoc(id -> reading(floats, integers, id, 0d, 100d));
-            Double soc = socAt < 0 ? null : reading(floats, integers, SOC_IDS[socAt], 0d, 100d);
-            String source = socAt < 0 ? "" : SOC_SOURCES[socAt];
-            Double cellMax = reading(floats, integers, CELL_MAX_V, 2d, 5d);
-            Double cellMin = reading(floats, integers, CELL_MIN_V, 2d, 5d);
-            if (cellMax == null && apvpConnected) cellMax = value(observedScalars, ApvpBatteryStream.CELL_U_MAX, 2d, 5d);
-            if (cellMin == null && apvpConnected) cellMin = value(observedScalars, ApvpBatteryStream.CELL_U_MIN, 2d, 5d);
+            int socAt = pickSoc(id -> readScalar(floats, integers, id, 0d, 100d));
+            Double soc = socAt < 0 ? null : readScalar(floats, integers, SOC_IDS[socAt], 0d, 100d);
+            String source = "";
+            if (socAt >= 0) {
+                EvccApiChannel.Reading ev = evccMode ? EvccApiChannel.reading(SOC_IDS[socAt], 0d, 100d) : null;
+                source = ev != null ? ev.displaySource() : SOC_SOURCES[socAt];
+            }
+            Double cellMax = readScalar(floats, integers, CELL_MAX_V, 2d, 5d);
+            Double cellMin = readScalar(floats, integers, CELL_MIN_V, 2d, 5d);
+            if (cellMax == null) cellMax = readApvpScalar(ApvpBatteryStream.CELL_U_MAX, 2d, 5d);
+            if (cellMin == null) cellMin = readApvpScalar(ApvpBatteryStream.CELL_U_MIN, 2d, 5d);
             if (cellMax != null && cellMin != null && (cellMax < cellMin || cellMax - cellMin > 1d)) {
                 cellMax = null;
                 cellMin = null;
             }
-            Double battVoltage = apvpConnected ? value(observedScalars, BATT_VOLTAGE_V, 0d, 1000d) : null;
-            Double battCurrent = apvpConnected ? value(observedScalars, BATT_CURRENT_A, -1000d, 1000d) : null;
-            Double range = reading(floats, integers, RANGE_KM, 0d, 1500d);
-            String rangeSource = range != null ? "VHAL cache" : probedRangeKm != null ? "car_service" : "";
-            if (range == null) range = probedRangeKm;
+            Double battVoltage = readApvpScalar(BATT_VOLTAGE_V, 0d, 1000d);
+            Double battCurrent = readApvpScalar(BATT_CURRENT_A, -1000d, 1000d);
+            EvccApiChannel.Reading evRange = evccMode ? EvccApiChannel.reading(RANGE_KM, 0d, 1500d) : null;
+            Double vhalRange = evRange != null ? null : reading(floats, integers, RANGE_KM, 0d, 1500d);
+            Double range = pickRange(evRange, vhalRange, probedRangeKm);
+            String rangeSource = evRange != null ? evRange.displaySource()
+                    : vhalRange != null ? "VHAL cache" : probedRangeKm != null ? "car_service" : "";
             // DcDcActvd: 1 = ConversionToLVSide (on); DCChrgSt: 0 = Idle, otherwise charging via DC.
-            Double dcdcActive = reading(floats, integers, DCDC_ACTIVE, 0d, 255d);
-            Double dcChargeState = reading(floats, integers, DC_CHARGE_STATE, 0d, 255d);
-            // energy left: the first source CarSignals has (BMS over CAN, then the car's VHAL value), else estimated later
+            Double dcdcActive = readScalar(floats, integers, DCDC_ACTIVE, 0d, 255d);
+            Double dcChargeState = readScalar(floats, integers, DC_CHARGE_STATE, 0d, 255d);
+            // energy left: the first source CarSignals has (EVCC when enabled, BMS over CAN, then the car's VHAL value)
             CarSignals.Value left = CarSignals.get(CarSignals.Q.ENERGY_LEFT);
             Double leftWh = left.known() ? packEnergy(left.v, soc) : null;
-            String leftFrom = leftWh == null ? "" : left.source.startsWith("CAN") ? "bms" : "car";
+            String leftFrom = leftWh == null ? "" : (left.source.startsWith("CAN") || left.source.contains("HvBattEgyAvlDcha1")) ? "bms" : "car";
+            List<CellSample> evccCells = evccMode ? EvccApiChannel.cells() : Collections.emptyList();
+            List<CellSample> snapCells = !evccCells.isEmpty() ? evccCells : cellSnapshot();
+            long snapCellAt = !evccCells.isEmpty() ? EvccApiChannel.lastCellUpdateAtMs() : lastCellUpdateAtMs;
+            List<CellTemp> evccTemps = evccMode ? EvccApiChannel.cellTemps() : Collections.emptyList();
+            List<CellTemp> snapTemps = !evccTemps.isEmpty() ? evccTemps : cellTempSnapshot();
             return new Snapshot(true, soc, source, range, rangeStatus, rangeSource, leftWh, leftFrom,
-                    reading(floats, integers, BATTERY_TEMP, -40d, 120d), battVoltage, battCurrent,
-                    powerKw(battVoltage, battCurrent), cellMax, cellMin, cellSnapshot(), analyzing,
-                    analysisStartedAtMs, lastCellUpdateAtMs, cellPayloadCount, lastCellPayloadLength,
-                    reading(floats, integers, HV_TEMP_MAX_C, -40d, 120d),
-                    reading(floats, integers, HV_TEMP_MIN_C, -40d, 120d),
-                    reading(floats, integers, HV_TEMP_AVG_C, -40d, 120d),
-                    reading(floats, integers, LV_BATTERY_V, 6d, 20d),
-                    reading(floats, integers, SOC_RAW, 0d, 100d), cellTempSnapshot(),
+                    readScalar(floats, integers, BATTERY_TEMP, -40d, 120d), battVoltage, battCurrent,
+                    powerKw(battVoltage, battCurrent), cellMax, cellMin, snapCells, analyzing,
+                    analysisStartedAtMs, snapCellAt, cellPayloadCount, lastCellPayloadLength,
+                    readScalar(floats, integers, HV_TEMP_MAX_C, -40d, 120d),
+                    readScalar(floats, integers, HV_TEMP_MIN_C, -40d, 120d),
+                    readScalar(floats, integers, HV_TEMP_AVG_C, -40d, 120d),
+                    readScalar(floats, integers, LV_BATTERY_V, 6d, 20d),
+                    readScalar(floats, integers, SOC_RAW, 0d, 100d), snapTemps,
                     dcdcActive == null ? null : dcdcActive != 0d,
-                    reading(floats, integers, DCDC_HI_A, 0d, 50d), reading(floats, integers, DCDC_LO_A, 0d, 300d),
+                    readScalar(floats, integers, DCDC_HI_A, 0d, 50d), readScalar(floats, integers, DCDC_LO_A, 0d, 300d),
                     dcChargeState == null ? null : dcChargeState.intValue(),
-                    reading(floats, integers, DC_CHARGE_KW, 0d, 400d),
-                    reading(floats, integers, CABIN_THERM_W, 0d, 40000d), reading(floats, integers, BATT_THERM_W, 0d, 40000d),
-                    reading(floats, integers, DCDC_W, 0d, 10000d), reading(floats, integers, ISG_CURRENT_A, -1000d, 1000d),
-                    reading(floats, integers, ISG_VOLTAGE_V, 0d, 1000d), reading(floats, integers, TOT_DRIVE_PWR, -1000000d, 1000000d),
-                    reading(floats, integers, BATT_CAP_ESTIMD, 0d, 1000000d), reading(floats, integers, HV_BATT_CAP, 0d, 1000000d),
-                    apvpConnected ? flowJson() : "{}");
+                    readScalar(floats, integers, DC_CHARGE_KW, 0d, 400d),
+                    readScalar(floats, integers, CABIN_THERM_W, 0d, 40000d), readScalar(floats, integers, BATT_THERM_W, 0d, 40000d),
+                    readScalar(floats, integers, DCDC_W, 0d, 10000d), readScalar(floats, integers, ISG_CURRENT_A, -1000d, 1000d),
+                    readScalar(floats, integers, ISG_VOLTAGE_V, 0d, 1000d), readScalar(floats, integers, TOT_DRIVE_PWR, -1000000d, 1000000d),
+                    readScalar(floats, integers, BATT_CAP_ESTIMD, 0d, 1000000d), readScalar(floats, integers, HV_BATT_CAP, 0d, 1000000d),
+                    (apvpConnected || evccConnected) ? flowJson(evccMode) : "{}");
         } catch (Exception e) {
             Log.w(TAG, "Battery stream cache unavailable", e);
             return unavailableSnapshot();
@@ -318,21 +331,26 @@ public final class VehicleBatteryReader {
         return false;
     }
 
-    /** {"relay":1,...,"ageMs":{"pack":800,...}} from the APVP cache; null where a signal has not arrived yet. */
-    private synchronized String flowJson() {
+    /** {"relay":1,...,"ageMs":{"pack":800,...}} from EVCC (when enabled) with per-signal fallback to native APVP. */
+    private synchronized String flowJson(boolean evccMode) {
         StringBuilder b = new StringBuilder("{");
         for (int i = 0; i < FLOW_IDS.length; i++)
             b.append(i > 0 ? "," : "").append('"').append(FLOW_KEYS[i]).append("\":")
-             .append(Snapshot.number(value(observedScalars, FLOW_IDS[i], -1e9, 1e9)));
+             .append(Snapshot.number(readApvpScalar(FLOW_IDS[i], -1e9, 1e9)));
         // range display mode (1 rated, 2 dynamic) and the full-charge range under it
-        b.append(",\"rangeMode\":").append(Snapshot.number(value(observedScalars, ApvpBatteryStream.RANGE_MODE, 0, 10)))
-         .append(",\"fullRangeKm\":").append(Snapshot.number(value(observedScalars, ApvpBatteryStream.FULL_RANGE, 1, 2000)));
-        b.append(",\"ratedRemainKm\":").append(Snapshot.number(value(observedScalars, ApvpBatteryStream.RATED_REMAIN, 0, 2000)));
+        b.append(",\"rangeMode\":").append(Snapshot.number(readApvpScalar(ApvpBatteryStream.RANGE_MODE, 0, 10)))
+         .append(",\"fullRangeKm\":").append(Snapshot.number(readApvpScalar(ApvpBatteryStream.FULL_RANGE, 1, 2000)));
+        b.append(",\"ratedRemainKm\":").append(Snapshot.number(readApvpScalar(ApvpBatteryStream.RATED_REMAIN, 0, 2000)));
         b.append(",\"ageMs\":{");
         long now = System.currentTimeMillis();
         for (int i = 0; i < AGE_IDS.length; i++) {
-            Long at = observedAtMs.get(AGE_IDS[i]);
-            b.append(i > 0 ? "," : "").append('"').append(AGE_KEYS[i]).append("\":").append(at == null ? "null" : String.valueOf(now - at));
+            Long at = null;
+            if (evccMode) {
+                EvccApiChannel.Reading r = EvccApiChannel.reading(AGE_IDS[i], -1e9, 1e9);
+                if (r != null && r.updatedAtMs > 0) at = r.updatedAtMs;
+            }
+            if (at == null) at = observedAtMs.get(AGE_IDS[i]);
+            b.append(i > 0 ? "," : "").append('"').append(AGE_KEYS[i]).append("\":").append(at == null ? "null" : String.valueOf(Math.max(0, now - at)));
         }
         return b.append("}}").toString();
     }
@@ -467,12 +485,63 @@ public final class VehicleBatteryReader {
         return Double.isFinite(number) && number >= low && number <= high ? number : null;
     }
 
+    private synchronized Double readScalar(Map<Integer, ?> floats, Map<Integer, ?> integers, int id,
+                                           double low, double high) {
+        if (EvccApiChannel.useEvcc()) {
+            Double ev = EvccApiChannel.scalar(id, low, high);
+            if (ev != null) return ev;
+        }
+        return reading(floats, integers, id, low, high);
+    }
+
+    private synchronized Double readApvpScalar(int id, double low, double high) {
+        if (EvccApiChannel.useEvcc()) {
+            Double ev = EvccApiChannel.scalar(id, low, high);
+            if (ev != null) return ev;
+        }
+        return apvpConnected ? value(observedScalars, id, low, high) : null;
+    }
+
     private synchronized Double reading(Map<Integer, ?> floats, Map<Integer, ?> integers, int id,
                                         double low, double high) {
         Double found = value(observedScalars, id, low, high);
         if (found == null) found = value(floats, id, low, high);
         if (found == null) found = value(integers, id, low, high);
         return found;
+    }
+
+    /** Native-only reading (ignores EVCC), for Settings fallback diagnostics. */
+    synchronized Double nativeScalar(int id, double low, double high) {
+        if (isApvpScalar(id)) return apvpConnected ? value(observedScalars, id, low, high) : null;
+        return reading(VhalStream.floats(), VhalStream.ints(), id, low, high);
+    }
+
+    synchronized boolean vhalConnected() { return observer != null && observer.isConnected(); }
+    synchronized boolean apvpConnected() { return apvpConnected; }
+    synchronized int nativeCellCount() { return cells.size(); }
+    synchronized int nativeCellTempCount() { return cellTemps.size(); }
+
+    synchronized int nativeApvpScalarCount() {
+        if (!apvpConnected) return 0;
+        int n = 0;
+        for (Integer id : observedScalars.keySet()) if (id != null && isApvpScalar(id)) n++;
+        return n;
+    }
+
+    synchronized Double nativeRangeKm() {
+        Double v = reading(VhalStream.floats(), VhalStream.ints(), RANGE_KM, 0d, 1500d);
+        return v != null ? v : probedRangeKm;
+    }
+
+    synchronized String nativeRangeSource() {
+        Double v = reading(VhalStream.floats(), VhalStream.ints(), RANGE_KM, 0d, 1500d);
+        return v != null ? "VHAL RANGE_REMAINING" : probedRangeKm != null ? "CarPropertyManager RANGE_REMAINING" : "";
+    }
+
+    /** Picks range (km) from EVCC, else VHAL cache, else CarPropertyManager probe; never auto-unboxes a null Double. */
+    static Double pickRange(EvccApiChannel.Reading evRange, Double vhalRange, Double probedRange) {
+        if (evRange != null && Double.isFinite(evRange.value)) return evRange.value;
+        return vhalRange != null ? vhalRange : probedRange;
     }
 
     /** Index into SOC_IDS of the first SOC that reads (in range), -1 when none does. */
@@ -495,7 +564,8 @@ public final class VehicleBatteryReader {
     public synchronized long lastUpdatedMs() {
         long max = Math.max(lastObservedCellUpdateAtMs, lastCellUpdateAtMs);
         for (Long at : observedAtMs.values()) if (at != null && at > max) max = at;
-        return max;
+        long ev = EvccApiChannel.lastUpdatedMs();
+        return Math.max(max, ev);
     }
 
     /** An APVP scalar by the app's key (ApvpBatteryStream ids), null when missing, out of range or the stream is down. */

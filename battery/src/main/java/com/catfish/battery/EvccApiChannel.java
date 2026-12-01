@@ -1,0 +1,1579 @@
+package com.catfish.battery;
+
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.IBinder;
+import android.os.RemoteException;
+import android.util.Log;
+
+import com.catfish.battery.EvccApiProtocol.ApiInfo;
+import com.catfish.battery.EvccApiProtocol.CallbackStub;
+import com.catfish.battery.EvccApiProtocol.EventType;
+import com.catfish.battery.EvccApiProtocol.OperationResult;
+import com.catfish.battery.EvccApiProtocol.Permission;
+import com.catfish.battery.EvccApiProtocol.PropertyDescriptor;
+import com.catfish.battery.EvccApiProtocol.PropertyRecord;
+import com.catfish.battery.EvccApiProtocol.PropertySelector;
+import com.catfish.battery.EvccApiProtocol.RootProxy;
+import com.catfish.battery.EvccApiProtocol.SessionInfo;
+import com.catfish.battery.EvccApiProtocol.SessionProxy;
+import com.catfish.battery.EvccApiProtocol.Source;
+import com.catfish.battery.EvccApiProtocol.SourceState;
+import com.catfish.battery.EvccApiProtocol.Status;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * EVCC Open API data channel with per-property automatic fallback to the built-in channels.
+ *
+ * Two modes (persisted in {@code battery_channel} prefs, default {@link Mode#EVCC}):
+ * - {@link Mode#EVCC}: binds read-only to {@code com.kooo.evcc.evccapi.BIND}, subscribes in one batch to every
+ *   battery/vehicle property, and serves live EVCC readings first. Any property that EVCC cannot provide (EVCC not
+ *   installed, unauthorized, disconnected, source unavailable, property missing/pending/out-of-range) transparently
+ *   falls back to the built-in channels.
+ * - {@link Mode#NATIVE}: uses only Catfish Battery's built-in VHAL / APVP / CAN / CarPropertyManager channels.
+ *   Never binds to EVCC.
+ */
+final class EvccApiChannel {
+    private static final String TAG = "CatfishEvccApi";
+    private static final String PREFS = "battery_channel";
+    private static final String KEY_MODE = "mode";
+    private static final long[] RETRY_DELAYS_MS = { 1_000, 2_000, 5_000, 10_000, 30_000 };
+    private static final long BIND_TIMEOUT_MS = 15_000L;
+    private static final long RANGE_MODE_POLL_S = 60L;
+    private static final long READ_FALLBACK_POLL_S = 10L;
+
+    /** Dedicated internal keys for CAN-only BMS signals (outside APVP / VHAL id ranges). */
+    static final int CAN_ENERGY_LEFT = 0x7F010001;
+    static final int CAN_ROOM_WH = 0x7F010002;
+    static final int CAN_SOH_PCT = 0x7F010003;
+    static final int CAN_SOC_MIN = 0x7F010004;
+    static final int CAN_SOC_MAX = 0x7F010005;
+    static final int CAN_ODOMETER = 0x7F010006;
+
+    enum Mode {
+        NATIVE("native"),
+        EVCC("evcc");
+
+        final String id;
+        Mode(String id) { this.id = id; }
+
+        static Mode parse(String s) { return "native".equals(s) ? NATIVE : EVCC; }
+    }
+
+    enum State {
+        DISABLED,
+        NOT_INSTALLED,
+        BINDING,
+        CONNECTED,
+        UNAUTHORIZED,
+        SERVICE_DISABLED,
+        MISSING_PERMISSION,
+        INCOMPATIBLE,
+        WAITING_TO_RETRY,
+        DISCONNECTED
+    }
+
+    enum Route {
+        EVCC,
+        NATIVE,
+        FALLBACK,
+        UNAVAILABLE
+    }
+
+    /** One live scalar reading delivered by EVCC Open API. */
+    static final class Reading {
+        final double value;
+        final String source;      // e.g. "APVP", "VHAL", "CAN", "GEELY_CAPI"
+        final String propName;    // descriptor name or selector name
+        final long updatedAtMs;
+
+        Reading(double value, String source, String propName, long updatedAtMs) {
+            this.value = value;
+            this.source = source == null ? "" : source;
+            this.propName = propName == null ? "" : propName;
+            this.updatedAtMs = updatedAtMs;
+        }
+
+        String displaySource() {
+            StringBuilder b = new StringBuilder("EVCC");
+            if (!source.isEmpty()) b.append(" · ").append(source);
+            if (!propName.isEmpty()) b.append(' ').append(propName);
+            return b.toString();
+        }
+    }
+
+    /** Diagnostic status of one logical property selector from EVCC (even when no value arrived). */
+    static final class PropDiag {
+        final String status;
+        final String source;
+        final String propName;
+        final String message;
+
+        PropDiag(String status, String source, String propName, String message) {
+            this.status = status == null ? "" : status;
+            this.source = source == null ? "" : source;
+            this.propName = propName == null ? "" : propName;
+            this.message = message == null ? "" : message;
+        }
+    }
+
+    /** One property row shown in Settings -> Data connection -> Property link status. */
+    static final class PropertyRow {
+        final String group;
+        final String label;
+        final Route route;
+        final String channelTag;
+        final String sourceDetail;
+        final String valueText;
+
+        PropertyRow(String group, String label, Route route, String channelTag, String sourceDetail, String valueText) {
+            this.group = group; this.label = label; this.route = route;
+            this.channelTag = channelTag; this.sourceDetail = sourceDetail; this.valueText = valueText;
+        }
+    }
+
+    /** Full diagnostic snapshot for Settings -> Data connection. */
+    static final class StatusSnapshot {
+        final Mode mode;
+        final State state;
+        final String detail;
+        final ApiInfo apiInfo;
+        final SessionInfo sessionInfo;
+        final boolean readPollFallback;
+        final int acceptedSubscriptions, failedSubscriptions;
+        final List<SourceState> evccSources;
+        final boolean nativeVhalConnected, nativeApvpConnected, nativeCanFresh;
+        final int nativeVhalCount, nativeApvpCount;
+        final long nativeCanAgeS;
+        final List<PropertyRow> properties;
+        final int evccCount, fallbackCount, nativeCount, unavailableCount;
+
+        StatusSnapshot(Mode mode, State state, String detail, ApiInfo apiInfo, SessionInfo sessionInfo,
+                       boolean readPollFallback, int acceptedSubscriptions, int failedSubscriptions,
+                       List<SourceState> evccSources, boolean nativeVhalConnected, boolean nativeApvpConnected,
+                       boolean nativeCanFresh, int nativeVhalCount, int nativeApvpCount, long nativeCanAgeS,
+                       List<PropertyRow> properties, int evccCount, int fallbackCount, int nativeCount, int unavailableCount) {
+            this.mode = mode; this.state = state; this.detail = detail; this.apiInfo = apiInfo;
+            this.sessionInfo = sessionInfo; this.readPollFallback = readPollFallback;
+            this.acceptedSubscriptions = acceptedSubscriptions; this.failedSubscriptions = failedSubscriptions;
+            this.evccSources = evccSources; this.nativeVhalConnected = nativeVhalConnected;
+            this.nativeApvpConnected = nativeApvpConnected; this.nativeCanFresh = nativeCanFresh;
+            this.nativeVhalCount = nativeVhalCount; this.nativeApvpCount = nativeApvpCount;
+            this.nativeCanAgeS = nativeCanAgeS; this.properties = properties;
+            this.evccCount = evccCount; this.fallbackCount = fallbackCount;
+            this.nativeCount = nativeCount; this.unavailableCount = unavailableCount;
+        }
+    }
+
+    /** Declarative binding from an internal key to one or more EVCC property selectors. */
+    private static final class Binding {
+        final int key;
+        final List<PropertySelector> canSelectors;
+        final List<PropertySelector> selectors;
+        final List<PropertySelector> geelySelectors;
+
+        Binding(int key, List<PropertySelector> canSelectors, List<PropertySelector> selectors, List<PropertySelector> geelySelectors) {
+            this.key = key;
+            this.canSelectors = canSelectors;
+            this.selectors = selectors;
+            this.geelySelectors = geelySelectors;
+        }
+    }
+
+    private static final List<Binding> BINDINGS = buildBindings();
+    private static final Map<Integer, Binding> BINDING_BY_KEY = indexBindings();
+
+    private static List<Binding> buildBindings() {
+        List<Binding> b = new ArrayList<>();
+        // SOC
+        b.add(bind(VehicleBatteryReader.SOC_APVP, names("HvBattSoc"), names("SignalId_HvBattSoc")));
+        b.add(bind(CarSignals.TYPE_EV_BATTERY_PERCENTAGE,
+                Arrays.asList(PropertySelector.byId(CarSignals.TYPE_EV_BATTERY_PERCENTAGE), PropertySelector.byName("TYPE_EV_BATTERY_PERCENTAGE")),
+                Collections.emptyList()));
+        b.add(bind(CarSignals.DISP_HV_BATT_LVL,
+                Arrays.asList(PropertySelector.byId(CarSignals.DISP_HV_BATT_LVL), PropertySelector.byName("DispHvBattLvlOfChrg")),
+                names("SignalId_DispHvBattLvlOfChrg")));
+        // Driving: gear, speed, odometer
+        b.add(bind(CarSignals.GEAR_SELECTION,
+                Arrays.asList(PropertySelector.byId(CarSignals.GEAR_SELECTION), PropertySelector.byName("GEAR_SELECTION")),
+                Collections.emptyList()));
+        b.add(bind(CarSignals.CURRENT_GEAR,
+                Arrays.asList(PropertySelector.byId(CarSignals.CURRENT_GEAR), PropertySelector.byName("CURRENT_GEAR")),
+                Collections.emptyList()));
+        b.add(bind(CarSignals.PERF_VEHICLE_SPEED,
+                Arrays.asList(PropertySelector.byId(CarSignals.PERF_VEHICLE_SPEED), PropertySelector.byName("PERF_VEHICLE_SPEED")),
+                Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.SPEED_MS, names("VehSpdLgtA"), names("SignalId_VehSpdLgtA")));
+        b.add(bind(CarSignals.PERF_ODOMETER,
+                Arrays.asList(PropertySelector.byId(CarSignals.PERF_ODOMETER), PropertySelector.byName("PERF_ODOMETER")),
+                Collections.emptyList()));
+        b.add(bindCan(CAN_ODOMETER, canNames("BkpOfDstTrvld"), names("BkpOfDstTrvld"), Collections.emptyList()));
+        // Range
+        b.add(bind(VehicleBatteryReader.RANGE_KM,
+                Arrays.asList(PropertySelector.byId(VehicleBatteryReader.RANGE_KM), PropertySelector.byName("RANGE_REMAINING")),
+                Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.RATED_REMAIN, names("DstEstimdToEmptyForDrvgElecPred"), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.RANGE_MODE, names("ShowTypOfDTESet"), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.FULL_RANGE, names("DstEstimdToEmptyForTarSoc1"), Collections.emptyList()));
+        b.add(bind(CarSignals.TYPE_CHARGING_ENDURANCE_MILEAGE,
+                Arrays.asList(PropertySelector.byId(CarSignals.TYPE_CHARGING_ENDURANCE_MILEAGE), PropertySelector.byName("TYPE_CHARGING_ENDURANCE_MILEAGE")),
+                Collections.emptyList()));
+        // BMS energy & health (prefer EVCC CAN when enabled so APVP dead-zero signals cannot shadow CAN 0x286/0x298)
+        b.add(bindCan(CAN_ENERGY_LEFT, canNames("HvBattEgyAvlDcha1"), names("HvBattEgyAvlDcha1"), names("SignalId_HvBattEgyAvlDcha1")));
+        b.add(bindCan(CAN_ROOM_WH, canNames("HvBattEgyAvlChrg1"), names("HvBattEgyAvlChrg1"), names("SignalId_HvBattEgyAvlChrg1")));
+        b.add(bindCan(CAN_SOH_PCT, canNames("HvBattEgyCdn"), names("HvBattEgyCdn"), Collections.emptyList()));
+        b.add(bindCan(CAN_SOC_MIN, canNames("HvBattSocLimMin"), names("HvBattSocLimMin"), Collections.emptyList()));
+        b.add(bindCan(CAN_SOC_MAX, canNames("HvBattSocLimMax"), names("HvBattSocLimMax"), Collections.emptyList()));
+        b.add(bind(CarSignals.EV_BATTERY_LEVEL,
+                Arrays.asList(PropertySelector.byId(CarSignals.EV_BATTERY_LEVEL), PropertySelector.byName("EV_BATTERY_LEVEL")),
+                Collections.emptyList()));
+        // Pack electrical & thermal
+        b.add(bind(VehicleBatteryReader.BATT_VOLTAGE_V, names("HvBattUDc"), names("SignalId_HvBattUDc")));
+        b.add(bind(VehicleBatteryReader.BATT_CURRENT_A, names("HvBattIDc1"), names("SignalId_HvBattIDc1")));
+        b.add(bind(VehicleBatteryReader.CELL_MAX_V, Collections.singletonList(PropertySelector.byId(VehicleBatteryReader.CELL_MAX_V)), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.CELL_MIN_V, Collections.singletonList(PropertySelector.byId(VehicleBatteryReader.CELL_MIN_V)), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.CELL_U_MAX, names("CellUMax"), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.CELL_U_MIN, names("CellUMin"), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.CELL_UI_ARRAY, names("PA_HvBattCellUIInfo_Res"), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.CELL_TEMP_ARRAY, names("PA_HvBattCellTinfo_Res"), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.CELL_T_SENSOR, names("HvBattCellTInfoHvBattTSnsrNr"), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.CELL_T_VALUE, names("HvBattCellTInfoHvBattSnsrT"), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.SENSOR_COUNT, names("HvBattCellTNr"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.HV_TEMP_MAX_C, names("HvBattTMax"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.HV_TEMP_MIN_C, names("HvBattTMin"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.HV_TEMP_AVG_C, names("HvBattTAvg"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.BATTERY_TEMP, Collections.singletonList(PropertySelector.byId(VehicleBatteryReader.BATTERY_TEMP)), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.HV_BATT_CAP, names("HvBattCap"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.BATT_CAP_ESTIMD, names("BattCpEstimdRaw"), Collections.emptyList()));
+        // DC-DC & 12 V
+        b.add(bind(VehicleBatteryReader.LV_BATTERY_V, names("VehBattUSysU"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.SOC_RAW, names("BattSocRaw"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.DCDC_ACTIVE, names("DcDcActvd"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.DCDC_HI_A, names("IDcDcActHiSide"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.DCDC_LO_A, names("IDcDcActLoSideIDcDcActLoSide", "IDcDcActLoSide"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.DCDC_W, names("HvConvPwrAct"), Collections.emptyList()));
+        // Loads
+        b.add(bind(VehicleBatteryReader.ISG_CURRENT_A, names("IsgIDc"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.ISG_VOLTAGE_V, names("IsgUDc"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.TOT_DRIVE_PWR, names("TotDrvPwrAct"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.CABIN_THERM_W, names("HvCabinThermPwrCns"), names("SignalId_HvCabinThermPwrCns")));
+        b.add(bind(VehicleBatteryReader.BATT_THERM_W, names("HvBattThermPwrCns"), names("SignalId_HvBattThermPwrCns")));
+        // Charging & energy-flow signals
+        b.add(bind(VehicleBatteryReader.DC_CHARGE_STATE, names("DCChrgSt"), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.DC_CHARGE_KW, names("DCChaPwrAct"), names("SignalId_DCChaPwrAct")));
+        b.add(bind(306185657, names("HvSysRlyStsHvSysRlySts", "HvSysRlySts"), Collections.emptyList()));
+        b.add(bind(306185799, names("OnBdChrgrSt"), Collections.emptyList()));
+        b.add(bind(308282952, names("OnBdChrgrUAct"), Collections.emptyList()));
+        b.add(bind(308282950, names("OnBdChrgrIAct"), Collections.emptyList()));
+        b.add(bind(306185797, names("OnBdChrgrHndlSts1"), Collections.emptyList()));
+        b.add(bind(306185645, names("DCChrgnHndlSts"), Collections.emptyList()));
+        b.add(bind(306184632, names("ChrgLidAcSts"), Collections.emptyList()));
+        b.add(bind(306184633, names("ChrgLidDCorAcDcSts"), Collections.emptyList()));
+        b.add(bind(308282806, names("TotSingleChrgEgy"), Collections.emptyList()));
+        b.add(bind(306185647, names("HvBattChrgnTiEstimd"), names("SignalId_HvBattChrgnTiEstimd")));
+        b.add(bind(308282987, names("RemnTiOfDrvChrg"), Collections.emptyList()));
+        b.add(bind(291504192, names("PrpsnHvBattUsgOfChrgTarSOC"), Collections.emptyList()));
+        b.add(bind(308282946, names("DchaUAct"), names("SignalId_DchaUAct")));
+        b.add(bind(308282944, names("DchaIAct"), names("SignalId_DchaIAct")));
+        b.add(bind(306185807, names("DischrgPwrExceedWarn"), Collections.emptyList()));
+        b.add(bind(306185808, names("DischrgPwrExceedFlt"), Collections.emptyList()));
+        b.add(bind(306185842, names("HvBattFullChrgCaution"), Collections.emptyList()));
+        b.add(bind(306185663, names("HvBattVoltMaxSerlNr"), Collections.emptyList()));
+        return Collections.unmodifiableList(b);
+    }
+
+    private static Map<Integer, Binding> indexBindings() {
+        Map<Integer, Binding> m = new HashMap<>();
+        for (Binding b : BINDINGS) m.put(b.key, b);
+        return Collections.unmodifiableMap(m);
+    }
+
+    private static Binding bind(int key, List<PropertySelector> selectors, List<PropertySelector> geelySelectors) {
+        return new Binding(key, Collections.emptyList(), Collections.unmodifiableList(selectors), Collections.unmodifiableList(geelySelectors));
+    }
+
+    private static Binding bindCan(int key, List<PropertySelector> canSelectors, List<PropertySelector> selectors, List<PropertySelector> geelySelectors) {
+        return new Binding(key, Collections.unmodifiableList(canSelectors), Collections.unmodifiableList(selectors), Collections.unmodifiableList(geelySelectors));
+    }
+
+    private static List<PropertySelector> names(String... list) {
+        List<PropertySelector> out = new ArrayList<>(list.length);
+        for (String n : list) out.add(PropertySelector.byName(n));
+        return out;
+    }
+
+    private static List<PropertySelector> canNames(String... list) {
+        List<PropertySelector> out = new ArrayList<>(list.length);
+        for (String n : list) out.add(PropertySelector.byName(n, Source.CAN));
+        return out;
+    }
+
+    // ---- Shared state ----
+
+    private static final Object LOCK = new Object();
+    private static final CopyOnWriteArrayList<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
+
+    private static volatile Context appContext;
+    private static volatile Mode mode = Mode.EVCC;
+    private static volatile State state = State.DISCONNECTED;
+    private static volatile String detail = "";
+    private static volatile ApiInfo apiInfo;
+    private static volatile SessionInfo sessionInfo;
+    private static volatile boolean readPollFallback;
+    private static volatile int acceptedSubscriptions, failedSubscriptions;
+
+    private static ScheduledExecutorService worker;
+    private static volatile boolean started;
+    private static boolean bound;
+    private static long epoch;
+    private static IBinder activeBinder;
+    private static IBinder.DeathRecipient activeDeath;
+    private static ServiceConnection activeConn;
+    private static SessionProxy activeSession;
+    private static ScheduledFuture<?> retryTask;
+    private static ScheduledFuture<?> bindTimeoutTask;
+    private static ScheduledFuture<?> pollTask;
+    private static int retryAttempt;
+    private static long lastSequence;
+    private static boolean resyncPending;
+
+    // Live EVCC readings, keyed by selector (and resolved by priority per internal key)
+    private static final Map<PropertySelector, Integer> SELECTOR_TO_KEY = new ConcurrentHashMap<>();
+    private static final Map<String, Integer> NAME_TO_KEY = new ConcurrentHashMap<>();
+    private static final Map<Long, Integer> ID_TO_KEY = new ConcurrentHashMap<>();
+    private static final Map<PropertySelector, Reading> BY_SELECTOR = new ConcurrentHashMap<>();
+    private static final Map<Integer, PropDiag> DIAG_BY_KEY = new ConcurrentHashMap<>();
+    private static final Map<String, SourceState> SOURCE_STATES = new ConcurrentHashMap<>();
+    private static final Map<Integer, VehicleBatteryReader.CellSample> CELLS = new ConcurrentHashMap<>();
+    private static final Map<Integer, Integer> CELL_TEMPS = new ConcurrentHashMap<>();
+    private static final ApvpBatteryStream.TempMux TEMP_MUX = new ApvpBatteryStream.TempMux();
+    private static volatile long lastDataAtMs;
+    private static volatile long lastCellAtMs;
+    private static volatile String cellSource = "", cellTempSource = "";
+    private static volatile List<PropertySelector> activeSelectors = Collections.emptyList();
+
+    static {
+        for (Binding b : BINDINGS) {
+            for (PropertySelector s : b.canSelectors) indexSelector(s, b.key);
+            for (PropertySelector s : b.selectors) indexSelector(s, b.key);
+            for (PropertySelector s : b.geelySelectors) indexSelector(s, b.key);
+        }
+    }
+
+    private static void indexSelector(PropertySelector s, int key) {
+        SELECTOR_TO_KEY.put(s, key);
+        if (!s.name.isEmpty()) NAME_TO_KEY.putIfAbsent(s.name.toLowerCase(Locale.ROOT), key);
+        if (s.id != null) ID_TO_KEY.putIfAbsent(s.id, key);
+    }
+
+    private EvccApiChannel() { }
+
+    // ---- Lifecycle & mode control ----
+
+    /** Loads the saved channel mode and starts EVCC binding if EVCC mode is active. */
+    static void init(Context context) {
+        Context app = context.getApplicationContext();
+        appContext = app;
+        SharedPreferences prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        Mode saved = Mode.parse(prefs.getString(KEY_MODE, Mode.EVCC.id));
+        synchronized (LOCK) {
+            mode = saved;
+            started = true;
+            if (mode == Mode.EVCC) {
+                ensureWorker();
+                retryAttempt = 0;
+                scheduleBindNowLocked();
+            } else {
+                updateStateLocked(State.DISABLED, "");
+            }
+        }
+    }
+
+    /** Called by BatteryDataHub.release() when the last user releases the hub. */
+    static void stop() {
+        ScheduledExecutorService oldWorker;
+        synchronized (LOCK) {
+            started = false;
+            disconnectLocked(mode == Mode.EVCC ? State.DISCONNECTED : State.DISABLED, "");
+            oldWorker = worker;
+            worker = null;
+        }
+        if (oldWorker != null) oldWorker.shutdownNow();
+    }
+
+    static Mode mode() { return mode; }
+    static String modeName() { return mode.id; }
+    static boolean useEvcc() { return mode == Mode.EVCC; }
+    static State state() { return state; }
+    static boolean isConnected() { return mode == Mode.EVCC && state == State.CONNECTED; }
+
+    /** Saves the mode and applies it immediately (connects on EVCC, unbinds and clears cache on NATIVE). */
+    static void setMode(Context context, Mode newMode) {
+        if (newMode == null) newMode = Mode.EVCC;
+        Context app = context.getApplicationContext();
+        appContext = app;
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_MODE, newMode.id).apply();
+        synchronized (LOCK) {
+            if (mode == newMode) {
+                if (mode == Mode.EVCC && state != State.CONNECTED && state != State.BINDING) {
+                    ensureWorker();
+                    retryAttempt = 0;
+                    scheduleBindNowLocked();
+                }
+                return;
+            }
+            mode = newMode;
+            if (mode == Mode.EVCC) {
+                started = true;
+                ensureWorker();
+                retryAttempt = 0;
+                scheduleBindNowLocked();
+            } else {
+                disconnectLocked(State.DISABLED, "");
+            }
+        }
+        notifyListeners();
+    }
+
+    /** Manual reconnect from Settings (also re-checks EVCC install / authorization). */
+    static void reconnect() {
+        synchronized (LOCK) {
+            if (mode != Mode.EVCC || appContext == null) return;
+            started = true;
+            ensureWorker();
+            disconnectLocked(State.DISCONNECTED, "");
+            retryAttempt = 0;
+            scheduleBindNowLocked();
+        }
+        notifyListeners();
+    }
+
+    /** Called when BatteryActivity resumes: retries once if EVCC mode was waiting on user authorization/install. */
+    static void onAppResume() {
+        synchronized (LOCK) {
+            if (mode != Mode.EVCC || appContext == null) return;
+            if (state == State.UNAUTHORIZED || state == State.SERVICE_DISABLED || state == State.MISSING_PERMISSION
+                    || state == State.NOT_INSTALLED || state == State.DISCONNECTED || state == State.INCOMPATIBLE) {
+                started = true;
+                ensureWorker();
+                retryAttempt = 0;
+                scheduleBindNowLocked();
+            }
+        }
+    }
+
+    /** Opens EVCC's per-app authorization dialog, falling back to EVCC Open API settings on older EVCC builds. */
+    static boolean openAuthorization(Context context) {
+        if (context == null) return false;
+        Intent auth = new Intent(EvccApiProtocol.ACTION_OPEN_API_AUTHORIZATION)
+                .setPackage(EvccApiProtocol.EVCC_PACKAGE)
+                .putExtra(EvccApiProtocol.EXTRA_PACKAGE_NAME, context.getPackageName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (tryStartActivity(context, auth)) return true;
+        Intent settings = new Intent(EvccApiProtocol.ACTION_OPEN_SETTINGS)
+                .setPackage(EvccApiProtocol.EVCC_PACKAGE)
+                .putExtra(EvccApiProtocol.EXTRA_PACKAGE_NAME, context.getPackageName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return tryStartActivity(context, settings);
+    }
+
+    private static boolean tryStartActivity(Context context, Intent intent) {
+        try {
+            context.startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            return false;
+        }
+    }
+
+    static boolean isEvccInstalled(Context context) {
+        if (context == null) return false;
+        try {
+            context.getPackageManager().getPackageInfo(EvccApiProtocol.EVCC_PACKAGE, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    static void addListener(Runnable r) { if (r != null) LISTENERS.addIfAbsent(r); }
+    static void removeListener(Runnable r) { LISTENERS.remove(r); }
+
+    private static void notifyListeners() {
+        for (Runnable r : LISTENERS) {
+            try { r.run(); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    // ---- Data read API (thread-safe, non-blocking) ----
+
+    /** The first live EVCC reading for {@code key} inside [lo, hi], or null when EVCC is off or lacks it. */
+    static Reading reading(int key, double lo, double hi) {
+        if (mode != Mode.EVCC) return null;
+        Binding b = BINDING_BY_KEY.get(key);
+        if (b == null) return null;
+        Reading hit = findReading(b.canSelectors, lo, hi);
+        if (hit != null) return hit;
+        hit = findReading(b.selectors, lo, hi);
+        if (hit != null) return hit;
+        return findReading(b.geelySelectors, lo, hi);
+    }
+
+    private static Reading findReading(List<PropertySelector> selectors, double lo, double hi) {
+        for (PropertySelector s : selectors) {
+            Reading r = BY_SELECTOR.get(s);
+            if (r != null && Double.isFinite(r.value) && r.value >= lo && r.value <= hi) return r;
+        }
+        return null;
+    }
+
+    static Double scalar(int key, double lo, double hi) {
+        Reading r = reading(key, lo, hi);
+        return r == null ? null : r.value;
+    }
+
+    static long lastUpdatedMs() { return mode == Mode.EVCC ? lastDataAtMs : 0L; }
+    static long lastCellUpdateAtMs() { return mode == Mode.EVCC ? lastCellAtMs : 0L; }
+
+    static List<VehicleBatteryReader.CellSample> cells() {
+        if (mode != Mode.EVCC || CELLS.isEmpty()) return Collections.emptyList();
+        List<VehicleBatteryReader.CellSample> out = new ArrayList<>(CELLS.values());
+        Collections.sort(out, Comparator.comparingInt(a -> a.cell));
+        return out;
+    }
+
+    static List<VehicleBatteryReader.CellTemp> cellTemps() {
+        if (mode != Mode.EVCC || CELL_TEMPS.isEmpty()) return Collections.emptyList();
+        List<VehicleBatteryReader.CellTemp> out = new ArrayList<>();
+        for (int sensor = 1; sensor <= VehicleProfile.MAX_SENSORS; sensor++) {
+            Integer t = CELL_TEMPS.get(sensor);
+            if (t != null) out.add(new VehicleBatteryReader.CellTemp(sensor, t));
+        }
+        return out;
+    }
+
+    /** BMS energy snapshot from EVCC (CAN / Geely signals) when both left and room are live from the same source; null otherwise. */
+    static PackEnergy.Reading bmsEnergyReading(long now) {
+        if (mode != Mode.EVCC) return null;
+        Reading left = reading(CAN_ENERGY_LEFT, 0, 163_800);
+        Reading room = reading(CAN_ROOM_WH, 0, 163_800);
+        if (left == null || room == null || left.value + room.value < 1000) return null;
+        if (!left.source.isEmpty() && !room.source.isEmpty() && !left.source.equals(room.source)) return null;
+        Reading soh = reading(CAN_SOH_PCT, 0.1, 100);
+        long at = Math.max(left.updatedAtMs, room.updatedAtMs);
+        return new PackEnergy.Reading(left.value, room.value, soh == null ? Double.NaN : soh.value, at > 0 ? at : now);
+    }
+
+    /** BMS SOH (%) from EVCC when available, else null. */
+    static Double bmsSohPct() {
+        return mode == Mode.EVCC ? scalar(CAN_SOH_PCT, 0.1, 100) : null;
+    }
+
+    /** Diagnostic note from EVCC for a key (e.g. NOT_FOUND / PENDING), empty if none. */
+    static PropDiag diag(int key) { return DIAG_BY_KEY.get(key); }
+
+    // ---- Binder lifecycle (worker thread) ----
+
+    private static void ensureWorker() {
+        if (worker != null && !worker.isShutdown()) return;
+        worker = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "CFEvccApi");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    private static void scheduleBindNowLocked() {
+        cancelTask(retryTask);
+        retryTask = null;
+        if (worker != null && !worker.isShutdown()) {
+            worker.execute(EvccApiChannel::bindNow);
+        }
+    }
+
+    private static void bindNow() {
+        Context app = appContext;
+        if (app == null) return;
+        long myEpoch;
+        ServiceConnection conn;
+        synchronized (LOCK) {
+            if (!started || mode != Mode.EVCC || bound || state == State.BINDING || state == State.CONNECTED) return;
+            if (!isEvccInstalled(app)) {
+                updateStateLocked(State.NOT_INSTALLED, "EVCC is not installed");
+                notifyListeners();
+                return;
+            }
+            bound = true;
+            myEpoch = ++epoch;
+            conn = createConnection(myEpoch);
+            activeConn = conn;
+            updateStateLocked(State.BINDING, "Connecting to EVCC");
+        }
+        notifyListeners();
+
+        Intent intent = new Intent(EvccApiProtocol.ACTION_BIND).setPackage(EvccApiProtocol.EVCC_PACKAGE);
+        boolean ok;
+        try {
+            ok = app.bindService(intent, conn, Context.BIND_AUTO_CREATE);
+        } catch (SecurityException e) {
+            Log.w(TAG, "EVCC bind rejected: " + e.getMessage());
+            synchronized (LOCK) {
+                if (epoch == myEpoch) disconnectLocked(State.UNAUTHORIZED, e.getMessage() == null ? "" : e.getMessage());
+            }
+            notifyListeners();
+            return;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "EVCC bind failed: " + e.getMessage());
+            ok = false;
+        }
+        if (!ok) {
+            // EVCC disables its Binder component when Open API is off or no app has a grant yet.
+            synchronized (LOCK) {
+                if (epoch == myEpoch) {
+                    disconnectLocked(State.SERVICE_DISABLED, "EVCC Open API not enabled or not authorized");
+                }
+            }
+            notifyListeners();
+            return;
+        }
+        synchronized (LOCK) {
+            if (epoch == myEpoch && activeSession == null && worker != null && !worker.isShutdown()) {
+                cancelTask(bindTimeoutTask);
+                bindTimeoutTask = worker.schedule(() -> {
+                    synchronized (LOCK) {
+                        if (epoch == myEpoch && activeSession == null) {
+                            scheduleReconnectLocked("Handshake timed out");
+                        }
+                    }
+                    notifyListeners();
+                }, BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            }
+        }
+    }
+
+    private static ServiceConnection createConnection(long myEpoch) {
+        return new ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName name, IBinder service) {
+                ScheduledExecutorService exec;
+                synchronized (LOCK) {
+                    if (epoch != myEpoch || !started || mode != Mode.EVCC) return;
+                    activeBinder = service;
+                    exec = worker;
+                }
+                if (exec != null && !exec.isShutdown()) exec.execute(() -> openSession(myEpoch, service));
+            }
+
+            @Override public void onServiceDisconnected(ComponentName name) {
+                synchronized (LOCK) {
+                    if (epoch == myEpoch && started && mode == Mode.EVCC) scheduleReconnectLocked("Service disconnected");
+                }
+                notifyListeners();
+            }
+
+            @Override public void onBindingDied(ComponentName name) {
+                synchronized (LOCK) {
+                    if (epoch == myEpoch && started && mode == Mode.EVCC) scheduleReconnectLocked("Binding died");
+                }
+                notifyListeners();
+            }
+
+            @Override public void onNullBinding(ComponentName name) {
+                synchronized (LOCK) {
+                    if (epoch == myEpoch && started && mode == Mode.EVCC) {
+                        disconnectLocked(State.UNAUTHORIZED, "EVCC returned null binding (not authorized)");
+                    }
+                }
+                notifyListeners();
+            }
+        };
+    }
+
+    private static void openSession(long myEpoch, IBinder binder) {
+        IBinder.DeathRecipient death = () -> {
+            synchronized (LOCK) {
+                if (epoch == myEpoch && started && mode == Mode.EVCC) scheduleReconnectLocked("EVCC binder died");
+            }
+            notifyListeners();
+        };
+        try {
+            synchronized (LOCK) {
+                if (epoch != myEpoch) return;
+                activeDeath = death;
+            }
+            binder.linkToDeath(death, 0);
+        } catch (RemoteException e) {
+            synchronized (LOCK) {
+                if (epoch == myEpoch) scheduleReconnectLocked("Binder already dead");
+            }
+            notifyListeners();
+            return;
+        }
+
+        SessionProxy opened = null;
+        try {
+            RootProxy root = new RootProxy(binder);
+            ApiInfo info = root.getApiInfo();
+            if (info == null || info.apiMajor != EvccApiProtocol.API_MAJOR) {
+                String ver = info == null ? "null" : info.apiMajor + "." + info.apiMinor;
+                synchronized (LOCK) {
+                    if (epoch == myEpoch) disconnectLocked(State.INCOMPATIBLE, "Unsupported EvccApi " + ver);
+                }
+                notifyListeners();
+                return;
+            }
+            Context app = appContext;
+            if (app == null) return;
+            CallbackStub cb = createCallback(myEpoch);
+            opened = root.openSession(app.getPackageName(), cb);
+            if (opened == null) {
+                synchronized (LOCK) {
+                    if (epoch == myEpoch) disconnectLocked(State.UNAUTHORIZED, "Session rejected by EVCC");
+                }
+                notifyListeners();
+                return;
+            }
+            SessionInfo sInfo = opened.getSessionInfo();
+            if (sInfo == null) throw new RemoteException("Empty session info");
+
+            boolean hasRead = sInfo.has(Permission.PROPERTY_READ);
+            boolean hasListen = sInfo.has(Permission.PROPERTY_LISTEN);
+            boolean hasDir = sInfo.has(Permission.PROPERTY_DIRECTORY);
+
+            List<SourceState> states = hasDir ? opened.querySourceStates() : Collections.emptyList();
+            SOURCE_STATES.clear();
+            for (SourceState ss : states) SOURCE_STATES.put(ss.source, ss);
+
+            synchronized (LOCK) {
+                if (epoch != myEpoch || !started || mode != Mode.EVCC) {
+                    safeClose(opened);
+                    return;
+                }
+                apiInfo = info;
+                sessionInfo = sInfo;
+                activeSession = opened;
+                cancelTask(bindTimeoutTask);
+                bindTimeoutTask = null;
+                retryAttempt = 0;
+                lastSequence = 0;
+                resyncPending = false;
+                if (!hasRead) {
+                    updateStateLocked(State.MISSING_PERMISSION, "Missing property.read permission");
+                    notifyListeners();
+                    return;
+                }
+                readPollFallback = !hasListen;
+                updateStateLocked(State.CONNECTED, "EvccApi " + info.apiMajor + "." + info.apiMinor);
+            }
+            notifyListeners();
+
+            List<PropertySelector> selectors = buildSelectors(states);
+            activeSelectors = selectors;
+            if (hasListen) {
+                subscribeBatch(myEpoch, opened, selectors);
+                scheduleRangeModeRefresh(myEpoch);
+            } else {
+                pollReadBatch(myEpoch, opened, selectors);
+                scheduleReadFallbackPoll(myEpoch);
+            }
+            if (hasDir) refreshSourceStates(myEpoch, opened);
+        } catch (SecurityException e) {
+            safeClose(opened);
+            Log.w(TAG, "EVCC session security error: " + e.getMessage());
+            synchronized (LOCK) {
+                if (epoch == myEpoch) disconnectLocked(State.UNAUTHORIZED, e.getMessage() == null ? "" : e.getMessage());
+            }
+            notifyListeners();
+        } catch (Throwable t) {
+            safeClose(opened);
+            Log.w(TAG, "EVCC session open failed: " + t.getMessage());
+            synchronized (LOCK) {
+                if (epoch == myEpoch && started && mode == Mode.EVCC) {
+                    scheduleReconnectLocked(t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+                }
+            }
+            notifyListeners();
+        }
+    }
+
+    private static void refreshSourceStates(long myEpoch, SessionProxy session) {
+        try {
+            List<SourceState> refreshed = session.querySourceStates();
+            synchronized (LOCK) {
+                if (epoch != myEpoch || !started || mode != Mode.EVCC) return;
+                SOURCE_STATES.clear();
+                for (SourceState ss : refreshed) SOURCE_STATES.put(ss.source, ss);
+            }
+            notifyListeners();
+        } catch (RemoteException ignored) { }
+    }
+
+    private static List<PropertySelector> buildSelectors(List<SourceState> states) {
+        boolean includeCan = states.isEmpty() || anySourceActive(states, Source.CAN);
+        boolean includeGeely = states.isEmpty() || anySourceActive(states, Source.GEELY_CAPI, Source.GEELY_AIDL);
+        List<PropertySelector> out = new ArrayList<>();
+        Set<PropertySelector> seen = new HashSet<>();
+        for (Binding b : BINDINGS) {
+            if (includeCan) {
+                for (PropertySelector s : b.canSelectors) if (seen.add(s)) out.add(s);
+            }
+            for (PropertySelector s : b.selectors) if (seen.add(s)) out.add(s);
+            if (includeGeely) {
+                for (PropertySelector s : b.geelySelectors) if (seen.add(s)) out.add(s);
+            }
+        }
+        if (out.size() > EvccApiProtocol.MAX_PROPERTY_SUBSCRIPTIONS) {
+            out = new ArrayList<>(out.subList(0, EvccApiProtocol.MAX_PROPERTY_SUBSCRIPTIONS));
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    private static boolean anySourceActive(List<SourceState> states, String... names) {
+        for (SourceState ss : states) {
+            if (Status.UNAVAILABLE.equals(ss.state)) continue;
+            for (String n : names) if (n.equals(ss.source)) return true;
+        }
+        return false;
+    }
+
+    private static void subscribeBatch(long myEpoch, SessionProxy session, List<PropertySelector> selectors) {
+        try {
+            OperationResult res = session.replaceSubscriptions(selectors);
+            synchronized (LOCK) {
+                if (epoch != myEpoch) return;
+                if (res != null) {
+                    acceptedSubscriptions = res.acceptedCount;
+                    failedSubscriptions = res.failedCount;
+                    Log.i(TAG, "EVCC subscribed: status=" + res.status + " accepted=" + res.acceptedCount
+                            + " failed=" + res.failedCount + " msg=" + res.message);
+                }
+            }
+            notifyListeners();
+        } catch (RemoteException e) {
+            Log.w(TAG, "EVCC subscribe failed: " + e.getMessage());
+            synchronized (LOCK) {
+                if (epoch == myEpoch && started && mode == Mode.EVCC) scheduleReconnectLocked("Subscribe failed");
+            }
+            notifyListeners();
+        }
+    }
+
+    private static void pollReadBatch(long myEpoch, SessionProxy session, List<PropertySelector> selectors) {
+        try {
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < selectors.size(); i += EvccApiProtocol.MAX_BATCH_SIZE) {
+                synchronized (LOCK) { if (epoch != myEpoch) return; }
+                List<PropertySelector> chunk = selectors.subList(i, Math.min(selectors.size(), i + EvccApiProtocol.MAX_BATCH_SIZE));
+                List<PropertyRecord> records = session.readProperties(chunk, false);
+                for (PropertyRecord r : records) acceptRecord(r, now);
+            }
+            notifyListeners();
+        } catch (RemoteException e) {
+            Log.w(TAG, "EVCC batch read failed: " + e.getMessage());
+            synchronized (LOCK) {
+                if (epoch == myEpoch && started && mode == Mode.EVCC) scheduleReconnectLocked("Batch read failed");
+            }
+            notifyListeners();
+        }
+    }
+
+    private static void scheduleRangeModeRefresh(long myEpoch) {
+        synchronized (LOCK) {
+            cancelTask(pollTask);
+            if (epoch != myEpoch || worker == null || worker.isShutdown()) return;
+            pollTask = worker.scheduleWithFixedDelay(() -> {
+                SessionProxy s;
+                synchronized (LOCK) {
+                    if (epoch != myEpoch || activeSession == null) return;
+                    s = activeSession;
+                }
+                // ShowTypOfDTESet is an APVP control signal that is not pushed on change; refresh once a minute.
+                Reading cur = reading(ApvpBatteryStream.RANGE_MODE, 1, 2);
+                if (cur != null && !Source.APVP.equals(cur.source)) return;
+                try {
+                    PropertyRecord rec = s.readProperty(PropertySelector.byName("ShowTypOfDTESet"), true);
+                    if (rec != null) acceptRecord(rec, System.currentTimeMillis());
+                } catch (RemoteException ignored) { }
+            }, RANGE_MODE_POLL_S, RANGE_MODE_POLL_S, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void scheduleReadFallbackPoll(long myEpoch) {
+        synchronized (LOCK) {
+            cancelTask(pollTask);
+            if (epoch != myEpoch || worker == null || worker.isShutdown()) return;
+            pollTask = worker.scheduleWithFixedDelay(() -> {
+                SessionProxy s;
+                List<PropertySelector> sels;
+                synchronized (LOCK) {
+                    if (epoch != myEpoch || activeSession == null) return;
+                    s = activeSession;
+                    sels = activeSelectors;
+                }
+                pollReadBatch(myEpoch, s, sels);
+            }, READ_FALLBACK_POLL_S, READ_FALLBACK_POLL_S, TimeUnit.SECONDS);
+        }
+    }
+
+    private static CallbackStub createCallback(long myEpoch) {
+        return new CallbackStub() {
+            @Override void onSessionClosed(OperationResult reason) {
+                enqueue(myEpoch, () -> handleSessionClosed(myEpoch, reason));
+            }
+
+            @Override void onPropertyEvent(PropertyRecord record, long sequence, String eventType) {
+                enqueue(myEpoch, () -> {
+                    if (!observeSequence(myEpoch, sequence)) return;
+                    acceptRecord(record, System.currentTimeMillis());
+                });
+            }
+
+            @Override void onSourceStateChanged(SourceState ss, long sequence) {
+                enqueue(myEpoch, () -> {
+                    if (!observeSequence(myEpoch, sequence)) return;
+                    handleSourceState(myEpoch, ss);
+                });
+            }
+
+            @Override void onResyncRequired(long expectedSequence, long actualSequence) {
+                enqueue(myEpoch, () -> {
+                    synchronized (LOCK) {
+                        if (epoch != myEpoch) return;
+                        lastSequence = actualSequence;
+                    }
+                    triggerResync(myEpoch);
+                });
+            }
+        };
+    }
+
+    private static void enqueue(long myEpoch, Runnable work) {
+        ScheduledExecutorService exec;
+        synchronized (LOCK) {
+            if (epoch != myEpoch) return;
+            exec = worker;
+        }
+        if (exec != null && !exec.isShutdown()) exec.execute(work);
+    }
+
+    private static boolean observeSequence(long myEpoch, long sequence) {
+        boolean gap = false;
+        synchronized (LOCK) {
+            if (epoch != myEpoch) return false;
+            if (sequence > 0) {
+                if (sequence <= lastSequence) return false;
+                if (lastSequence > 0 && sequence > lastSequence + 1) gap = true;
+                lastSequence = sequence;
+            }
+        }
+        if (gap) triggerResync(myEpoch);
+        return true;
+    }
+
+    private static void triggerResync(long myEpoch) {
+        SessionProxy s;
+        List<PropertySelector> sels;
+        synchronized (LOCK) {
+            if (epoch != myEpoch || activeSession == null || resyncPending || readPollFallback) return;
+            resyncPending = true;
+            s = activeSession;
+            sels = activeSelectors;
+        }
+        try {
+            subscribeBatch(myEpoch, s, sels);
+        } finally {
+            synchronized (LOCK) {
+                if (epoch == myEpoch) resyncPending = false;
+            }
+        }
+    }
+
+    private static void handleSessionClosed(long myEpoch, OperationResult reason) {
+        String st = reason == null ? Status.SESSION_CLOSED : reason.status;
+        String msg = reason == null ? "" : reason.message;
+        synchronized (LOCK) {
+            if (epoch != myEpoch) return;
+            if (Status.PERMISSION_DENIED.equals(st)) {
+                disconnectLocked(State.UNAUTHORIZED, msg);
+            } else if (Status.SERVICE_DISABLED.equals(st)) {
+                disconnectLocked(State.SERVICE_DISABLED, msg);
+            } else if (started && mode == Mode.EVCC) {
+                scheduleReconnectLocked("Session closed: " + st);
+            } else {
+                disconnectLocked(State.DISCONNECTED, msg);
+            }
+        }
+        notifyListeners();
+    }
+
+    static void handleSourceState(long myEpoch, SourceState ss) {
+        if (ss == null || ss.source.isEmpty()) return;
+        SourceState prev = SOURCE_STATES.put(ss.source, ss);
+        if (Status.UNAVAILABLE.equals(ss.state)) {
+            invalidateSourceValues(ss.source);
+        } else if (Status.AVAILABLE.equals(ss.state)) {
+            boolean cameUp = prev == null || !Status.AVAILABLE.equals(prev.state) || prev.sourceGeneration != ss.sourceGeneration;
+            if (cameUp && myEpoch > 0) {
+                // Rebuild selectors in case GEELY_CAPI / GEELY_AIDL or another source just became available.
+                SessionProxy s;
+                List<PropertySelector> updated;
+                synchronized (LOCK) {
+                    if (epoch != myEpoch || activeSession == null) return;
+                    s = activeSession;
+                    updated = buildSelectors(new ArrayList<>(SOURCE_STATES.values()));
+                    activeSelectors = updated;
+                }
+                if (!readPollFallback) subscribeBatch(myEpoch, s, updated);
+            }
+        }
+        notifyListeners();
+    }
+
+    /** Clears all cached EVCC readings that originated from {@code source}, triggering instant native fallback. */
+    static void invalidateSourceValues(String source) {
+        if (source == null || source.isEmpty()) return;
+        BY_SELECTOR.entrySet().removeIf(e -> source.equals(e.getValue().source));
+        if (source.equals(cellSource)) {
+            CELLS.clear();
+            cellSource = "";
+        }
+        if (source.equals(cellTempSource)) {
+            CELL_TEMPS.clear();
+            cellTempSource = "";
+        }
+    }
+
+    private static void scheduleReconnectLocked(String reason) {
+        clearConnectionLocked();
+        if (!started || mode != Mode.EVCC) {
+            updateStateLocked(mode == Mode.EVCC ? State.DISCONNECTED : State.DISABLED, reason);
+            return;
+        }
+        long delay = RETRY_DELAYS_MS[Math.min(retryAttempt, RETRY_DELAYS_MS.length - 1)];
+        retryAttempt = Math.min(retryAttempt + 1, RETRY_DELAYS_MS.length);
+        updateStateLocked(State.WAITING_TO_RETRY, reason);
+        cancelTask(retryTask);
+        if (worker != null && !worker.isShutdown()) {
+            retryTask = worker.schedule(EvccApiChannel::bindNow, delay, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private static void disconnectLocked(State targetState, String reason) {
+        cancelTask(retryTask);
+        retryTask = null;
+        clearConnectionLocked();
+        updateStateLocked(targetState, reason);
+    }
+
+    private static void clearConnectionLocked() {
+        epoch++;
+        cancelTask(bindTimeoutTask);
+        bindTimeoutTask = null;
+        cancelTask(pollTask);
+        pollTask = null;
+        SessionProxy oldSession = activeSession;
+        activeSession = null;
+        IBinder oldBinder = activeBinder;
+        IBinder.DeathRecipient oldDeath = activeDeath;
+        ServiceConnection oldConn = activeConn;
+        boolean wasBound = bound;
+        activeBinder = null;
+        activeDeath = null;
+        activeConn = null;
+        bound = false;
+        apiInfo = null;
+        sessionInfo = null;
+        readPollFallback = false;
+        acceptedSubscriptions = 0;
+        failedSubscriptions = 0;
+        lastSequence = 0;
+        resyncPending = false;
+        clearDataCaches();
+
+        if (oldBinder != null && oldDeath != null) {
+            try { oldBinder.unlinkToDeath(oldDeath, 0); } catch (RuntimeException ignored) { }
+        }
+        if (oldSession != null) {
+            // Release EVCC session leases cleanly off the caller lock.
+            ScheduledExecutorService exec = worker;
+            if (exec != null && !exec.isShutdown()) {
+                exec.execute(() -> {
+                    try { oldSession.replaceSubscriptions(Collections.emptyList()); } catch (Throwable ignored) { }
+                    safeClose(oldSession);
+                });
+            } else {
+                safeClose(oldSession);
+            }
+        }
+        Context app = appContext;
+        if (wasBound && oldConn != null && app != null) {
+            try { app.unbindService(oldConn); } catch (IllegalArgumentException ignored) { }
+        }
+    }
+
+    private static void clearDataCaches() {
+        BY_SELECTOR.clear();
+        DIAG_BY_KEY.clear();
+        SOURCE_STATES.clear();
+        CELLS.clear();
+        CELL_TEMPS.clear();
+        synchronized (TEMP_MUX) { TEMP_MUX.reset(); }
+        cellSource = "";
+        cellTempSource = "";
+        lastDataAtMs = 0;
+        lastCellAtMs = 0;
+    }
+
+    private static void safeClose(SessionProxy session) {
+        if (session == null) return;
+        try { session.close(); } catch (Throwable ignored) { }
+    }
+
+    private static void cancelTask(ScheduledFuture<?> task) {
+        if (task != null) task.cancel(false);
+    }
+
+    private static void updateStateLocked(State newState, String newDetail) {
+        state = newState;
+        detail = newDetail == null ? "" : newDetail;
+    }
+
+    // ---- Incoming property record processing (package-private for unit tests) ----
+
+    static void acceptRecord(PropertyRecord rec, long now) {
+        if (rec == null) return;
+        PropertySelector sel = rec.requestedSelector;
+        Integer key = sel == null ? null : SELECTOR_TO_KEY.get(sel);
+        if (key == null && rec.descriptor != null) {
+            if (!rec.descriptor.name.isEmpty()) key = NAME_TO_KEY.get(rec.descriptor.name.toLowerCase(Locale.ROOT));
+            if (key == null) key = ID_TO_KEY.get(rec.descriptor.canonicalId & 0xFFFF_FFFFL);
+            if (key == null) {
+                for (String alias : rec.descriptor.aliases) {
+                    key = NAME_TO_KEY.get(alias.toLowerCase(Locale.ROOT));
+                    if (key != null) break;
+                }
+            }
+        }
+        if (key == null) return;
+
+        String resolvedSrc = !rec.resolvedSource.isEmpty() ? rec.resolvedSource
+                : (rec.descriptor == null ? "" : rec.descriptor.source);
+        String rawName = rec.descriptor != null && !rec.descriptor.name.isEmpty() ? rec.descriptor.name
+                : (sel != null ? sel.name : "");
+        String propName = normalizePropName(key, rec, rawName);
+
+        if (!EvccApiProtocol.isUsable(rec)) {
+            if (sel != null) BY_SELECTOR.remove(sel);
+            String st = rec.value != null && !rec.value.initialized ? rec.value.status : rec.status;
+            DIAG_BY_KEY.put(key, new PropDiag(st, resolvedSrc, propName, rec.message));
+            return;
+        }
+        noteSourceLive(resolvedSrc, rec.descriptor == null ? 0L : rec.descriptor.sourceGeneration, now);
+
+        // Special array/multiplex decoders
+        if (key == ApvpBatteryStream.CELL_UI_ARRAY) {
+            int[] raw = extractStructPayload(EvccApiProtocol.parseIntArray(rec.value), 24);
+            if (raw != null) {
+                VehicleBatteryReader.DecodedCells decoded = VehicleBatteryReader.decodeCells(raw);
+                if (decoded.cellCount > 0) VehicleProfile.observeCells(decoded.cellCount);
+                for (VehicleBatteryReader.CellSample c : decoded.cells) CELLS.put(c.cell, c);
+                if (!decoded.cells.isEmpty() || decoded.cellCount > 0) {
+                    cellSource = resolvedSrc;
+                    lastCellAtMs = now;
+                    lastDataAtMs = now;
+                    DIAG_BY_KEY.put(key, new PropDiag(Status.AVAILABLE, resolvedSrc, propName, ""));
+                }
+            }
+            return;
+        }
+        if (key == ApvpBatteryStream.CELL_TEMP_ARRAY) {
+            int[] raw = extractStructPayload(EvccApiProtocol.parseIntArray(rec.value), 6);
+            int[] decoded = VehicleBatteryReader.decodeCellTemp(raw);
+            if (decoded != null) {
+                CELL_TEMPS.put(decoded[0], decoded[1]);
+                VehicleProfile.observeSensorNumber(decoded[0]);
+                cellTempSource = resolvedSrc;
+                lastDataAtMs = now;
+                DIAG_BY_KEY.put(key, new PropDiag(Status.AVAILABLE, resolvedSrc, propName, ""));
+            }
+            return;
+        }
+
+        double num = EvccApiProtocol.parseDouble(rec.value);
+        if (!Double.isFinite(num)) {
+            if (sel != null) BY_SELECTOR.remove(sel);
+            DIAG_BY_KEY.put(key, new PropDiag(Status.UNSUPPORTED, resolvedSrc, propName, "Non-numeric value"));
+            return;
+        }
+
+        if (key == ApvpBatteryStream.CELL_T_SENSOR || key == ApvpBatteryStream.CELL_T_VALUE) {
+            double[] pair = { key == ApvpBatteryStream.CELL_T_SENSOR ? num : Double.NaN,
+                    key == ApvpBatteryStream.CELL_T_VALUE ? num : Double.NaN };
+            int[] decoded;
+            synchronized (TEMP_MUX) { decoded = TEMP_MUX.accept(pair); }
+            if (decoded != null) {
+                CELL_TEMPS.put(decoded[0], decoded[1]);
+                VehicleProfile.observeSensorNumber(decoded[0]);
+                cellTempSource = resolvedSrc;
+                lastDataAtMs = now;
+                DIAG_BY_KEY.put(ApvpBatteryStream.CELL_TEMP_ARRAY, new PropDiag(Status.AVAILABLE, resolvedSrc, propName, ""));
+            }
+            return;
+        }
+
+        // Store scalar reading
+        PropertySelector slot = sel != null ? sel : BINDING_BY_KEY.get(key).selectors.get(0);
+        BY_SELECTOR.put(slot, new Reading(num, resolvedSrc, propName, now));
+        DIAG_BY_KEY.put(key, new PropDiag(Status.AVAILABLE, resolvedSrc, propName, ""));
+        lastDataAtMs = now;
+
+        // Keep VehicleProfile up to date just like native streams
+        if (key == VehicleBatteryReader.HV_BATT_CAP) VehicleProfile.observeCapacity(num);
+        if (key == ApvpBatteryStream.SENSOR_COUNT) VehicleProfile.observeSensorCount((int) num);
+        if (key == CAN_SOC_MIN || key == CAN_SOC_MAX) {
+            Double lo = scalar(CAN_SOC_MIN, 0, 20), hi = scalar(CAN_SOC_MAX, 80, 100);
+            if (lo != null && hi != null) VehicleProfile.observeSocWindow(lo, hi);
+        }
+        if (key == CAN_ENERGY_LEFT || key == CAN_ROOM_WH) {
+            PackEnergy.Reading bms = bmsEnergyReading(now);
+            if (bms != null) VehicleProfile.observeUsableEnergy(bms.usableWh());
+        }
+    }
+
+    /**
+     * Corrects EVCC's VhalPropertyNames display typo where AOSP GEAR_SELECTION (0x11400400) and CURRENT_GEAR
+     * (0x11400401) are mislabeled as HVAC_FAN_SPEED / HVAC_FAN_DIRECTION while still carrying real gear values.
+     */
+    private static String normalizePropName(int key, PropertyRecord rec, String name) {
+        long cid = rec.descriptor == null ? -1L : (rec.descriptor.canonicalId & 0xFFFF_FFFFL);
+        if (key == CarSignals.GEAR_SELECTION && cid == (CarSignals.GEAR_SELECTION & 0xFFFF_FFFFL)
+                && name.toUpperCase(Locale.ROOT).startsWith("HVAC_")) {
+            return "GEAR_SELECTION";
+        }
+        if (key == CarSignals.CURRENT_GEAR && cid == (CarSignals.CURRENT_GEAR & 0xFFFF_FFFFL)
+                && name.toUpperCase(Locale.ROOT).startsWith("HVAC_")) {
+            return "CURRENT_GEAR";
+        }
+        return name;
+    }
+
+    /** Promotes a source from PENDING/absent to AVAILABLE once it actually delivers usable data. */
+    private static void noteSourceLive(String source, long generation, long now) {
+        if (source == null || source.isEmpty()) return;
+        SourceState cur = SOURCE_STATES.get(source);
+        if (cur == null || Status.PENDING.equals(cur.state)) {
+            SOURCE_STATES.put(source, new SourceState(source, Status.AVAILABLE, cur == null ? "" : cur.message,
+                    generation > 0 ? generation : (cur == null ? 0L : cur.sourceGeneration), now));
+        }
+    }
+
+    /** Unwraps PAUInt8ArrayFuncTypeN raw struct bytes when EVCC delivers BYTES_BASE64 instead of extracted data[]. */
+    private static int[] extractStructPayload(int[] raw, int expectedLen) {
+        if (raw == null || raw.length == expectedLen) return raw;
+        int padded = (expectedLen + 3) & ~3;
+        if (raw.length == expectedLen + 12 || raw.length == padded + 12) {
+            byte[] bytes = new byte[raw.length];
+            for (int i = 0; i < raw.length; i++) bytes[i] = (byte) raw[i];
+            return ApvpBatteryStream.structData(bytes, expectedLen);
+        }
+        return raw;
+    }
+
+    // ---- Status & property-link diagnostics for Settings ----
+
+    /** Concise one-line summary for the Settings left-hand card. */
+    static String summaryLine() {
+        if (mode == Mode.NATIVE) {
+            VehicleBatteryReader r = BatteryDataHub.reader();
+            boolean v = r != null && r.vhalConnected();
+            boolean a = r != null && r.apvpConnected();
+            if (v && a) return I18n.t("Built-in channels") + " · VHAL · APVP";
+            if (v) return I18n.t("Built-in channels") + " · VHAL";
+            if (a) return I18n.t("Built-in channels") + " · APVP";
+            return I18n.t("Built-in channels") + " · " + I18n.t("Waiting for car");
+        }
+        String st = I18n.t(stateLabel(state));
+        return st.startsWith("EVCC") ? st : "EVCC · " + st;
+    }
+
+    static String stateLabel(State s) {
+        switch (s) {
+            case DISABLED: return "Not in use (built-in mode)";
+            case NOT_INSTALLED: return "EVCC not installed";
+            case BINDING: return "Connecting to EVCC…";
+            case CONNECTED: return "Connected";
+            case UNAUTHORIZED: return "Not authorized in EVCC";
+            case SERVICE_DISABLED: return "EVCC Open API not enabled or not authorized";
+            case MISSING_PERMISSION: return "Missing property read permission";
+            case INCOMPATIBLE: return "Incompatible EVCC API version";
+            case WAITING_TO_RETRY: return "Disconnected · retrying…";
+            default: return "Disconnected";
+        }
+    }
+
+    /** Full connection + per-property fallback status snapshot for Settings -> Data connection. */
+    static StatusSnapshot statusSnapshot() {
+        long now = System.currentTimeMillis();
+        VehicleBatteryReader reader = BatteryDataHub.reader();
+        boolean vhalUp = reader != null && reader.vhalConnected();
+        boolean apvpUp = reader != null && reader.apvpConnected();
+        int vhalCnt = VhalStream.floats().size() + VhalStream.ints().size();
+        int apvpCnt = reader == null ? 0 : reader.nativeApvpScalarCount();
+        PackEnergy.Reading bms = PackEnergy.nativeLatest();
+        boolean canFresh = bms != null && bms.fresh(now);
+        long canAgeS = bms == null ? -1 : Math.max(0, (now - bms.atMs) / 1000L);
+
+        List<SourceState> sources = new ArrayList<>(SOURCE_STATES.values());
+        Collections.sort(sources, Comparator.comparing(s -> s.source));
+
+        List<PropertyRow> rows = buildPropertyRows(reader, bms, now);
+        int evccC = 0, fbC = 0, natC = 0, unC = 0;
+        for (PropertyRow pr : rows) {
+            if (pr.route == Route.EVCC) evccC++;
+            else if (pr.route == Route.FALLBACK) fbC++;
+            else if (pr.route == Route.NATIVE) natC++;
+            else unC++;
+        }
+
+        return new StatusSnapshot(mode, state, detail, apiInfo, sessionInfo, readPollFallback,
+                acceptedSubscriptions, failedSubscriptions, Collections.unmodifiableList(sources),
+                vhalUp, apvpUp, canFresh, vhalCnt, apvpCnt, canAgeS,
+                Collections.unmodifiableList(rows), evccC, fbC, natC, unC);
+    }
+
+    private static List<PropertyRow> buildPropertyRows(VehicleBatteryReader r, PackEnergy.Reading bms, long now) {
+        List<PropertyRow> out = new ArrayList<>();
+        boolean evcc = mode == Mode.EVCC;
+        // Vehicle
+        out.add(signalRow("Vehicle", "Gear", CarSignals.Q.GEAR, CarSignals.GEAR_SELECTION, v -> gearText((int) Math.round(v)), evcc));
+        out.add(signalRow("Vehicle", "Speed", CarSignals.Q.SPEED, CarSignals.PERF_VEHICLE_SPEED, v -> UiFormat.fixed(v, 1, " km/h"), evcc));
+        out.add(signalRow("Vehicle", "Odometer", CarSignals.Q.ODOMETER, CarSignals.PERF_ODOMETER, v -> UiFormat.fixed(v, 0, " km"), evcc));
+        // Charge level
+        out.add(signalRow("Charge level", "BMS SOC", CarSignals.Q.SOC_BMS, VehicleBatteryReader.SOC_APVP, v -> UiFormat.fixed(v, 2, " %"), evcc));
+        out.add(scalarRow("Charge level", "Car SOC", r, CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100, "VHAL TYPE_EV_BATTERY_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));
+        // Battery pack
+        out.add(scalarRow("Battery pack", "Pack voltage", r, VehicleBatteryReader.BATT_VOLTAGE_V, 0, 1000, "APVP HvBattUDc", v -> UiFormat.fixed(v, 1, " V"), evcc));
+        out.add(scalarRow("Battery pack", "Pack current", r, VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000, "APVP HvBattIDc1", v -> UiFormat.fixed(v, 1, " A"), evcc));
+        out.add(scalarRow("Battery pack", "Capacity", r, VehicleBatteryReader.HV_BATT_CAP, 1, 1000, "APVP HvBattCap", v -> UiFormat.fixed(v, 1, " Ah"), evcc));
+        out.add(scalarRow("Battery pack", "Highest cell", r, ApvpBatteryStream.CELL_U_MAX, 2, 5, "APVP CellUMax", v -> UiFormat.fixed(v * 1000, 0, " mV"), evcc));
+        out.add(scalarRow("Battery pack", "Lowest cell", r, ApvpBatteryStream.CELL_U_MIN, 2, 5, "APVP CellUMin", v -> UiFormat.fixed(v * 1000, 0, " mV"), evcc));
+        out.add(scalarRow("Battery pack", "Pack temp avg", r, VehicleBatteryReader.HV_TEMP_AVG_C, -40, 120, "APVP HvBattTAvg", v -> UiFormat.fixed(v, 1, " °C"), evcc));
+        out.add(cellsRow(r, evcc));
+        out.add(cellTempsRow(r, evcc));
+        // BMS energy & health
+        out.add(signalRow("Energy", "Energy left", CarSignals.Q.ENERGY_LEFT, CAN_ENERGY_LEFT, v -> UiFormat.fixed(v / 1000, 2, " kWh"), evcc));
+        out.add(roomRow(bms, now, evcc));
+        out.add(sohRow(bms, now, evcc));
+        // Range
+        out.add(rangeRow(r, evcc));
+        out.add(signalRow("Range", "Range display mode", CarSignals.Q.RANGE_MODE, ApvpBatteryStream.RANGE_MODE,
+                v -> v == 1 ? I18n.t("Rated") : v == 2 ? I18n.t("Dynamic") : UiFormat.MISSING, evcc));
+        out.add(signalRow("Range", "Rated-condition range", CarSignals.Q.RANGE_RATED, ApvpBatteryStream.RATED_REMAIN, v -> UiFormat.fixed(v, 0, " km"), evcc));
+        out.add(signalRow("Range", "Range at charge target", CarSignals.Q.FULL_RANGE, ApvpBatteryStream.FULL_RANGE, v -> UiFormat.fixed(v, 0, " km"), evcc));
+        // DC-DC, loads & charging
+        out.add(scalarRow("DC-DC and 12 V", "DC-DC", r, VehicleBatteryReader.DCDC_ACTIVE, 0, 255, "APVP DcDcActvd", v -> I18n.t(v != 0 ? "On" : "Off"), evcc));
+        out.add(scalarRow("DC-DC and 12 V", "12 V voltage", r, VehicleBatteryReader.LV_BATTERY_V, 6, 20, "APVP VehBattUSysU", v -> UiFormat.fixed(v, 1, " V"), evcc));
+        out.add(scalarRow("Loads", "Motor current", r, VehicleBatteryReader.ISG_CURRENT_A, -1000, 1000, "APVP IsgIDc", v -> UiFormat.fixed(v, 1, " A"), evcc));
+        out.add(scalarRow("Loads", "Cabin climate", r, VehicleBatteryReader.CABIN_THERM_W, 0, 40000, "APVP HvCabinThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
+        out.add(scalarRow("Loads", "Battery thermal", r, VehicleBatteryReader.BATT_THERM_W, 0, 40000, "APVP HvBattThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
+        out.add(scalarRow("Charging", "DC charge power", r, VehicleBatteryReader.DC_CHARGE_KW, 0, 400, "APVP DCChaPwrAct", v -> UiFormat.fixed(v, 1, " kW"), evcc));
+        out.add(scalarRow("Charging", "AC charger current", r, 308282950, 0, 200, "APVP OnBdChrgrIAct", v -> UiFormat.fixed(v, 1, " A"), evcc));
+        out.add(scalarRow("Charging", "HV relay", r, 306185657, 0, 255, "APVP HvSysRlySts", v -> UiFormat.fixed(v, 0, ""), evcc));
+        return out;
+    }
+
+    private interface Fmt { String format(double v); }
+
+    private static PropertyRow signalRow(String group, String label, CarSignals.Q q, int diagKey, Fmt fmt, boolean evccMode) {
+        CarSignals.Value v = CarSignals.get(q);
+        if (!v.known()) {
+            return unavailableRow(group, label, diagKey, evccMode);
+        }
+        boolean fromEvcc = v.source.startsWith("EVCC");
+        Route route = fromEvcc ? Route.EVCC : (evccMode ? Route.FALLBACK : Route.NATIVE);
+        return new PropertyRow(group, label, route, routeTag(route, fromEvcc ? evccSourcePrefix(v.source) : ""),
+                v.source, fmt.format(v.v));
+    }
+
+    private static PropertyRow scalarRow(String group, String label, VehicleBatteryReader r, int key,
+                                         double lo, double hi, String nativeLabel, Fmt fmt, boolean evccMode) {
+        if (evccMode) {
+            Reading ev = reading(key, lo, hi);
+            if (ev != null) {
+                return new PropertyRow(group, label, Route.EVCC, routeTag(Route.EVCC, ev.source),
+                        ev.displaySource(), fmt.format(ev.value));
+            }
+        }
+        Double nat = r == null ? null : r.nativeScalar(key, lo, hi);
+        if (nat != null) {
+            Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
+            return new PropertyRow(group, label, route, routeTag(route, ""), nativeLabel, fmt.format(nat));
+        }
+        return unavailableRow(group, label, key, evccMode);
+    }
+
+    private static PropertyRow cellsRow(VehicleBatteryReader r, boolean evccMode) {
+        int evccCount = evccMode ? CELLS.size() : 0;
+        if (evccCount > 0) {
+            return new PropertyRow("Battery pack", "Cell voltages", Route.EVCC, routeTag(Route.EVCC, cellSource),
+                    "EVCC · " + cellSource + " PA_HvBattCellUIInfo_Res", evccCount + " / " + VehicleProfile.cellCount());
+        }
+        int natCount = r == null ? 0 : r.nativeCellCount();
+        if (natCount > 0) {
+            Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
+            return new PropertyRow("Battery pack", "Cell voltages", route, routeTag(route, ""),
+                    "APVP PA_HvBattCellUIInfo_Res", natCount + " / " + VehicleProfile.cellCount());
+        }
+        return unavailableRow("Battery pack", "Cell voltages", ApvpBatteryStream.CELL_UI_ARRAY, evccMode);
+    }
+
+    private static PropertyRow cellTempsRow(VehicleBatteryReader r, boolean evccMode) {
+        int evccCount = evccMode ? CELL_TEMPS.size() : 0;
+        if (evccCount > 0) {
+            return new PropertyRow("Battery pack", "Temperature sensors", Route.EVCC, routeTag(Route.EVCC, cellTempSource),
+                    "EVCC · " + cellTempSource + " CellTemp", evccCount + " / " + VehicleProfile.sensorCount());
+        }
+        int natCount = r == null ? 0 : r.nativeCellTempCount();
+        if (natCount > 0) {
+            Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
+            return new PropertyRow("Battery pack", "Temperature sensors", route, routeTag(route, ""),
+                    "APVP CellTemp", natCount + " / " + VehicleProfile.sensorCount());
+        }
+        return unavailableRow("Battery pack", "Temperature sensors", ApvpBatteryStream.CELL_TEMP_ARRAY, evccMode);
+    }
+
+    private static PropertyRow roomRow(PackEnergy.Reading bms, long now, boolean evccMode) {
+        if (evccMode) {
+            PackEnergy.Reading evBms = bmsEnergyReading(now);
+            Reading ev = evBms != null ? reading(CAN_ROOM_WH, 0, 163_800) : reading(CAN_ROOM_WH, 1, 163_800);
+            if (ev != null) {
+                return new PropertyRow("Energy", "Room to full", Route.EVCC, routeTag(Route.EVCC, ev.source),
+                        ev.displaySource(), UiFormat.fixed(ev.value / 1000, 2, " kWh"));
+            }
+        }
+        if (bms != null && bms.fresh(now) && Double.isFinite(bms.roomWh)) {
+            Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
+            return new PropertyRow("Energy", "Room to full", route, routeTag(route, ""),
+                    "CAN 0x298 HvBattEgyAvlChrg1", UiFormat.fixed(bms.roomWh / 1000, 2, " kWh"));
+        }
+        return unavailableRow("Energy", "Room to full", CAN_ROOM_WH, evccMode);
+    }
+
+    private static PropertyRow sohRow(PackEnergy.Reading bms, long now, boolean evccMode) {
+        if (evccMode) {
+            Reading ev = reading(CAN_SOH_PCT, 0.1, 100);
+            if (ev != null) {
+                return new PropertyRow("Energy", "State of health", Route.EVCC, routeTag(Route.EVCC, ev.source),
+                        ev.displaySource(), UiFormat.fixed(ev.value, 1, " %"));
+            }
+        }
+        if (bms != null && bms.fresh(now) && Double.isFinite(bms.sohPct)) {
+            Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
+            return new PropertyRow("Energy", "State of health", route, routeTag(route, ""),
+                    "CAN 0x293 HvBattEgyCdn", UiFormat.fixed(bms.sohPct, 1, " %"));
+        }
+        return unavailableRow("Energy", "State of health", CAN_SOH_PCT, evccMode);
+    }
+
+    private static PropertyRow rangeRow(VehicleBatteryReader r, boolean evccMode) {
+        if (evccMode) {
+            Reading ev = reading(VehicleBatteryReader.RANGE_KM, 0, 1500);
+            if (ev != null) {
+                return new PropertyRow("Range", "Car range", Route.EVCC, routeTag(Route.EVCC, ev.source),
+                        ev.displaySource(), UiFormat.fixed(ev.value, 0, " km"));
+            }
+        }
+        Double nat = r == null ? null : r.nativeRangeKm();
+        if (nat != null) {
+            Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
+            return new PropertyRow("Range", "Car range", route, routeTag(route, ""),
+                    r.nativeRangeSource(), UiFormat.fixed(nat, 0, " km"));
+        }
+        return unavailableRow("Range", "Car range", VehicleBatteryReader.RANGE_KM, evccMode);
+    }
+
+    private static PropertyRow unavailableRow(String group, String label, int diagKey, boolean evccMode) {
+        String note = I18n.t("not available");
+        if (evccMode) {
+            PropDiag d = DIAG_BY_KEY.get(diagKey);
+            if (state != State.CONNECTED) {
+                String st = I18n.t(stateLabel(state));
+                note = st.startsWith("EVCC") ? st : "EVCC: " + st;
+            } else if (d != null && !d.status.isEmpty() && !Status.AVAILABLE.equals(d.status) && !Status.OK.equals(d.status)) {
+                note = "EVCC: " + d.status;
+            }
+        }
+        return new PropertyRow(group, label, Route.UNAVAILABLE, routeTag(Route.UNAVAILABLE, ""), note, UiFormat.MISSING);
+    }
+
+    private static String routeTag(Route route, String evccSrc) {
+        switch (route) {
+            case EVCC: return evccSrc == null || evccSrc.isEmpty() ? "EVCC" : "EVCC · " + evccSrc;
+            case FALLBACK: return I18n.t("Fallback · Built-in");
+            case NATIVE: return I18n.t("Built-in");
+            default: return I18n.t("Unavailable");
+        }
+    }
+
+    private static String evccSourcePrefix(String display) {
+        // "EVCC · APVP HvBattSoc" -> "APVP"
+        int dot = display.indexOf('·');
+        if (dot < 0) return "";
+        String rest = display.substring(dot + 1).trim();
+        int sp = rest.indexOf(' ');
+        return sp > 0 ? rest.substring(0, sp) : rest;
+    }
+
+    private static String gearText(int g) {
+        return g == 4 ? "P" : g == 2 ? "R" : g == 1 ? "N" : g == 8 ? "D" : String.valueOf(g);
+    }
+
+    // ---- Test hooks (pure JVM unit tests without Android Context) ----
+
+    static void resetForTest() {
+        synchronized (LOCK) {
+            cancelTask(retryTask); retryTask = null;
+            cancelTask(bindTimeoutTask); bindTimeoutTask = null;
+            cancelTask(pollTask); pollTask = null;
+            started = false;
+            mode = Mode.NATIVE;
+            state = State.DISABLED;
+            detail = "";
+            apiInfo = null;
+            sessionInfo = null;
+            readPollFallback = false;
+            acceptedSubscriptions = 0;
+            failedSubscriptions = 0;
+            lastSequence = 0;
+            clearDataCaches();
+        }
+    }
+
+    static void setModeForTest(Mode m, State s) {
+        synchronized (LOCK) {
+            mode = m;
+            state = s;
+        }
+    }
+}

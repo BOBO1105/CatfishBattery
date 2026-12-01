@@ -61,7 +61,7 @@ final class CarSignals {
         put(Q.SOC_BMS, new Source("APVP HvBattSoc", () -> apvp(VehicleBatteryReader.SOC_APVP, 0, 100)));
         // the cluster's SOC: the BMS SOC inside the BMS's window (one decimal), else the car's whole-number figure
         put(Q.SOC_DISPLAY,
-                new Source("HvBattSoc in the BMS window (CAN 0x293)", () -> VehicleProfile.displaySoc(apvp(VehicleBatteryReader.SOC_APVP, 0, 100))),
+                new Source("HvBattSoc in the BMS window (CAN 0x293)", () -> VehicleProfile.displaySoc(value(Q.SOC_BMS))),
                 new Source("VHAL TYPE_EV_BATTERY_PERCENTAGE", () -> vhalFloat(TYPE_EV_BATTERY_PERCENTAGE, 1)),
                 new Source("VHAL DispHvBattLvlOfChrg", () -> vhalFloat(DISP_HV_BATT_LVL, 1)));
         put(Q.ENERGY_LEFT,
@@ -103,14 +103,88 @@ final class CarSignals {
 
     private static void put(Q q, Source... sources) { CHAIN.put(q, Collections.unmodifiableList(Arrays.asList(sources))); }
 
-    /** The first source with a value, or NONE. */
+    /** The first source with a value, or NONE. In EVCC Open API mode, tries EVCC first and falls back per property. */
     static Value get(Q q) {
+        if (EvccApiChannel.useEvcc()) {
+            Value evcc = fromEvcc(q);
+            if (evcc.known()) return evcc;
+        }
         for (Source s : sources(q)) {
             double v;
             try { v = s.read.getAsDouble(); } catch (RuntimeException e) { v = Double.NaN; }
             if (Double.isFinite(v)) return new Value(v, s.name);
         }
         return Value.NONE;
+    }
+
+    /** EVCC Open API reading for {@code q}, or NONE (caller immediately falls back to built-in sources). */
+    private static Value fromEvcc(Q q) {
+        switch (q) {
+            case SOC_BMS:
+                return evccValue(EvccApiChannel.reading(VehicleBatteryReader.SOC_APVP, 0, 100), 1, false);
+            case SOC_DISPLAY: {
+                EvccApiChannel.Reading bmsSoc = EvccApiChannel.reading(VehicleBatteryReader.SOC_APVP, 0, 100);
+                if (bmsSoc != null) {
+                    double mapped = VehicleProfile.displaySoc(bmsSoc.value);
+                    if (Double.isFinite(mapped)) return new Value(mapped, bmsSoc.displaySource() + " (BMS window)");
+                }
+                Value pct = evccValue(EvccApiChannel.reading(TYPE_EV_BATTERY_PERCENTAGE, 0, 100), 1, false);
+                if (pct.known()) return pct;
+                return evccValue(EvccApiChannel.reading(DISP_HV_BATT_LVL, 0, 100), 1, false);
+            }
+            case ENERGY_LEFT: {
+                PackEnergy.Reading bms = EvccApiChannel.bmsEnergyReading(System.currentTimeMillis());
+                if (bms != null) {
+                    EvccApiChannel.Reading left = EvccApiChannel.reading(EvccApiChannel.CAN_ENERGY_LEFT, 0, 163_800);
+                    return new Value(bms.leftWh, left == null ? "EVCC" : left.displaySource());
+                }
+                // Ignore a bare 0 when room-to-full is absent (E245 APVP reports HvBattEgyAvlDcha1 = 0).
+                Value can = evccValue(EvccApiChannel.reading(EvccApiChannel.CAN_ENERGY_LEFT, 1, 163_800), 1, false);
+                if (can.known()) return can;
+                return evccValue(EvccApiChannel.reading(EV_BATTERY_LEVEL, 0.001, 200_000), 1, false);
+            }
+            case USABLE: {
+                PackEnergy.Reading bms = EvccApiChannel.bmsEnergyReading(System.currentTimeMillis());
+                if (bms != null) {
+                    EvccApiChannel.Reading left = EvccApiChannel.reading(EvccApiChannel.CAN_ENERGY_LEFT, 0, 163_800);
+                    String src = left == null ? "EVCC" : "EVCC · " + left.source + " HvBattEgyAvlDcha1 + Chrg1";
+                    return new Value(bms.usableWh(), src);
+                }
+                return Value.NONE;
+            }
+            case GEAR: {
+                Value g = evccValue(EvccApiChannel.reading(GEAR_SELECTION, 0, 1024), 1, false);
+                return g.known() ? g : evccValue(EvccApiChannel.reading(CURRENT_GEAR, 0, 1024), 1, false);
+            }
+            case SPEED: {
+                EvccApiChannel.Reading s = EvccApiChannel.reading(PERF_VEHICLE_SPEED, -100, 100);
+                if (s != null) return new Value(Math.abs(s.value * 3.6), s.displaySource());
+                s = EvccApiChannel.reading(ApvpBatteryStream.SPEED_MS, -100, 100);
+                return s != null ? new Value(Math.abs(s.value * 3.6), s.displaySource()) : Value.NONE;
+            }
+            case ODOMETER: {
+                EvccApiChannel.Reading o = EvccApiChannel.reading(PERF_ODOMETER, 0, 2_000_000);
+                if (o != null) return new Value(Math.floor(o.value), o.displaySource());
+                o = EvccApiChannel.reading(EvccApiChannel.CAN_ODOMETER, 1, 2_000_000);
+                return o != null ? new Value(Math.floor(o.value), o.displaySource()) : Value.NONE;
+            }
+            case RANGE_RATED:
+                return evccValue(EvccApiChannel.reading(ApvpBatteryStream.RATED_REMAIN, 0, 2000), 1, false);
+            case RANGE_MODE:
+                return evccValue(EvccApiChannel.reading(ApvpBatteryStream.RANGE_MODE, 1, 2), 1, false);
+            case FULL_RANGE: {
+                Value r = evccValue(EvccApiChannel.reading(ApvpBatteryStream.FULL_RANGE, 1, 2000), 1, false);
+                return r.known() ? r : evccValue(EvccApiChannel.reading(TYPE_CHARGING_ENDURANCE_MILEAGE, 1, 2000), 1, false);
+            }
+            default:
+                return Value.NONE;
+        }
+    }
+
+    private static Value evccValue(EvccApiChannel.Reading r, double scale, boolean floor) {
+        if (r == null || !Double.isFinite(r.value)) return Value.NONE;
+        double v = r.value * scale;
+        return new Value(floor ? Math.floor(v) : v, r.displaySource());
     }
 
     static double value(Q q) { return get(q).v; }

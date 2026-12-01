@@ -93,7 +93,7 @@ public final class BatteryActivity extends Activity {
 
     /** "am start ... -e page settings|energy|…" opens that tab (and "-e view cells" the Cells view); unknown names are ignored. */
     /** "-e view schematic|cells" for Status, "simple|expert" for Health, "export" for Data (its Export button),
-     *  "vehicle|region|prefs|chargers|totals|about" for Settings (emulator and car checks; taps do not reach). */
+     *  "vehicle|connection|region|prefs|chargers|totals|about" for Settings (emulator and car checks; taps do not reach). */
     private void showView(String view) {
         if ("export".equals(view)) dataPage.export();
         else if ("export-history".equals(view)) dataPage.exportHistory();
@@ -172,6 +172,7 @@ public final class BatteryActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        EvccApiChannel.onAppResume();
         BatteryDataHub.readBecmSohIfDue();
         poller = Executors.newSingleThreadScheduledExecutor();
         setPageVisible(page, true);

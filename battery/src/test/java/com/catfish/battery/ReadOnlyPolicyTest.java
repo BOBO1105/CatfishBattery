@@ -35,7 +35,8 @@ public class ReadOnlyPolicyTest {
     }
 
     private static final Pattern VEHICLE_WRITE = Pattern.compile(
-            "set(Int|Boolean|Float)?Property\\b|setProperty\\b|SetProperty|writeSignal|setSignal");
+            "set(Int|Boolean|Float)?Property\\b|setProperty\\b|SetProperty|writeSignal|setSignal"
+                    + "|writePropert(y|ies)\\b|writeVariable\\b|deleteVariable\\b|executeAction\\b|executeShell\\b");
 
     @Test public void noSourceWritesVehicleProperties() throws IOException {
         List<String> hits = sources().stream()
