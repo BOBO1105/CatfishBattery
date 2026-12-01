@@ -17,6 +17,12 @@ import java.util.function.DoubleSupplier;
  * Units checked on the Galaxy E5 (EVCC fleet log while driving, 2026-12-01): PERF_VEHICLE_SPEED is m/s although the
  * table calls it km/h (20.66 against 78 km/h on the cluster; PERF_VEHICLE_SPEED_DISPLAY 21.39 m/s = 77 km/h), so it is
  * x 3.6. PERF_ODOMETER is km in 1 km steps. GEAR_SELECTION / CURRENT_GEAR use the VehicleGear values (Park = 4, D = 8).
+ *
+ * The gear (owner's car and EVCC fleet logs, 2026-12-01): the Galaxy E5 never writes GEAR_SELECTION. car_service gives
+ * it timestamp 0 and value 4 (Park), and all 129 E245 fleet snapshots hold 4, the 19 taken at up to 113 km/h too, while
+ * CURRENT_GEAR reads 8 (D) when moving and 4 when parked, its timestamp following each shift. 1.9.0 read EVCC's
+ * GEAR_SELECTION first, so the car looked parked at every stop and the Energy page cut each drive at every red light.
+ * CURRENT_GEAR now comes first everywhere, and a gear that says Park while the car moves is not believed (see gear()).
  */
 final class CarSignals {
     enum Q {
@@ -52,8 +58,10 @@ final class CarSignals {
     static final int TYPE_CHARGING_ENDURANCE_MILEAGE = 0x2160730F; // E245 vendor: the full-charge range, as TarSoc1
 
     private static final Map<Q, List<Source>> CHAIN = new EnumMap<>(Q.class);
-    /** GEAR_SELECTION through CarPropertyManager, set by BatteryDataHub (needs a Context). */
-    static volatile java.util.function.Supplier<Integer> carGear;
+    /** CURRENT_GEAR and GEAR_SELECTION through CarPropertyManager, set by BatteryDataHub (needs a Context). */
+    static volatile java.util.function.Supplier<Integer> carCurrentGear, carGear;
+    /** Above this the car is moving: a Park gear reading then is a dead or stale value. */
+    static final double MOVING_KMH = 2;
 
     static final int TYPE_EV_BATTERY_PERCENTAGE = 0x2160730E, DISP_HV_BATT_LVL = 0x21608057;
 
@@ -77,15 +85,12 @@ final class CarSignals {
                     return r != null && r.fresh(System.currentTimeMillis()) ? r.usableWh() : Double.NaN;
                 }),
                 new Source("CAN, last seen", () -> positive(VehicleProfile.usableWh())));
+        // CURRENT_GEAR first: the Galaxy E5's GEAR_SELECTION is a dead 4 (Park); see the class comment
         put(Q.GEAR,
-                new Source("VHAL GEAR_SELECTION", () -> vhalInt(GEAR_SELECTION)),
-                // the Galaxy E5's VHAL stream never sends the gear: ask CarPropertyManager (CAR_POWERTRAIN, granted)
-                new Source("CarPropertyManager GEAR_SELECTION", () -> {
-                    java.util.function.Supplier<Integer> g = carGear;
-                    Integer v = g == null ? null : g.get();
-                    return v == null ? Double.NaN : v;
-                }),
-                new Source("VHAL CURRENT_GEAR", () -> vhalInt(CURRENT_GEAR)));
+                new Source("CarPropertyManager CURRENT_GEAR", () -> carInt(carCurrentGear)),
+                new Source("VHAL CURRENT_GEAR", () -> vhalInt(CURRENT_GEAR)),
+                new Source("CarPropertyManager GEAR_SELECTION", () -> carInt(carGear)),
+                new Source("VHAL GEAR_SELECTION", () -> vhalInt(GEAR_SELECTION)));
         put(Q.SPEED,
                 new Source("VHAL PERF_VEHICLE_SPEED (m/s)", () -> Math.abs(vhalFloat(PERF_VEHICLE_SPEED, 3.6))),
                 new Source("APVP VehSpdLgtA (m/s)", () -> Math.abs(apvp(ApvpBatteryStream.SPEED_MS, -100, 100) * 3.6)));
@@ -105,6 +110,7 @@ final class CarSignals {
 
     /** The first source with a value, or NONE. In EVCC Open API mode, tries EVCC first and falls back per property. */
     static Value get(Q q) {
+        if (q == Q.GEAR) return gear();
         if (EvccApiChannel.useEvcc()) {
             Value evcc = fromEvcc(q);
             if (evcc.known()) return evcc;
@@ -152,10 +158,6 @@ final class CarSignals {
                 }
                 return Value.NONE;
             }
-            case GEAR: {
-                Value g = evccValue(EvccApiChannel.reading(GEAR_SELECTION, 0, 1024), 1, false);
-                return g.known() ? g : evccValue(EvccApiChannel.reading(CURRENT_GEAR, 0, 1024), 1, false);
-            }
             case SPEED: {
                 EvccApiChannel.Reading s = EvccApiChannel.reading(PERF_VEHICLE_SPEED, -100, 100);
                 if (s != null) return new Value(Math.abs(s.value * 3.6), s.displaySource());
@@ -188,6 +190,37 @@ final class CarSignals {
     }
 
     static double value(Q q) { return get(q).v; }
+
+    /**
+     * The gear: EVCC's CURRENT_GEAR then GEAR_SELECTION (in EVCC mode), then the built-in sources, CURRENT_GEAR first.
+     * A source that says Park while the speed is above MOVING_KMH is skipped: that is a dead or stale value (the
+     * Galaxy E5's GEAR_SELECTION), and believing it cut every drive at the first stop.
+     */
+    private static Value gear() {
+        double speed = value(Q.SPEED);
+        if (EvccApiChannel.useEvcc()) {
+            for (int id : new int[] { CURRENT_GEAR, GEAR_SELECTION }) {
+                Value v = evccValue(EvccApiChannel.reading(id, 0, 1024), 1, false);
+                if (v.known() && plausibleGear(v.v, speed)) return v;
+            }
+        }
+        for (Source s : sources(Q.GEAR)) {
+            double v;
+            try { v = s.read.getAsDouble(); } catch (RuntimeException e) { v = Double.NaN; }
+            if (Double.isFinite(v) && plausibleGear(v, speed)) return new Value(v, s.name);
+        }
+        return Value.NONE;
+    }
+
+    /** False for Park while the car moves faster than MOVING_KMH; an unknown speed does not rule a gear out. */
+    static boolean plausibleGear(double gear, double speedKmh) {
+        return !(parked(gear) && speedKmh > MOVING_KMH);
+    }
+
+    private static double carInt(java.util.function.Supplier<Integer> read) {
+        Integer v = read == null ? null : read.get();
+        return v == null ? Double.NaN : v;
+    }
 
     static List<Source> sources(Q q) {
         List<Source> list = CHAIN.get(q);

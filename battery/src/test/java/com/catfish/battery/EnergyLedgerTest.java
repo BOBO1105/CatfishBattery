@@ -35,7 +35,8 @@ public class EnergyLedgerTest {
         l.sample(s(t += 10_000, P, 0, 100, 0.3, 26_000, 60, false));
         // 30 min at 10 kW out, 36 km: 5 kWh, 13.9 kWh/100km
         for (int i = 1; i <= 180; i++) l.sample(s(t += 10_000, D, 72, 100 + Math.floor(i * 0.2), 10, 26_000 - i * 28, 60 - i * 0.06, false));
-        l.sample(s(t += 10_000, P, 0, 136, 0.3, 21_000, 49, false));
+        // parked: the trip ends once the stop has lasted STOP_MS (3 min)
+        for (int i = 0; i <= 18; i++) l.sample(s(t += 10_000, P, 0, 136, 0.3, 21_000, 49, false));
         List<EnergyModel.Trip> trips = l.trips();
         assertEquals(1, trips.size());
         EnergyModel.Trip trip = trips.get(0);
@@ -44,6 +45,66 @@ public class EnergyLedgerTest {
         assertEquals(0, trip.regenWh, 0);
         assertEquals(1, l.parks().size()); // the 10 s park before it is too short to keep; the one after is open
         assertTrue(new File(dir, "trips.csv").isFile());
+    }
+
+    /** Owner, 2026-12-01: 1.9.0 cut a 26 min drive into 9 trips, one per red light. */
+    @Test public void aStopAtTheLightsStaysInTheTrip() {
+        EnergyLedger l = new EnergyLedger(dir);
+        long t = 1_000_000;
+        for (int i = 1; i <= 30; i++) l.sample(s(t += 10_000, D, 40, 100 + i / 10, 8, N, N, false)); // 5 min, 3 km
+        // 80 s standing, even reading Park (the dead GEAR_SELECTION did): 1 kW of climate
+        for (int i = 0; i < 8; i++) l.sample(s(t += 10_000, P, 0, 103, 1, N, N, false));
+        for (int i = 1; i <= 30; i++) l.sample(s(t += 10_000, D, 40, 103 + i / 10, 8, N, N, false));
+        assertEquals(1, l.trips().size());
+        assertTrue(l.parks().isEmpty());
+        EnergyModel.Trip trip = l.trips().get(0);
+        assertEquals(6, trip.km(), 0);
+        // 59 driving steps at 8 kW plus the 8 standing steps at 1 kW, all in the trip
+        assertEquals(59 * 8 * 10 / 3.6 + 8 * 10 / 3.6, trip.usedWh, 1);
+    }
+
+    @Test public void aLongStopEndsTheTripWhereTheStopBegan() {
+        EnergyLedger l = new EnergyLedger(dir);
+        long t = 1_000_000;
+        for (int i = 1; i <= 12; i++) l.sample(s(t += 10_000, D, 60, 100 + i / 6, 10, N, 60, false));
+        long lastMoving = t;
+        long stopped = t + 10_000;
+        for (int i = 1; i <= 18; i++) l.sample(s(t += 10_000, P, 0, 102, 0.5, N, 59, false)); // 170 s: still a stop
+        assertTrue(l.parks().isEmpty());
+        l.sample(s(t += 10_000, P, 0, 102, 0.5, N, 59, false)); // 180 s: the trip ends where the stop began
+        assertEquals(1, l.trips().size());
+        assertEquals(lastMoving, l.trips().get(0).end);
+        assertEquals(1, l.parks().size());
+        assertEquals(stopped, l.parks().get(0).start);
+        assertEquals(19 * 10 * 0.5 / 3.6, l.parks().get(0).onlineWh, 0.5); // the stop's energy went to the park
+        l.sample(s(t += 10_000, D, 30, 103, 10, N, 59, false));
+        assertEquals(2, l.trips().size()); // moving off after it is a new trip
+    }
+
+    @Test public void tripsCutByShortStopsAreJoinedWhenLoaded() throws Exception {
+        // the car's 18:20-18:46 drive as 1.9.0 wrote it (shortened): fragments with 20-60 s parks between them
+        Files.write(new File(dir, "trips.csv").toPath(), (EnergyLedger.TRIP_HEADER + "\n"
+                + "1000000,1110000,49319,49320,270,10,5,0,,,94.35,93.8,,\n"
+                + "1170000,1260000,49320,49321,128,5,5,0,,,93.65,93.2,,\n"
+                + "1290000,1690000,49321,49326,996,40,20,0,,,93.3,91.85,,\n"
+                + "4690000,4900000,49326,49328,300,10,5,0,,,90,89,,\n").getBytes());
+        Files.write(new File(dir, "parks.csv").toPath(), (EnergyLedger.PARK_HEADER + "\n"
+                + "1120000,1170000,50000,14,0,0,93.8,93.65\n"
+                + "1270000,1290000,20000,6,0,0,93.2,93.3\n"
+                + "1700000,4690000,2990000,150,0,0,91.85,90\n").getBytes());
+        EnergyLedger l = new EnergyLedger(dir);
+        List<EnergyModel.Trip> trips = l.trips();
+        assertEquals(2, trips.size()); // the first three are one drive; the one after a 50 min park stays apart
+        EnergyModel.Trip drive = trips.get(0);
+        assertEquals(1000000, drive.start);
+        assertEquals(1690000, drive.end);
+        assertEquals(7, drive.km(), 0);
+        assertEquals(270 + 128 + 996 + 14 + 6, drive.usedWh, 0); // the stops' energy is part of the drive
+        assertEquals(94.35, drive.socStart, 0);
+        assertEquals(1, l.parks().size());
+        assertEquals(2990000, l.parks().get(0).parkedMs);
+        // the files keep what was written
+        assertEquals(5, Files.readAllLines(new File(dir, "trips.csv").toPath()).size());
     }
 
     @Test public void aTripKeepsTheRatedRemainingRangeAtItsEnds() {

@@ -350,3 +350,40 @@ Do not resolve signer mismatches by uninstalling or clearing data.
   EVCC Store).
 
 
+
+## Gear from CURRENT_GEAR, drives no longer cut at red lights (2026-12-01, 1.9.1)
+- Owner: the Energy page listed only "too short" trips. On the car, 18:20-18:46 (one drive, 10 s samples without a
+  gap) had been written as 9 trips with a 20-80 s park at every stop where the motor current was 0. 1.8.x had kept
+  the midday drives whole across 30-70 s stops; 1.9.0 (installed 17:52) read the gear from EVCC.
+- Cause: the Galaxy E5 never writes GEAR_SELECTION (0x11400400). car_service reports timestamp 0 and value 4 (Park);
+  all 129 E245 EVCC fleet snapshots hold 4, including the 19 taken at up to 113 km/h, while CURRENT_GEAR (0x11400401)
+  reads 8 (D) when moving and 4 when parked, and its timestamp follows each shift. EVCC forwards the VHAL value as is
+  (it only labels 0x11400400 HVAC_FAN_SPEED); 1.9.0 asked for GEAR_SELECTION first, got the dead Park and never looked
+  at CURRENT_GEAR, so the ledger ended the trip whenever the speed dropped to 2 km/h.
+- `CarSignals` now takes CURRENT_GEAR first everywhere (EVCC, CarPropertyManager, VHAL stream), GEAR_SELECTION only
+  after it, and skips any source that says Park while the car moves (`plausibleGear`). The SOH and usable-energy
+  "once per park" records and the trip clock use the same gear, so they re-arm on each park again. The BECM guard
+  already needs both gears in Park (CURRENT_GEAR keeps it honest).
+- `EnergyLedger`: a stop inside a drive stays in the trip (its energy too) until it lasts `STOP_MS` (3 min); then the
+  trip ends at the last moving sample and the stop becomes the park. `EnergyModel.mergeShortStops` joins history
+  already cut this way when the ledger loads (gap at most 3 min, odometer running on); trips.csv / parks.csv are not
+  rewritten.
+- Checked the other VHAL properties the app reads on the car: only EV_BATTERY_LEVEL is also dead (0.0 since boot),
+  and both channels already ignore that zero.
+- Verified: unit tests, release build, lint; installed on the car (user 11, data kept), where the Energy page now
+  shows 18:20-18:46 as one 11 km trip (12.1 kWh/100km) and the Data page reads the gear from EVCC CURRENT_GEAR. Not
+  yet seen: a new drive recorded by 1.9.1. No emulator was running for a separate VM pass.
+
+## One release key, local and on GitHub (2026-12-01, 1.9.1)
+- The official signer is the dedicated key `catfish_release` (RSA 4096, CN=Catfish Battery, O=suyunkai), certificate
+  SHA-256 `9ba0cfc4cc9c1dba3fb9a7d42b02513ebddba6757daeae7667fa70e64ddae7d2`: the signer of the GitHub v1.9.0 asset. It
+  lives outside git in `~/.config/catfish-battery/` (keystore + `keystore.env`, mode 0600, with an iCloud copy).
+- The four GitHub secrets (`SIGNING_KEYSTORE_BASE64`, `SIGNING_KEYSTORE_PASSWORD`, `SIGNING_KEY_ALIAS`,
+  `SIGNING_KEY_PASSWORD`) were rewritten from that local copy, and the repository variable `EXPECTED_SIGNER_SHA256`
+  pins the digest the release workflow checks, so CI and local builds sign with the same key.
+- `battery/build.gradle` takes the signing values from the environment (CI) and otherwise from
+  `~/.config/catfish-battery/keystore.env` (or the file `CATFISH_SIGNING_ENV` names); with neither it falls back to
+  the debug keystore for other contributors.
+- The owner's car ran a debug-signed build. It moved to the official key in place, data kept, through one APK signed
+  with a v3 rotation (debug -> release, `--rotation-min-sdk-version 28`; the car is SDK 30); a plain release build
+  then installed over it and the car now trusts only the official signer. Official APKs carry no lineage.

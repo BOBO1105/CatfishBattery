@@ -1366,7 +1366,7 @@ final class EvccApiChannel {
         List<PropertyRow> out = new ArrayList<>();
         boolean evcc = mode == Mode.EVCC;
         // Vehicle
-        out.add(signalRow("Vehicle", "Gear", CarSignals.Q.GEAR, CarSignals.GEAR_SELECTION, v -> gearText((int) Math.round(v)), evcc));
+        out.add(signalRow("Vehicle", "Gear", CarSignals.Q.GEAR, CarSignals.CURRENT_GEAR, v -> gearText((int) Math.round(v)), evcc));
         out.add(signalRow("Vehicle", "Speed", CarSignals.Q.SPEED, CarSignals.PERF_VEHICLE_SPEED, v -> UiFormat.fixed(v, 1, " km/h"), evcc));
         out.add(signalRow("Vehicle", "Odometer", CarSignals.Q.ODOMETER, CarSignals.PERF_ODOMETER, v -> UiFormat.fixed(v, 0, " km"), evcc));
         // Charge level

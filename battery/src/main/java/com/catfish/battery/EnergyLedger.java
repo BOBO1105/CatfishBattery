@@ -13,7 +13,9 @@ import java.util.List;
 
 /**
  * Splits the pack's energy into driving, parking and charging, from the logger's 10 s samples (no extra polling).
- * Driving: gear not Park, or moving. Parking: Park and not charging; while the head unit is off (a gap over GAP_MS),
+ * Driving: gear not Park, or moving. A stop inside a drive (lights, traffic, a quick Park) stays in the trip, its energy
+ * too, unless it lasts STOP_MS; then the trip ends where the stop began and the stop becomes the park (owner,
+ * 2026-12-01: drives were cut at every red light). Parking: Park and not charging; while the head unit is off (a gap over GAP_MS),
  * the parked energy is the BMS's energy-left drop across the gap (CAN 0x286), else the SOC drop x the BMS window
  * (marked estimated). Charging is left out (the logger keeps charge sessions). Closed trips go to trips.csv, parks to
  * parks.csv; the open ones are saved to energy-open.csv once a minute so a restart carries them on.
@@ -26,7 +28,9 @@ final class EnergyLedger {
     /** A charge across a gap adds energy: more than this back in the pack means the gap was a charge, not parking. */
     static final double CHARGE_WH = 300;
     private static final int KEEP = 2000; // rows kept in memory (years of driving); the files keep everything
-    private static final double MOVING_KMH = 2;
+    private static final double MOVING_KMH = CarSignals.MOVING_KMH;
+    /** A stop this long ends the trip; a shorter one is part of it. Also how close history fragments get joined. */
+    static final long STOP_MS = 180_000L;
 
     /** One 10 s sample; NaN / null where the car did not say. */
     static final class Sample {
@@ -77,6 +81,9 @@ final class EnergyLedger {
     private final List<EnergyModel.Park> parks = new ArrayList<>();
     private OpenTrip trip;
     private OpenPark park;
+    /** A stop inside the open trip, not yet STOP_MS long: folded into the trip on moving off, else it becomes the park. */
+    private OpenPark stop;
+    private double stopRegen, stopClimate, stopTherm;
     private long lastTs;
     private double lastLeft = Double.NaN, lastSoc = Double.NaN;
     private int sinceSave;
@@ -111,6 +118,8 @@ final class EnergyLedger {
             if (trip == null) {
                 trip = new OpenTrip();
                 trip.start = s.ts; trip.odoStart = s.odoKm; trip.leftStart = s.leftWh; trip.socStart = s.soc;
+            } else if (stop != null) {
+                foldStop(); // moving off within STOP_MS: the stop was part of the drive
             }
             if (Double.isFinite(s.powerKw) && step > 0) {
                 double wh = s.powerKw * step / 3600d;
@@ -123,8 +132,24 @@ final class EnergyLedger {
             if (Double.isFinite(s.leftWh)) trip.leftEnd = s.leftWh;
             if (Double.isFinite(s.soc)) trip.socEnd = s.soc;
             if (Double.isFinite(s.ratedKm)) { trip.ratedEnd = s.ratedKm; if (!Double.isFinite(trip.ratedStart)) trip.ratedStart = s.ratedKm; }
+        } else if (trip != null) {
+            // stopped inside a drive: held as a stop until it lasts STOP_MS
+            if (stop == null) {
+                stop = new OpenPark();
+                stop.start = s.ts; stop.end = s.ts; stop.socStart = trip.socEnd; stop.socEnd = trip.socEnd;
+                stopRegen = stopClimate = stopTherm = 0;
+            }
+            if (Double.isFinite(s.powerKw) && step > 0) {
+                double wh = s.powerKw * step / 3600d;
+                if (wh > 0) stop.online += wh; else stopRegen -= wh;
+            }
+            if (Double.isFinite(s.cabinW)) stopClimate += s.cabinW * step / 3_600_000d;
+            if (Double.isFinite(s.thermW)) stopTherm += s.thermW * step / 3_600_000d;
+            stop.parkedMs += step;
+            stop.end = s.ts;
+            if (Double.isFinite(s.soc)) stop.socEnd = s.soc;
+            if (stop.end - stop.start >= STOP_MS) closeTrip();
         } else {
-            closeTrip();
             if (park == null) openPark(s.ts, s.soc);
             if (Double.isFinite(s.powerKw) && s.powerKw > 0 && step > 0) park.online += s.powerKw * step / 3600d;
             park.parkedMs += step;
@@ -161,15 +186,29 @@ final class EnergyLedger {
         park.start = ts; park.end = ts; park.socStart = soc; park.socEnd = soc;
     }
 
+    /** The stop was part of the drive: its energy joins the trip, which goes on. */
+    private void foldStop() {
+        trip.used += stop.online;
+        trip.regen += stopRegen;
+        trip.climate += stopClimate;
+        trip.therm += stopTherm;
+        stop = null;
+    }
+
+    /** Ends the trip at its last moving sample; a stop held inside it becomes the open park. */
     private void closeTrip() {
         if (trip == null) return;
         EnergyModel.Trip t = trip.frozen();
+        OpenPark held = stop;
         trip = null;
+        stop = null;
+        if (held != null) park = held;
         // a few seconds out of Park without moving (a manoeuvre) is not a trip
-        if (t.km() < 1 && t.end - t.start < 60_000L) return;
-        add(trips, t);
-        append(tripsFile(), TRIP_HEADER, t.csv());
-        updateRecent();
+        if (!(t.km() < 1 && t.end - t.start < 60_000L)) {
+            add(trips, t);
+            append(tripsFile(), TRIP_HEADER, t.csv());
+            updateRecent();
+        }
         saveOpen();
     }
 
@@ -239,6 +278,12 @@ final class EnergyLedger {
     private void load() {
         for (String line : lines(tripsFile())) { EnergyModel.Trip t = EnergyModel.Trip.parse(line); if (t != null) add(trips, t); }
         for (String line : lines(parksFile())) { EnergyModel.Park p = EnergyModel.Park.parse(line); if (p != null) add(parks, p); }
+        // drives that 1.9.0 cut at every stop are joined back for the pages; trips.csv and parks.csv stay as written
+        EnergyModel.Merged joined = EnergyModel.mergeShortStops(trips, parks, STOP_MS);
+        trips.clear();
+        trips.addAll(joined.trips);
+        parks.clear();
+        parks.addAll(joined.parks);
         for (String line : lines(openFile())) {
             if (line.startsWith("last,")) {
                 String[] p = line.split(",", -1);

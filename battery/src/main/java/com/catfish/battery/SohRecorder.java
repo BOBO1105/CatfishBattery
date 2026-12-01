@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
- * Battery state of health. Two sources, both only while GEAR_SELECTION is Park:
+ * Battery state of health. Two sources, both only while the gear (CarSignals: CURRENT_GEAR first) is Park:
  * - "becm": the BECM's own SOH (DID 496D, 0.01 % steps), read once per day when the app opens (BecmSoh);
  * - "canspi": HvBattEgyCdn (0.5 % steps) from one subscribe-only snapshot of the local nanomq broker, once per park.
  *   It matched the BECM (96.5 % against 96.44 %) on 2026-11-18 and fills in when no BECM read is less than a day old.
@@ -187,7 +187,7 @@ final class SohRecorder {
 
     final TripClock trip = new TripClock();
 
-    /** The current GEAR_SELECTION (read only), also fed to the trip clock; null when unavailable. */
+    /** The current gear (CarSignals: CURRENT_GEAR first, read only), also fed to the trip clock; null when unavailable. */
     Integer gearNow(long now) {
         Integer g = gear.get();
         trip.observe(g, now);
@@ -361,7 +361,12 @@ final class SohRecorder {
      */
     @android.annotation.SuppressLint("PrivateApi") // android.car is the head unit's system car library (uses-library)
     static Supplier<Integer> carGear(android.content.Context context) {
-        return carInt(context, 0x11400400);
+        return carInt(context, CarSignals.GEAR_SELECTION);
+    }
+
+    /** CURRENT_GEAR (0x11400401) through CarPropertyManager: the gear the Galaxy E5 is in (its GEAR_SELECTION stays 4). */
+    static Supplier<Integer> carCurrentGear(android.content.Context context) {
+        return carInt(context, CarSignals.CURRENT_GEAR);
     }
 
     /** Any int VHAL property through CarPropertyManager.getIntProperty (read only), null when unavailable. */

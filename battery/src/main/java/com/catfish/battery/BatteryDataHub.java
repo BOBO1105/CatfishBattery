@@ -27,6 +27,7 @@ final class BatteryDataHub {
         VehicleProfile.init(app);
         EvccApiChannel.init(app);
         reader = new VehicleBatteryReader(app);
+        CarSignals.carCurrentGear = SohRecorder.carCurrentGear(app);
         CarSignals.carGear = SohRecorder.carGear(app);
         // the gRPC stream never pushes RANGE_REMAINING: read it through CarPropertyManager every 20 s
         reader.setRangeProbe(SohRecorder.carRange(app));

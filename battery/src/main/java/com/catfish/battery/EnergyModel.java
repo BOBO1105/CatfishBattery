@@ -188,6 +188,56 @@ final class EnergyModel {
         return s;
     }
 
+    /** Trips and parks after {@link #mergeShortStops}. */
+    static final class Merged {
+        final List<Trip> trips;
+        final List<Park> parks;
+        Merged(List<Trip> trips, List<Park> parks) { this.trips = trips; this.parks = parks; }
+    }
+
+    /**
+     * Joins trips cut by a stop shorter than {@code stopMs} (1.9.0 read a dead Park gear on the Galaxy E5 and ended a
+     * trip at every red light): consecutive trips at most stopMs apart whose odometer runs on (0-1 km between them, or
+     * unknown) become one, and the parks between them fold in as energy used during the drive. The files are not
+     * touched; this is what the pages and the real range see. Trips and parks oldest first.
+     */
+    static Merged mergeShortStops(List<Trip> trips, List<Park> parks, long stopMs) {
+        List<Trip> out = new ArrayList<>();
+        java.util.Set<Park> folded = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        Trip cur = null;
+        for (Trip t : trips) {
+            if (cur != null && t.start >= cur.end && t.start - cur.end <= stopMs && runsOn(cur, t)) {
+                double between = 0;
+                for (Park p : parks) {
+                    if (p.start >= cur.end - 15_000L && p.end <= t.start + 15_000L && p.start < t.start) { between += p.wh(); folded.add(p); }
+                }
+                cur = join(cur, t, between);
+            } else {
+                if (cur != null) out.add(cur);
+                cur = t;
+            }
+        }
+        if (cur != null) out.add(cur);
+        List<Park> kept = new ArrayList<>();
+        for (Park p : parks) if (!folded.contains(p)) kept.add(p);
+        return new Merged(out, kept);
+    }
+
+    private static boolean runsOn(Trip a, Trip b) {
+        if (!Double.isFinite(a.odoEnd) || !Double.isFinite(b.odoStart)) return true;
+        double d = b.odoStart - a.odoEnd;
+        return d >= 0 && d <= 1;
+    }
+
+    private static Trip join(Trip a, Trip b, double stoppedWh) {
+        return new Trip(a.start, b.end, Double.isFinite(a.odoStart) ? a.odoStart : b.odoStart,
+                Double.isFinite(b.odoEnd) ? b.odoEnd : a.odoEnd, a.usedWh + b.usedWh + stoppedWh, a.regenWh + b.regenWh,
+                a.climateWh + b.climateWh, a.thermWh + b.thermWh, Double.isFinite(a.leftStart) ? a.leftStart : b.leftStart,
+                Double.isFinite(b.leftEnd) ? b.leftEnd : a.leftEnd, Double.isFinite(a.socStart) ? a.socStart : b.socStart,
+                Double.isFinite(b.socEnd) ? b.socEnd : a.socEnd, Double.isFinite(a.ratedStart) ? a.ratedStart : b.ratedStart,
+                Double.isFinite(b.ratedEnd) ? b.ratedEnd : a.ratedEnd);
+    }
+
     /** Driving consumption over the last REAL_KM, newest trips first (short trips included: the km carries them). */
     static Recent recent(List<Trip> trips) {
         double km = 0, wh = 0;

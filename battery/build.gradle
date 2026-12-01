@@ -2,6 +2,28 @@ plugins {
     id 'com.android.application'
 }
 
+// Release signing: environment variables first (CI decodes the GitHub secrets into them), else the maintainer's local
+// file outside git, ~/.config/catfish-battery/keystore.env (or the file CATFISH_SIGNING_ENV names), with the same
+// CATFISH_KEYSTORE_PATH / CATFISH_KEYSTORE_PASSWORD / CATFISH_KEY_ALIAS / CATFISH_KEY_PASSWORD lines. It holds the
+// official key (signer SHA-256 9ba0cfc4...e7d2, the same as the GitHub secrets), so local release builds install over
+// published ones. Without either, local builds fall back to ~/.android/debug.keystore.
+def localSigning = { ->
+    def path = System.getenv("CATFISH_SIGNING_ENV") ?: "${System.getProperty('user.home')}/.config/catfish-battery/keystore.env"
+    def values = [:]
+    def f = new File(path)
+    if (f.isFile()) {
+        f.eachLine { line ->
+            def m = line =~ /^\s*(?:export\s+)?([A-Z_]+)\s*=\s*(.*?)\s*$/
+            if (m.matches()) values[m.group(1)] = m.group(2).replaceAll(/^(["'])(.*)\1$/, '$2')
+        }
+    }
+    values
+}.call()
+ext.signingValue = { String key ->
+    def v = System.getenv(key)
+    (v != null && !v.trim().isEmpty()) ? v : localSigning[key]
+}
+
 // Standalone Catfish Battery APK: the Custom Profiles Battery pages without Custom Profiles.
 android {
     namespace 'com.catfish.battery'
@@ -11,8 +33,8 @@ android {
         applicationId "com.catfish.battery"
         minSdk 30
         targetSdk 33
-        versionCode 27
-        versionName "1.9.0"
+        versionCode 28
+        versionName "1.9.1"
         // shown in Settings > About
         buildConfigField "long", "BUILD_TIME", "${System.currentTimeMillis()}L"
         buildConfigField "String", "GIT_COMMIT", "\"${providers.exec { commandLine 'git', 'rev-parse', '--short', 'HEAD' }.standardOutput.asText.get().trim()}\""
@@ -22,10 +44,10 @@ android {
 
     signingConfigs {
         release {
-            def ksPath = System.getenv("CATFISH_KEYSTORE_PATH")
-            def ksPass = System.getenv("CATFISH_KEYSTORE_PASSWORD")
-            def kAlias = System.getenv("CATFISH_KEY_ALIAS")
-            def kPass = System.getenv("CATFISH_KEY_PASSWORD")
+            def ksPath = signingValue("CATFISH_KEYSTORE_PATH")
+            def ksPass = signingValue("CATFISH_KEYSTORE_PASSWORD")
+            def kAlias = signingValue("CATFISH_KEY_ALIAS")
+            def kPass = signingValue("CATFISH_KEY_PASSWORD")
             if (ksPath != null && !ksPath.trim().isEmpty()) {
                 def ksFile = file(ksPath.trim())
                 if (!ksFile.isFile()) {
@@ -44,7 +66,7 @@ android {
 
     buildTypes {
         release {
-            def hasExternalKeystore = System.getenv("CATFISH_KEYSTORE_PATH")?.trim()
+            def hasExternalKeystore = signingValue("CATFISH_KEYSTORE_PATH")?.trim()
             if ("true".equalsIgnoreCase(System.getenv("CATFISH_REQUIRE_RELEASE_SIGNING")) && !hasExternalKeystore) {
                 throw new GradleException("CATFISH_REQUIRE_RELEASE_SIGNING=true requires CATFISH_KEYSTORE_PATH and signing credentials.")
             }
