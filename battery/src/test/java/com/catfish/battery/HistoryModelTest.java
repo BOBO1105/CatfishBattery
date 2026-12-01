@@ -119,18 +119,23 @@ public class HistoryModelTest {
     }
 
     @Test
-    public void pickerOffersTheDefaultThenEveryCharger() throws Exception {
+    public void pickerOffersTheDefaultThenEveryOtherCharger() throws Exception {
         HistoryModel m = model("null");
         HistoryModel.Picker p = m.picker(WED - DAY);
         assertEquals("Charger for Tue 17 Nov · 12:00", p.title);
-        assertEquals(3, p.options.size());
+        // AC default is Home: only Default · Home, then PEA VOLTA (Home is not listed again).
+        assertEquals(2, p.options.size());
         assertEquals("", p.options.get(0).id);
         assertEquals("Default · Home", p.options.get(0).name);
         assertEquals("AC", p.options.get(0).detail);
         assertFalse(p.options.get(0).on);
-        assertEquals("2.50 ฿/kWh – 6.00 ฿/kWh", p.options.get(1).detail);
-        assertTrue(p.options.get(2).on);
-        assertEquals("Default · PEA VOLTA", m.picker(WED - 2 * DAY).options.get(0).name);
+        assertEquals("PEA VOLTA", p.options.get(1).name);
+        assertEquals("7.50 ฿/kWh", p.options.get(1).detail);
+        assertTrue(p.options.get(1).on);
+        HistoryModel.Picker dc = m.picker(WED - 2 * DAY);
+        assertEquals("Default · PEA VOLTA", dc.options.get(0).name);
+        assertTrue(dc.options.get(0).on); // null charger → Default
+        assertEquals("Home", dc.options.get(1).name);
         assertNull(m.picker(12345L));
     }
 

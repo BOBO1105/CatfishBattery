@@ -263,7 +263,7 @@ final class HistoryModel {
         return I18n.t("parked · until") + " " + (sameDay ? "" : ChargingModel.day(cz) + " ") + ChargingModel.hm(cz);
     }
 
-    /** The charger picker: Default (the AC or DC default from Settings), then every charger with its price. */
+    /** The charger picker: Default (the AC or DC default from Settings), then every other charger with its price. */
     static final class Picker {
         final long start;
         final String title;
@@ -295,17 +295,22 @@ final class HistoryModel {
         String pick = ChargingCost.str(s, "charger");
         if (pick == null) pick = "";
         JSONObject def = cost.defaultCharger(dc);
+        String defId = def != null ? def.optString("id") : "";
+        // Default already names that charger; listing it again looked like a duplicate on the fill form.
+        boolean defaultOn = pick.isEmpty() || (!defId.isEmpty() && pick.equals(defId));
         Picker p = new Picker(start, I18n.t("Charger for") + " " + when(s));
         p.options.add(new Option("", I18n.t("Default") + (def != null ? " · " + def.optString("name") : ""), dc ? "DC" : "AC",
-                pick.isEmpty()));
+                defaultOn));
         JSONArray list = settingsChargers();
         for (int i = 0; list != null && i < list.length(); i++) {
             JSONObject c = list.optJSONObject(i);
             if (c == null) continue;
+            String id = c.optString("id");
+            if (!defId.isEmpty() && defId.equals(id)) continue;
             String rate = c.optBoolean("tou")
                     ? cost.rateText(c.optDouble("offPeak", 0)) + " – " + cost.rateText(c.optDouble("peak", 0))
                     : cost.rateText(c.optDouble("price", 0));
-            p.options.add(new Option(c.optString("id"), c.optString("name"), rate, pick.equals(c.optString("id"))));
+            p.options.add(new Option(id, c.optString("name"), rate, pick.equals(id)));
         }
         return p;
     }

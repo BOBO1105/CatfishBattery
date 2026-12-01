@@ -98,6 +98,12 @@ final class ChargeEntryDialog extends FrameLayout {
         charger = ChargingCost.str(session, "charger");
         if (charger == null) charger = "";
         chargerAtOpen = charger;
+        // Stored pick of the AC/DC default is the same as Default on the form (that charger is not listed twice).
+        if (picker != null) {
+            for (HistoryModel.Option o : picker.options) {
+                if (o.id.isEmpty() && o.on) { charger = ""; break; }
+            }
+        }
         kwhMax = carKwh != null && carKwh > 0 ? Math.max(20, Math.ceil(carKwh * 1.5 / 10) * 10) : 100;
         rateMax = Math.max(3, Math.ceil(maxRate() * 1.5));
 
@@ -313,7 +319,7 @@ final class ChargeEntryDialog extends FrameLayout {
         return pad;
     }
 
-    /** Default (the AC / DC default from Settings) and every charger; picking one also offers its prices. */
+    /** Default (the AC / DC default from Settings) and every other charger; picking one also offers its prices. */
     private void buildChargerChips() {
         chargerChips.removeAllViews();
         if (picker != null) {
