@@ -1,0 +1,207 @@
+package com.catfish.battery;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Consumption from the ledger's trips and parks (EnergyLedger), for a time window (the Charging page's 1 h .. 30 d)
+ * and for the "real" range. Pure: no Android, unit tested. A trip or park that crosses the window edge counts by the
+ * share of its time inside the window. A figure that does not rest on enough data is NaN and the page says
+ * "collecting": driving needs DRIVE_MIN_KM, parking PARK_MIN_H.
+ *
+ * Range achievement: km driven / how far the car's rated-condition remaining range (DstEstimdToEmptyForDrvgElecPred)
+ * fell over the same trips, so it needs no rated full range. Trips without that signal fall back to the SOC drop x the
+ * estimated rated km per SOC point (RatedRangeEstimate, "≈"); trips with neither are left out of both sides.
+ */
+final class EnergyModel {
+    static final double DRIVE_MIN_KM = 10, PARK_MIN_H = 6, SHORT_TRIP_KM = 5;
+    /** The rated remaining range is whole km: under this distance its rounding swamps a trip's achievement. */
+    static final double ACHIEVE_TRIP_KM = 10;
+    /** The real range rests on the last REAL_KM of driving and needs REAL_MIN_KM of it. */
+    static final double REAL_KM = 200, REAL_MIN_KM = 50;
+
+    static final class Trip {
+        final long start, end;
+        final double odoStart, odoEnd, usedWh, regenWh, climateWh, thermWh, leftStart, leftEnd, socStart, socEnd;
+        /** The car's rated-condition remaining range (km) at the start and end; NaN where it did not say. */
+        final double ratedStart, ratedEnd;
+
+        Trip(long start, long end, double odoStart, double odoEnd, double usedWh, double regenWh, double climateWh,
+             double thermWh, double leftStart, double leftEnd, double socStart, double socEnd) {
+            this(start, end, odoStart, odoEnd, usedWh, regenWh, climateWh, thermWh, leftStart, leftEnd, socStart, socEnd,
+                    Double.NaN, Double.NaN);
+        }
+
+        Trip(long start, long end, double odoStart, double odoEnd, double usedWh, double regenWh, double climateWh,
+             double thermWh, double leftStart, double leftEnd, double socStart, double socEnd, double ratedStart, double ratedEnd) {
+            this.start = start; this.end = end; this.odoStart = odoStart; this.odoEnd = odoEnd;
+            this.usedWh = usedWh; this.regenWh = regenWh; this.climateWh = climateWh; this.thermWh = thermWh;
+            this.leftStart = leftStart; this.leftEnd = leftEnd; this.socStart = socStart; this.socEnd = socEnd;
+            this.ratedStart = ratedStart; this.ratedEnd = ratedEnd;
+        }
+
+        /** Rated km used: the car's rated remaining range drop, else the SOC drop x {@code kmPer100Soc} / 100; NaN with neither. */
+        double ratedDrop(double kmPer100Soc) {
+            if (Double.isFinite(ratedStart) && Double.isFinite(ratedEnd)) return ratedStart - ratedEnd;
+            if (kmPer100Soc > 0 && Double.isFinite(socStart) && Double.isFinite(socEnd)) return (socStart - socEnd) / 100 * kmPer100Soc;
+            return Double.NaN;
+        }
+
+        boolean ratedFromSoc() { return !(Double.isFinite(ratedStart) && Double.isFinite(ratedEnd)); }
+
+        /** km driven / rated km used; NaN under ACHIEVE_TRIP_KM or without a rated drop. */
+        double achievement(double kmPer100Soc) {
+            double drop = ratedDrop(kmPer100Soc);
+            return km() >= ACHIEVE_TRIP_KM && drop > 0 ? km() / drop : Double.NaN;
+        }
+
+        double km() { return Double.isFinite(odoStart) && Double.isFinite(odoEnd) ? Math.max(0, odoEnd - odoStart) : 0; }
+
+        /** Measured at the pack: energy out minus regen back in. */
+        double netWh() { return usedWh - regenWh; }
+
+        String csv() {
+            return String.format(Locale.ROOT, "%d,%d,%s,%s,%.0f,%.0f,%.0f,%.0f,%s,%s,%s,%s,%s,%s", start, end, n(odoStart, 0), n(odoEnd, 0),
+                    usedWh, regenWh, climateWh, thermWh, n(leftStart, 0), n(leftEnd, 0), n(socStart, 2), n(socEnd, 2),
+                    n(ratedStart, 0), n(ratedEnd, 0));
+        }
+
+        static Trip parse(String line) {
+            String[] p = line.split(",", -1);
+            if (p.length < 12) return null;
+            try {
+                // rows written before 1.8 have 12 columns: no rated remaining range
+                return new Trip(Long.parseLong(p[0]), Long.parseLong(p[1]), d(p[2]), d(p[3]), d(p[4]), d(p[5]), d(p[6]),
+                        d(p[7]), d(p[8]), d(p[9]), d(p[10]), d(p[11]), p.length > 12 ? d(p[12]) : Double.NaN,
+                        p.length > 13 ? d(p[13]) : Double.NaN);
+            } catch (NumberFormatException header) { return null; }
+        }
+    }
+
+    static final class Park {
+        final long start, end, parkedMs;
+        final double onlineWh, offlineWh, socStart, socEnd;
+        /** The offline part came from the SOC (no BMS energy at one end of a gap): "≈". */
+        final boolean estimated;
+
+        Park(long start, long end, long parkedMs, double onlineWh, double offlineWh, boolean estimated, double socStart, double socEnd) {
+            this.start = start; this.end = end; this.parkedMs = parkedMs; this.onlineWh = onlineWh; this.offlineWh = offlineWh;
+            this.estimated = estimated; this.socStart = socStart; this.socEnd = socEnd;
+        }
+
+        double wh() { return onlineWh + offlineWh; }
+
+        String csv() {
+            return String.format(Locale.ROOT, "%d,%d,%d,%.0f,%.0f,%d,%s,%s", start, end, parkedMs, onlineWh, offlineWh,
+                    estimated ? 1 : 0, n(socStart, 2), n(socEnd, 2));
+        }
+
+        static Park parse(String line) {
+            String[] p = line.split(",", -1);
+            if (p.length < 8) return null;
+            try {
+                return new Park(Long.parseLong(p[0]), Long.parseLong(p[1]), Long.parseLong(p[2]), d(p[3]), d(p[4]),
+                        "1".equals(p[5].trim()), d(p[6]), d(p[7]));
+            } catch (NumberFormatException header) { return null; }
+        }
+    }
+
+    static final class Summary {
+        double km, netWh, usedWh, regenWh, climateWh, parkHours, parkWh, parkSocDrop;
+        /** Trips with a rated drop only: their km and the rated km they used. */
+        double achieveKm, ratedKmUsed;
+        boolean parkEstimated, ratedFromSoc;
+        final List<Trip> trips = new ArrayList<>(); // overlapping the window, newest first
+
+        /** kWh/100km while driving; NaN under DRIVE_MIN_KM. */
+        double driveKwh100() { return km >= DRIVE_MIN_KM ? netWh / km / 10 : Double.NaN; }
+
+        /** Driving plus parking per 100 km; NaN under DRIVE_MIN_KM. */
+        double totalKwh100() { return km >= DRIVE_MIN_KM ? (netWh + parkWh) / km / 10 : Double.NaN; }
+
+        /** kWh per day parked; NaN under PARK_MIN_H. */
+        double parkKwhDay() { return parkHours >= PARK_MIN_H ? parkWh / parkHours * 24 / 1000 : Double.NaN; }
+
+        /** SOC points per day parked; NaN under PARK_MIN_H or without SOC. */
+        double parkSocDay() { return parkHours >= PARK_MIN_H && Double.isFinite(parkSocDrop) ? parkSocDrop / parkHours * 24 : Double.NaN; }
+
+        double regenShare() { return usedWh > 0 ? regenWh / usedWh : Double.NaN; }
+
+        /** km driven / rated km used; NaN under DRIVE_MIN_KM of trips with a rated drop. */
+        double achievement() { return achieveKm >= DRIVE_MIN_KM && ratedKmUsed > 0 ? achieveKm / ratedKmUsed : Double.NaN; }
+    }
+
+    static final class Recent {
+        final double whPerKm, km;
+
+        Recent(double whPerKm, double km) { this.whPerKm = whPerKm; this.km = km; }
+
+        boolean enough() { return km >= REAL_MIN_KM && whPerKm > 0; }
+    }
+
+    private EnergyModel() { }
+
+    /** Share of [start, end] inside [from, to]; an instant (start == end) counts fully when inside. */
+    static double share(long start, long end, long from, long to) {
+        if (end <= start) return start >= from && start <= to ? 1 : 0;
+        long a = Math.max(start, from), b = Math.min(end, to);
+        return b <= a ? 0 : (double) (b - a) / (end - start);
+    }
+
+    static Summary summarize(List<Trip> trips, List<Park> parks, long from, long to) {
+        return summarize(trips, parks, from, to, 0);
+    }
+
+    /** {@code kmPer100Soc}: rated km per 100 SOC points for the SOC fallback of the achievement; 0 or NaN = none. */
+    static Summary summarize(List<Trip> trips, List<Park> parks, long from, long to, double kmPer100Soc) {
+        Summary s = new Summary();
+        s.parkSocDrop = 0;
+        for (int i = trips.size() - 1; i >= 0; i--) {
+            Trip t = trips.get(i);
+            double f = share(t.start, t.end, from, to);
+            if (f <= 0) continue;
+            s.km += f * t.km();
+            s.netWh += f * t.netWh();
+            s.usedWh += f * t.usedWh;
+            s.regenWh += f * t.regenWh;
+            s.climateWh += f * t.climateWh;
+            double drop = t.ratedDrop(kmPer100Soc);
+            if (Double.isFinite(drop)) {
+                s.achieveKm += f * t.km();
+                s.ratedKmUsed += f * drop;
+                s.ratedFromSoc |= t.ratedFromSoc();
+            }
+            s.trips.add(t);
+        }
+        boolean socKnown = true;
+        for (Park p : parks) {
+            double f = share(p.start, p.end, from, to);
+            if (f <= 0) continue;
+            s.parkHours += f * p.parkedMs / 3_600_000d;
+            s.parkWh += f * p.wh();
+            s.parkEstimated |= p.estimated;
+            if (Double.isFinite(p.socStart) && Double.isFinite(p.socEnd)) s.parkSocDrop += f * Math.max(0, p.socStart - p.socEnd);
+            else socKnown = false;
+        }
+        if (!socKnown) s.parkSocDrop = Double.NaN;
+        return s;
+    }
+
+    /** Driving consumption over the last REAL_KM, newest trips first (short trips included: the km carries them). */
+    static Recent recent(List<Trip> trips) {
+        double km = 0, wh = 0;
+        for (int i = trips.size() - 1; i >= 0 && km < REAL_KM; i--) {
+            Trip t = trips.get(i);
+            km += t.km();
+            wh += t.netWh();
+        }
+        return new Recent(km > 0 ? wh / km : Double.NaN, km);
+    }
+
+    private static double d(String s) { return s == null || s.trim().isEmpty() ? Double.NaN : Double.parseDouble(s.trim()); }
+
+    private static String n(double v, int decimals) {
+        return Double.isFinite(v) ? String.format(Locale.ROOT, "%." + decimals + "f", v) : "";
+    }
+}

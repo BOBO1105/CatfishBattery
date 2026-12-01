@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -97,6 +98,17 @@ public class ChargerPricesTest {
     }
 
     @Test
+    public void theNewerListWins() {
+        String net = "\"networks\":[{\"brand\":\"A\",\"price\":1}]";
+        ChargerPrices oldOnline = ChargerPrices.parse("{\"version\":1,\"updated\":\"2026-11-18\",\"regions\":[{\"currency\":\"CNY\"," + net + "}]}");
+        ChargerPrices bundled = ChargerPrices.parse("{\"version\":1,\"updated\":\"2026-12-01\",\"regions\":[{\"currency\":\"CNY\"," + net + "}]}");
+        assertSame(bundled, ChargerPrices.newer(oldOnline, bundled)); // an older online copy never replaces the APK's
+        assertSame(oldOnline, ChargerPrices.newer(oldOnline, null));
+        assertSame(bundled, ChargerPrices.newer(null, bundled));
+        assertSame(oldOnline, ChargerPrices.newer(oldOnline, oldOnline));
+    }
+
+    @Test
     public void dateTextIsShort() {
         assertEquals("1 Sep 2026", ChargerPrices.dateText("2026-09-01"));
         assertEquals("", ChargerPrices.dateText("2026-13-01"));
@@ -123,7 +135,7 @@ public class ChargerPricesTest {
         assertNull(p.forCurrency(last[0]));
         assertEquals("Other \u00b7 " + last[0], last[1]);
         int n = p.forCurrency("THB").networks.size();
-        assertEquals("Thailand \u00b7 THB \u00b7 " + n + " public networks", ChargerPrices.regionSummary(p, "THB"));
+        assertEquals("Thailand \u00b7 THB \u00b7 " + n + " reference prices", ChargerPrices.regionSummary(p, "THB"));
         assertEquals("Other \u00b7 " + last[0] + " \u00b7 no network list", ChargerPrices.regionSummary(p, last[0]));
         assertEquals("Other \u00b7 THB \u00b7 no network list", ChargerPrices.regionSummary(null, "THB"));
         assertEquals(ChargingCost.CURRENCY.size(), ChargerPrices.regionChoices(null).size());

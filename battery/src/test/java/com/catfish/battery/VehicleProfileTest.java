@@ -37,23 +37,23 @@ public class VehicleProfileTest {
         assertTrue(Double.isNaN(VehicleProfile.whPerSoc())); // the nominal figure never drives the energy
         VehicleProfile.observeUsableEnergy(43_200);
         assertEquals(432, VehicleProfile.whPerSoc(), 0);
-        assertEquals("Galaxy E5 · 49.6 kWh", VehicleProfile.title());
+        assertEquals("Galaxy E5", VehicleProfile.title()); // the name only: the rated range is no subtitle
         I18n.setZh(true);
         assertEquals("116 串 · 133.5 Ah · 标称 49.6 kWh", VehicleProfile.packSummary());
         assertTrue(VehicleProfile.json().contains("\"kwh\":49.56"));
     }
 
-    @Test public void theRatedRangeIsTakenOnlyInRatedMode() {
+    @Test public void theRatedRangeIsEstimatedFromTheCarAlone() {
         VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
-        VehicleProfile.observeFullRange(VehicleProfile.RANGE_DYNAMIC, 390);
-        assertEquals(0, VehicleProfile.ratedRangeKm());
-        VehicleProfile.observeFullRange(VehicleProfile.RANGE_RATED, 440);
+        VehicleProfile.observeCells(116);
+        VehicleProfile.observeCapacity(133.5);
+        assertEquals(0, VehicleProfile.ratedRangeKm()); // no published figure: nothing until the car's readings
+        assertTrue(VehicleProfile.json().contains("\"ratedKm\":null"));
+        long now = System.currentTimeMillis();
+        for (int soc = 40; soc <= 60; soc += 5) VehicleProfile.observeRatedRemain(soc, 4.4 * soc, now);
         assertEquals(440, VehicleProfile.ratedRangeKm());
-        VehicleProfile.observeFullRange(VehicleProfile.RANGE_DYNAMIC, 380); // dynamic values never replace it
-        assertEquals(440, VehicleProfile.ratedRangeKm());
-        assertEquals("Galaxy E5 · 440 km", VehicleProfile.title());
-        VehicleProfile.observeFullRange(VehicleProfile.RANGE_RATED, 0); // out of range: ignored
-        assertEquals(440, VehicleProfile.ratedRangeKm());
+        assertEquals(440, VehicleProfile.ratedKmPer100Soc(), 1e-6);
+        assertTrue(VehicleProfile.json().contains("\"ratedKm\":440"));
     }
 
     @Test public void sensorsComeFromTheirCountThenTheHighestNumber() {

@@ -76,7 +76,7 @@ public class ApvpSignalConfigTest {
     @Test public void theP145FirmwareResolvesEverySignalByName() throws Exception {
         ApvpBatteryStream.Plan plan = ApvpBatteryStream.plan(ApvpSignalConfig.parse(resource("/apvp/signal_config_263924_p145_trimmed.json")));
         // the range display signals are not in this trimmed EX5 table: left out, never guessed
-        assertEquals(java.util.List.of("ShowTypOfDTESet", "DstEstimdToEmptyForTarSoc1"), plan.missing);
+        assertEquals(java.util.List.of("ShowTypOfDTESet", "DstEstimdToEmptyForTarSoc1", "DstEstimdToEmptyForDrvgElecPred"), plan.missing);
         assertEquals(44, plan.resolved); // all but the plain cell-temperature pair (this firmware has the struct)
         assertEquals(308282804, idFor(plan, "HvBattUDc"));
         assertEquals(308282838, idFor(plan, "HvBattTMax"));

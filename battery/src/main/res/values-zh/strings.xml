@@ -3,6 +3,7 @@
     <string name="app_name">鲶鱼电池</string>
     <string name="vehicle_name">吉利</string>
     <string name="battery_tab_status">状态</string>
+    <string name="battery_tab_energy">电耗</string>
     <string name="battery_tab_charging">充电</string>
     <string name="battery_tab_history">历史</string>
     <string name="battery_tab_health">健康</string>

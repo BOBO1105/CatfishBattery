@@ -224,12 +224,11 @@ public final class VehicleBatteryReader {
             // DcDcActvd: 1 = ConversionToLVSide (on); DCChrgSt: 0 = Idle, otherwise charging via DC.
             Double dcdcActive = reading(floats, integers, DCDC_ACTIVE, 0d, 255d);
             Double dcChargeState = reading(floats, integers, DC_CHARGE_STATE, 0d, 255d);
-            // energy left: the BMS's own figure from CAN first, then the car's VHAL value (EX5), else an estimate later
-            PackEnergy.Reading bms = PackEnergy.latest();
-            boolean fromBms = bms != null && bms.fresh(System.currentTimeMillis());
-            Double carWh = packEnergy(reading(floats, integers, ENERGY_WH, 0d, 200000d), soc);
-            return new Snapshot(true, soc, source, range, rangeStatus, rangeSource,
-                    fromBms ? (Double) bms.leftWh : carWh, fromBms ? "bms" : carWh != null ? "car" : "",
+            // energy left: the first source CarSignals has (BMS over CAN, then the car's VHAL value), else estimated later
+            CarSignals.Value left = CarSignals.get(CarSignals.Q.ENERGY_LEFT);
+            Double leftWh = left.known() ? packEnergy(left.v, soc) : null;
+            String leftFrom = leftWh == null ? "" : left.source.startsWith("CAN") ? "bms" : "car";
+            return new Snapshot(true, soc, source, range, rangeStatus, rangeSource, leftWh, leftFrom,
                     reading(floats, integers, BATTERY_TEMP, -40d, 120d), battVoltage, battCurrent,
                     powerKw(battVoltage, battCurrent), cellMax, cellMin, cellSnapshot(), analyzing,
                     analysisStartedAtMs, lastCellUpdateAtMs, cellPayloadCount, lastCellPayloadLength,
@@ -286,10 +285,6 @@ public final class VehicleBatteryReader {
             if (propertyId == HV_BATT_CAP) VehicleProfile.observeCapacity(value);
             if (propertyId == ApvpBatteryStream.SENSOR_COUNT) VehicleProfile.observeSensorCount((int) value);
             observedScalars.put(propertyId, value);
-            if (propertyId == ApvpBatteryStream.RANGE_MODE || propertyId == ApvpBatteryStream.FULL_RANGE) {
-                Double mode = observedScalars.get(ApvpBatteryStream.RANGE_MODE), full = observedScalars.get(ApvpBatteryStream.FULL_RANGE);
-                if (mode != null && full != null) VehicleProfile.observeFullRange(mode.intValue(), full);
-            }
             observedAtMs.put(propertyId, System.currentTimeMillis());
             if (loggedScalarProperties.add(propertyId))
                 Log.i(TAG, "Observed battery property " + propertyId + " = " + value);
@@ -314,7 +309,7 @@ public final class VehicleBatteryReader {
                 propertyId == BATT_CAP_ESTIMD || propertyId == HV_BATT_CAP || isFlowId(propertyId) ||
                 propertyId == ApvpBatteryStream.CELL_U_MAX || propertyId == ApvpBatteryStream.CELL_U_MIN ||
                 propertyId == ApvpBatteryStream.SENSOR_COUNT || propertyId == ApvpBatteryStream.RANGE_MODE ||
-                propertyId == ApvpBatteryStream.FULL_RANGE;
+                propertyId == ApvpBatteryStream.FULL_RANGE || propertyId == ApvpBatteryStream.RATED_REMAIN;
     }
 
     private static boolean isFlowId(int propertyId) {
@@ -331,6 +326,7 @@ public final class VehicleBatteryReader {
         // range display mode (1 rated, 2 dynamic) and the full-charge range under it
         b.append(",\"rangeMode\":").append(Snapshot.number(value(observedScalars, ApvpBatteryStream.RANGE_MODE, 0, 10)))
          .append(",\"fullRangeKm\":").append(Snapshot.number(value(observedScalars, ApvpBatteryStream.FULL_RANGE, 1, 2000)));
+        b.append(",\"ratedRemainKm\":").append(Snapshot.number(value(observedScalars, ApvpBatteryStream.RATED_REMAIN, 0, 2000)));
         b.append(",\"ageMs\":{");
         long now = System.currentTimeMillis();
         for (int i = 0; i < AGE_IDS.length; i++) {
@@ -499,6 +495,11 @@ public final class VehicleBatteryReader {
         long max = Math.max(lastObservedCellUpdateAtMs, lastCellUpdateAtMs);
         for (Long at : observedAtMs.values()) if (at != null && at > max) max = at;
         return max;
+    }
+
+    /** An APVP scalar by the app's key (ApvpBatteryStream ids), null when missing, out of range or the stream is down. */
+    synchronized Double apvpValue(int key, double low, double high) {
+        return apvpConnected ? value(observedScalars, key, low, high) : null;
     }
 
     public void close() {

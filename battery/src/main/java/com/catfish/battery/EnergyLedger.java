@@ -1,0 +1,275 @@
+package com.catfish.battery;
+
+import android.util.Log;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Splits the pack's energy into driving, parking and charging, from the logger's 10 s samples (no extra polling).
+ * Driving: gear not Park, or moving. Parking: Park and not charging; while the head unit is off (a gap over GAP_MS),
+ * the parked energy is the BMS's energy-left drop across the gap (CAN 0x286), else the SOC drop x the BMS window
+ * (marked estimated). Charging is left out (the logger keeps charge sessions). Closed trips go to trips.csv, parks to
+ * parks.csv; the open ones are saved to energy-open.csv once a minute so a restart carries them on.
+ */
+final class EnergyLedger {
+    private static final String TAG = "CatfishEnergy";
+    static final long GAP_MS = 60_000L, MAX_STEP_MS = 30_000L;
+    static final String TRIP_HEADER = "start_ts,end_ts,odo_start,odo_end,used_wh,regen_wh,climate_wh,therm_wh,left_start_wh,left_end_wh,soc_start,soc_end,rated_start_km,rated_end_km";
+    static final String PARK_HEADER = "start_ts,end_ts,parked_ms,online_wh,offline_wh,estimated,soc_start,soc_end";
+    /** A charge across a gap adds energy: more than this back in the pack means the gap was a charge, not parking. */
+    static final double CHARGE_WH = 300;
+    private static final int KEEP = 2000; // rows kept in memory (years of driving); the files keep everything
+    private static final double MOVING_KMH = 2;
+
+    /** One 10 s sample; NaN / null where the car did not say. */
+    static final class Sample {
+        final long ts;
+        final double gear, speedKmh, odoKm, powerKw, cabinW, thermW, leftWh, soc, ratedKm;
+        final boolean charging;
+
+        Sample(long ts, double gear, double speedKmh, double odoKm, double powerKw, double cabinW, double thermW,
+               double leftWh, double soc, boolean charging) {
+            this(ts, gear, speedKmh, odoKm, powerKw, cabinW, thermW, leftWh, soc, Double.NaN, charging);
+        }
+
+        /** {@code ratedKm}: the car's rated-condition remaining range (DstEstimdToEmptyForDrvgElecPred). */
+        Sample(long ts, double gear, double speedKmh, double odoKm, double powerKw, double cabinW, double thermW,
+               double leftWh, double soc, double ratedKm, boolean charging) {
+            this.ts = ts; this.gear = gear; this.speedKmh = speedKmh; this.odoKm = odoKm; this.powerKw = powerKw;
+            this.cabinW = cabinW; this.thermW = thermW; this.leftWh = leftWh; this.soc = soc; this.ratedKm = ratedKm;
+            this.charging = charging;
+        }
+    }
+
+    /** An open trip or park, mutable while it runs. */
+    private static final class OpenTrip {
+        long start, end;
+        double odoStart = Double.NaN, odoEnd = Double.NaN, used, regen, climate, therm, leftStart = Double.NaN,
+                leftEnd = Double.NaN, socStart = Double.NaN, socEnd = Double.NaN, ratedStart = Double.NaN, ratedEnd = Double.NaN;
+
+        EnergyModel.Trip frozen() {
+            return new EnergyModel.Trip(start, end, odoStart, odoEnd, used, regen, climate, therm, leftStart, leftEnd, socStart, socEnd,
+                    ratedStart, ratedEnd);
+        }
+    }
+
+    private static final class OpenPark {
+        long start, end, parkedMs;
+        double online, offline, socStart = Double.NaN, socEnd = Double.NaN;
+        boolean estimated;
+
+        EnergyModel.Park frozen() {
+            return new EnergyModel.Park(start, end, parkedMs, online, offline, estimated, socStart, socEnd);
+        }
+    }
+
+    private static volatile EnergyModel.Recent recent = new EnergyModel.Recent(Double.NaN, 0);
+
+    private final File dir;
+    private final List<EnergyModel.Trip> trips = new ArrayList<>();
+    private final List<EnergyModel.Park> parks = new ArrayList<>();
+    private OpenTrip trip;
+    private OpenPark park;
+    private long lastTs;
+    private double lastLeft = Double.NaN, lastSoc = Double.NaN;
+    private int sinceSave;
+
+    EnergyLedger(File dir) {
+        this.dir = dir;
+        load();
+        updateRecent();
+    }
+
+    /** Driving consumption over the last 200 km (the real range), from closed and open trips. */
+    static EnergyModel.Recent recent() { return recent; }
+
+    File tripsFile() { return new File(dir, "trips.csv"); }
+    File parksFile() { return new File(dir, "parks.csv"); }
+    File openFile() { return new File(dir, "energy-open.csv"); }
+
+    synchronized void sample(Sample s) {
+        long dt = lastTs > 0 ? s.ts - lastTs : 0;
+        if (dt > GAP_MS) gap(s);
+        boolean known = Double.isFinite(s.gear) || Double.isFinite(s.speedKmh);
+        boolean driving = !CarSignals.parked(s.gear) && Double.isFinite(s.gear) || s.speedKmh > MOVING_KMH;
+        long step = dt > 0 && dt <= GAP_MS ? Math.min(dt, MAX_STEP_MS) : 0;
+        if (s.charging) {
+            // a charge ends the park: what follows is a new park from the charged SOC, not a "gain" while parked
+            closeTrip();
+            closePark(s.ts);
+        } else if (!known) {
+            // unknown gear counts nowhere
+        } else if (driving) {
+            closePark(s.ts);
+            if (trip == null) {
+                trip = new OpenTrip();
+                trip.start = s.ts; trip.odoStart = s.odoKm; trip.leftStart = s.leftWh; trip.socStart = s.soc;
+            }
+            if (Double.isFinite(s.powerKw) && step > 0) {
+                double wh = s.powerKw * step / 3600d;
+                if (wh > 0) trip.used += wh; else trip.regen -= wh;
+            }
+            if (Double.isFinite(s.cabinW)) trip.climate += s.cabinW * step / 3_600_000d;
+            if (Double.isFinite(s.thermW)) trip.therm += s.thermW * step / 3_600_000d;
+            trip.end = s.ts;
+            if (Double.isFinite(s.odoKm)) { trip.odoEnd = s.odoKm; if (!Double.isFinite(trip.odoStart)) trip.odoStart = s.odoKm; }
+            if (Double.isFinite(s.leftWh)) trip.leftEnd = s.leftWh;
+            if (Double.isFinite(s.soc)) trip.socEnd = s.soc;
+            if (Double.isFinite(s.ratedKm)) { trip.ratedEnd = s.ratedKm; if (!Double.isFinite(trip.ratedStart)) trip.ratedStart = s.ratedKm; }
+        } else {
+            closeTrip();
+            if (park == null) openPark(s.ts, s.soc);
+            if (Double.isFinite(s.powerKw) && s.powerKw > 0 && step > 0) park.online += s.powerKw * step / 3600d;
+            park.parkedMs += step;
+            park.end = s.ts;
+            if (Double.isFinite(s.soc)) park.socEnd = s.soc;
+        }
+        lastTs = s.ts;
+        if (Double.isFinite(s.leftWh)) lastLeft = s.leftWh;
+        if (Double.isFinite(s.soc)) lastSoc = s.soc;
+        if (trip != null) updateRecent();
+        if (++sinceSave >= 6) saveOpen();
+    }
+
+    /** The head unit was off between the last sample and this one: a park (or a charge, which is left out). */
+    private void gap(Sample s) {
+        closeTrip(); // a trip cannot go on with the head unit off
+        double before = lastLeft, after = s.leftWh, wh;
+        boolean estimated = false;
+        if (Double.isFinite(before) && Double.isFinite(after)) wh = before - after;
+        else if (Double.isFinite(lastSoc) && Double.isFinite(s.soc) && VehicleProfile.whPerSoc() > 0) {
+            wh = (lastSoc - s.soc) * VehicleProfile.whPerSoc();
+            estimated = true;
+        } else wh = Double.NaN;
+        if (Double.isFinite(wh) && wh < -CHARGE_WH) { closePark(lastTs); return; } // charged while off
+        if (park == null) openPark(lastTs, lastSoc);
+        park.parkedMs += s.ts - lastTs;
+        park.end = s.ts;
+        if (Double.isFinite(wh)) park.offline += Math.max(0, wh);
+        park.estimated |= estimated || !Double.isFinite(wh);
+    }
+
+    private void openPark(long ts, double soc) {
+        park = new OpenPark();
+        park.start = ts; park.end = ts; park.socStart = soc; park.socEnd = soc;
+    }
+
+    private void closeTrip() {
+        if (trip == null) return;
+        EnergyModel.Trip t = trip.frozen();
+        trip = null;
+        // a few seconds out of Park without moving (a manoeuvre) is not a trip
+        if (t.km() < 1 && t.end - t.start < 60_000L) return;
+        add(trips, t);
+        append(tripsFile(), TRIP_HEADER, t.csv());
+        updateRecent();
+        saveOpen();
+    }
+
+    private void closePark(long ts) {
+        if (park == null) return;
+        if (ts > park.end) park.end = ts;
+        EnergyModel.Park p = park.frozen();
+        park = null;
+        if (p.parkedMs < 60_000L && p.wh() < 1) return; // a stop at the lights in P
+        add(parks, p);
+        append(parksFile(), PARK_HEADER, p.csv());
+        saveOpen();
+    }
+
+    private static <T> void add(List<T> list, T item) {
+        list.add(item);
+        if (list.size() > KEEP) list.remove(0);
+    }
+
+    private void updateRecent() {
+        List<EnergyModel.Trip> all = new ArrayList<>(trips);
+        if (trip != null) all.add(trip.frozen());
+        recent = EnergyModel.recent(all);
+    }
+
+    /** Closed rows plus the open trip / park as of now, for the page. */
+    synchronized List<EnergyModel.Trip> trips() {
+        List<EnergyModel.Trip> out = new ArrayList<>(trips);
+        if (trip != null) out.add(trip.frozen());
+        return out;
+    }
+
+    synchronized List<EnergyModel.Park> parks() {
+        List<EnergyModel.Park> out = new ArrayList<>(parks);
+        if (park != null) out.add(park.frozen());
+        return out;
+    }
+
+    private static void append(File file, String header, String row) {
+        try {
+            if (!file.isFile()) {
+                File parent = file.getParentFile();
+                if (parent != null) parent.mkdirs();
+                Files.write(file.toPath(), (header + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+            Files.write(file.toPath(), (row + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
+        } catch (IOException e) { Log.w(TAG, file.getName() + " write failed", e); }
+    }
+
+    /** energy-open.csv: "last,ts,left,soc", then "trip,<trip csv>" and / or "park,<park csv>". */
+    synchronized void saveOpen() {
+        sinceSave = 0;
+        StringBuilder b = new StringBuilder();
+        b.append("last,").append(lastTs).append(',').append(Double.isFinite(lastLeft) ? Math.round(lastLeft) : "")
+                .append(',').append(Double.isFinite(lastSoc) ? lastSoc : "").append('\n');
+        if (trip != null) b.append("trip,").append(trip.frozen().csv()).append('\n');
+        if (park != null) b.append("park,").append(park.frozen().csv()).append('\n');
+        File file = openFile(), tmp = new File(file.getPath() + ".tmp");
+        try {
+            File parent = file.getParentFile();
+            if (parent != null) parent.mkdirs();
+            Files.write(tmp.toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) { Log.w(TAG, "energy-open.csv write failed", e); }
+    }
+
+    private void load() {
+        for (String line : lines(tripsFile())) { EnergyModel.Trip t = EnergyModel.Trip.parse(line); if (t != null) add(trips, t); }
+        for (String line : lines(parksFile())) { EnergyModel.Park p = EnergyModel.Park.parse(line); if (p != null) add(parks, p); }
+        for (String line : lines(openFile())) {
+            if (line.startsWith("last,")) {
+                String[] p = line.split(",", -1);
+                try {
+                    lastTs = Long.parseLong(p[1]);
+                    lastLeft = p.length > 2 && !p[2].isEmpty() ? Double.parseDouble(p[2]) : Double.NaN;
+                    lastSoc = p.length > 3 && !p[3].isEmpty() ? Double.parseDouble(p[3]) : Double.NaN;
+                } catch (NumberFormatException | ArrayIndexOutOfBoundsException ignored) { }
+            } else if (line.startsWith("trip,")) {
+                EnergyModel.Trip t = EnergyModel.Trip.parse(line.substring(5));
+                if (t != null) {
+                    trip = new OpenTrip();
+                    trip.start = t.start; trip.end = t.end; trip.odoStart = t.odoStart; trip.odoEnd = t.odoEnd;
+                    trip.used = t.usedWh; trip.regen = t.regenWh; trip.climate = t.climateWh; trip.therm = t.thermWh;
+                    trip.leftStart = t.leftStart; trip.leftEnd = t.leftEnd; trip.socStart = t.socStart; trip.socEnd = t.socEnd;
+                    trip.ratedStart = t.ratedStart; trip.ratedEnd = t.ratedEnd;
+                }
+            } else if (line.startsWith("park,")) {
+                EnergyModel.Park p = EnergyModel.Park.parse(line.substring(5));
+                if (p != null) {
+                    park = new OpenPark();
+                    park.start = p.start; park.end = p.end; park.parkedMs = p.parkedMs; park.online = p.onlineWh;
+                    park.offline = p.offlineWh; park.estimated = p.estimated; park.socStart = p.socStart; park.socEnd = p.socEnd;
+                }
+            }
+        }
+    }
+
+    private static List<String> lines(File f) {
+        if (!f.isFile()) return new ArrayList<>();
+        try { return Files.readAllLines(f.toPath(), StandardCharsets.UTF_8); }
+        catch (IOException e) { Log.w(TAG, f.getName() + " unreadable", e); return new ArrayList<>(); }
+    }
+}

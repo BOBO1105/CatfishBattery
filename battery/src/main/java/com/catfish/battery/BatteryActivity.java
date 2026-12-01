@@ -26,7 +26,7 @@ import org.json.JSONObject;
  */
 public final class BatteryActivity extends Activity {
     private static final String TAG = "CatfishBattery";
-    private static final String[] PAGES = { "status", "charging", "history", "health", "settings" };
+    private static final String[] PAGES = { "status", "energy", "charging", "history", "health", "settings" };
     private static final int SLOW_REFRESH_S = 30;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -37,6 +37,7 @@ public final class BatteryActivity extends Activity {
     private ChargingPage charging;
     private HistoryPage history;
     private HealthPage health;
+    private EnergyPage energy;
     private SettingsPage settings;
     private volatile String page = "status";
     private volatile boolean resumed;
@@ -64,15 +65,16 @@ public final class BatteryActivity extends Activity {
         else page = requestedPage(getIntent(), page);
         vehicleTitle = findViewById(R.id.vehicle_title);
         updateVehicleTitle();
-        tabs = new Button[] { findViewById(R.id.battery_tab_status), findViewById(R.id.battery_tab_charging),
+        tabs = new Button[] { findViewById(R.id.battery_tab_status), findViewById(R.id.battery_tab_energy), findViewById(R.id.battery_tab_charging),
                 findViewById(R.id.battery_tab_history), findViewById(R.id.battery_tab_health),
                 findViewById(R.id.battery_tab_settings) };
         status = new StatusPage(this);
+        energy = new EnergyPage(this);
         charging = new ChargingPage(this);
         history = new HistoryPage(this);
         health = new HealthPage(this);
         settings = new SettingsPage(this);
-        pages = new View[] { status, charging, history, health, settings };
+        pages = new View[] { status, energy, charging, history, health, settings };
         FrameLayout slot = findViewById(R.id.battery_page_slot);
         for (View p : pages) {
             p.setVisibility(View.GONE);
@@ -86,10 +88,12 @@ public final class BatteryActivity extends Activity {
         if (getIntent() != null && getIntent().getStringExtra("view") != null) showView(getIntent().getStringExtra("view"));
     }
 
-    /** "am start ... -e page settings" opens that tab (and "-e view cells" the Cells view); unknown names are ignored. */
-    /** "-e view schematic|cells" for Status, "simple|expert" for Health (emulator and car checks; taps do not reach). */
+    /** "am start ... -e page settings|energy|…" opens that tab (and "-e view cells" the Cells view); unknown names are ignored. */
+    /** "-e view schematic|cells" for Status, "simple|expert" for Health, "vehicle|region|prefs|chargers|totals|about" for
+     *  Settings (emulator and car checks; taps do not reach). */
     private void showView(String view) {
         if ("simple".equals(view) || "expert".equals(view)) health.showView(view);
+        else if (java.util.Arrays.asList(SettingsPage.VIEWS).contains(view)) settings.showView(view);
         else status.showView(view);
     }
 
@@ -164,6 +168,7 @@ public final class BatteryActivity extends Activity {
 
     private void setPageVisible(String name, boolean visible) {
         switch (name) {
+            case "energy": energy.setVisibleNow(visible); break;
             case "charging": charging.setVisibleNow(visible); if (visible) charging.refresh(); break;
             case "history": history.setVisibleNow(visible); if (visible) history.refresh(); break;
             case "health": health.setVisibleNow(visible); if (visible) health.refresh(); break;
@@ -197,12 +202,12 @@ public final class BatteryActivity extends Activity {
         }
         final JSONObject snapshot = data;
         main.post(() -> {
-            updateVehicleTitle(); // the pack (440 / 530 / 610 km) is known once the first cell struct arrives
+            updateVehicleTitle(); // the model can change once the car reports it
             if (resumed && "status".equals(page)) status.refresh(snapshot);
         });
     }
 
-    /** "银河 E5 · 530 km" under the app name: the car's name, never only its code (E245). */
+    /** "银河 E5" under the app name: the car's name, never only its code (E245). */
     private void updateVehicleTitle() {
         String title = VehicleProfile.title();
         if (vehicleTitle != null && !title.contentEquals(vehicleTitle.getText())) vehicleTitle.setText(title);

@@ -174,6 +174,13 @@ final class SettingsPage extends FrameLayout {
         detail.scrollTo(0, 0);
     }
 
+    static final String[] VIEWS = { "vehicle", "region", "prefs", "chargers", "totals", "about" };
+
+    /** One of {@link #VIEWS} opens that section; other names are ignored. */
+    void showView(String view) {
+        for (int i = 0; i < VIEWS.length; i++) if (VIEWS[i].equals(view)) show(i);
+    }
+
     private void summaries() {
         if (form == null) return;
         ChargingUi.set(summaries[S_REGION], ChargerPrices.regionSummary(prices, form.currency));
@@ -226,7 +233,7 @@ final class SettingsPage extends FrameLayout {
         region.addView(pricesBox, lp);
         buildPrices();
         ChargerPrices.Region r = prices == null ? null : prices.forCurrency(form.currency);
-        if (chargersNote != null) ChargingUi.set(chargersNote, r != null && !r.peakHours.isEmpty() ? r.peakHours + "." : TOU_NOTE);
+        if (chargersNote != null) ChargingUi.set(chargersNote, r != null && !r.peakHours.isEmpty() ? I18n.t(r.peakHours) + (I18n.zh() ? "。" : ".") : TOU_NOTE);
         summaries();
     }
 
@@ -253,17 +260,17 @@ final class SettingsPage extends FrameLayout {
             return;
         }
         String updated = ChargerPrices.dateText(prices.updated);
-        pricesBox.addView(h3(I18n.t("Public charging") + " · " + r.name,
+        pricesBox.addView(h3(I18n.t("Charging prices") + " · " + I18n.t(r.name),
                 (updated.isEmpty() ? "" : I18n.t("Updated") + " " + updated + " · ") + I18n.t(pricesOnline ? "online copy" : "offline copy")
                         + I18n.t(". Tap Add to make one your charger, then Save.")));
         double loss = SettingsForm.priceOf(form.lossDc);
         Double kwh = ChargerPrices.kwhTo(live, 80);
         Double soc = live == null ? null : ChargingCost.num(live, "soc");
-        String basis = kwh == null ? "Cost to 80 % needs the car's live SOC and pack energy."
+        String basis = kwh == null ? I18n.t("Cost to 80 % needs the car's live SOC and pack energy.")
                 : kwh == 0 ? I18n.f("The pack is at %s, already at 80 %% or more.", UiFormat.fixed(soc, 0, " %"))
                 : I18n.f("Cost to 80 %%: %s from %s", UiFormat.fixed(kwh, 1, " kWh"), UiFormat.fixed(soc, 0, " %"))
                         + (loss > 0 ? I18n.f(", DC loss %s %% added.", SettingsForm.shown(loss)) : I18n.zh() ? "。" : ".");
-        TextView note = hint(r.peakHours.isEmpty() ? basis : r.peakHours + ". " + basis);
+        TextView note = hint(r.peakHours.isEmpty() ? basis : I18n.t(r.peakHours) + (I18n.zh() ? "。" : ". ") + basis);
         note.setPadding(0, 0, 0, ui.dp(8));
         pricesBox.addView(note);
         ChargingCost money = new ChargingCost(form.toJson(), TimeZone.getDefault());
@@ -278,7 +285,7 @@ final class SettingsPage extends FrameLayout {
         row.setPadding(0, ui.dp(14), 0, ui.dp(14));
         LinearLayout text = ui.column();
         TextView name = ui.text(24, ui.text, 700);
-        ChargingUi.set(name, n.detail.isEmpty() ? n.brand : n.brand + " · " + n.detail);
+        ChargingUi.set(name, n.detail.isEmpty() ? I18n.t(n.brand) : I18n.t(n.brand) + " · " + I18n.t(n.detail));
         text.addView(name);
         String from = n.from ? I18n.t("from") + " " : "";
         String rate = n.tou ? from + rate(n.peak) + " " + I18n.t("on-peak") + " · " + rate(n.offPeak) + " " + I18n.t("off-peak") : from + rate(n.price);
@@ -293,7 +300,7 @@ final class SettingsPage extends FrameLayout {
         TextView source = ui.text(18, ui.muted2, 400);
         source.setPadding(0, ui.dp(4), 0, 0);
         String date = ChargerPrices.dateText(n.date);
-        ChargingUi.set(source, n.source + (date.isEmpty() ? "" : " · " + date));
+        ChargingUi.set(source, I18n.t(n.source) + (date.isEmpty() ? "" : " · " + date));
         text.addView(source);
         row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button add = ui.button("+ Add", 22, false);
@@ -338,6 +345,10 @@ final class SettingsPage extends FrameLayout {
 
     /** Set to the owner's https://ko-fi.com/<name> to show the Ko-fi card with its QR code; empty hides it. */
     static final String KOFI_URL = "https://ko-fi.com/catfishfarm";
+    /** The fork's developer and repository (Apache-2.0: the original author's notice above stays). */
+    static final String FORK_DEVELOPER = "@四十六", FORK_URL = "https://github.com/suyunkai/CatfishBattery";
+    /** The fork developer's Alipay payment code (the payload of their Alipay QR); empty hides it. */
+    static final String FORK_ALIPAY_URL = "https://qr.alipay.com/2m616981ff0p8qhlnphly9c";
 
     private LinearLayout about() {
         LinearLayout row = ui.row();
@@ -351,11 +362,13 @@ final class SettingsPage extends FrameLayout {
         fact(info, "Signer", signer(), true);
         fact(info, "Source", "github.com/Antony-12s/CatfishBattery", true);
         fact(info, "License", "Apache-2.0 · © 2026 Antony-12s", false);
+        fact(info, "Fork developer", FORK_DEVELOPER, false);
+        fact(info, "Fork", FORK_URL.replaceFirst("^https?://", ""), true);
         row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        if (!KOFI_URL.isEmpty()) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ui.dp(400), ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (!KOFI_URL.isEmpty() || !FORK_ALIPAY_URL.isEmpty()) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.leftMargin = ui.dp(28);
-            row.addView(kofi(), lp);
+            row.addView(support(), lp);
         }
         return row;
     }
@@ -388,7 +401,8 @@ final class SettingsPage extends FrameLayout {
         }
     }
 
-    private View kofi() {
+    /** Support card: the original author's Ko-fi and the fork developer's Alipay, side by side. */
+    private View support() {
         LinearLayout c = ui.column();
         c.setGravity(Gravity.CENTER_HORIZONTAL);
         c.setPadding(ui.dp(24), ui.dp(24), ui.dp(24), ui.dp(24));
@@ -399,17 +413,40 @@ final class SettingsPage extends FrameLayout {
         TextView s = ui.text(20, ui.muted, 400);
         s.setGravity(Gravity.CENTER);
         s.setPadding(0, ui.dp(8), 0, ui.dp(16));
-        ChargingUi.set(s, "Scan with your phone to support the app on Ko-fi.");
+        ChargingUi.set(s, "Scan with your phone to support the app.");
         c.addView(s);
+        LinearLayout codes = ui.row();
+        codes.setGravity(Gravity.TOP);
+        if (!KOFI_URL.isEmpty()) codes.addView(qrCode("Original author · Ko-fi", KOFI_URL, "Ko-fi QR code",
+                KOFI_URL.replaceFirst("^https?://", "")));
+        if (!FORK_ALIPAY_URL.isEmpty()) {
+            View alipay = qrCode("Fork developer · Alipay", FORK_ALIPAY_URL, "Alipay QR code", FORK_DEVELOPER);
+            if (codes.getChildCount() > 0) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.leftMargin = ui.dp(28);
+                codes.addView(alipay, lp);
+            } else codes.addView(alipay);
+        }
+        c.addView(codes);
+        return c;
+    }
+
+    private View qrCode(String title, String url, String description, String caption) {
+        LinearLayout c = ui.column();
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView t = ui.text(20, ui.text, 600);
+        t.setPadding(0, 0, 0, ui.dp(10));
+        ChargingUi.set(t, title);
+        c.addView(t);
         android.widget.ImageView qr = new android.widget.ImageView(getContext());
-        qr.setImageBitmap(qr(KOFI_URL, 400));
+        qr.setImageBitmap(qr(url, 400));
         qr.setBackground(ui.box(0xFFFFFFFF, 0, 16));
         qr.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
-        qr.setContentDescription(I18n.t("Ko-fi QR code"));
-        c.addView(qr, new LinearLayout.LayoutParams(ui.dp(260), ui.dp(260)));
-        TextView u = ui.text(21, ui.accent, 600);
-        u.setPadding(0, ui.dp(14), 0, 0);
-        ChargingUi.set(u, KOFI_URL.replaceFirst("^https?://", ""));
+        qr.setContentDescription(I18n.t(description));
+        c.addView(qr, new LinearLayout.LayoutParams(ui.dp(230), ui.dp(230)));
+        TextView u = ui.text(20, ui.accent, 600);
+        u.setPadding(0, ui.dp(12), 0, 0);
+        ChargingUi.set(u, caption);
         c.addView(u);
         return c;
     }
@@ -580,7 +617,7 @@ final class SettingsPage extends FrameLayout {
         row.addView(off, cell(1f, gap));
         row.addView(peak, cell(1f, gap));
         Runnable touShown = () -> {
-            ChargingUi.set(tou, (c.tou ? "☑" : "☐") + "  TOU");
+            ChargingUi.set(tou, (c.tou ? "☑" : "☐") + "  " + I18n.t("TOU"));
             tou.setTextColor(c.tou ? ui.accent2 : ui.muted);
             tou.setBackground(ui.box(c.tou ? (ui.night ? 0x244CC9F0 : 0x1A2368C5) : 0, c.tou ? ui.accent : ui.night ? 0x2E4CC9F0 : ui.panelEdge, 14));
             single.setVisibility(c.tou ? GONE : VISIBLE);
@@ -676,9 +713,9 @@ final class SettingsPage extends FrameLayout {
                 + (bms != null && Double.isFinite(bms.sohPct) ? " · SOH " + UiFormat.fixed(bms.sohPct, 1, " %") : "");
         prow(vehicle, "Usable energy", "From the BMS: energy left + room to full, ageing and temperature included",
                 readOnly(usableText));
+        // the car has no signal for it: shown only once the estimate rests on enough SOC
         int rated = VehicleProfile.ratedRangeKm();
-        prow(vehicle, "Rated range", rated > 0 ? null : "Shown after the range display is set to rated once",
-                readOnly(rated > 0 ? rated + " km" : UiFormat.MISSING));
+        if (rated > 0) prow(vehicle, "Rated range", "Estimated from the car's rated remaining range across SOC", readOnly("≈ " + rated + " km"));
 
         String[] languages = { "中文", "English" };
         prow(vehicle, "Language", "中文 / English", spinner(languages, I18n.zh() ? 0 : 1, i -> {
@@ -829,7 +866,7 @@ final class SettingsPage extends FrameLayout {
             for (int i = 0; i < 2; i++) {
                 TextView b = (TextView) pair[i];
                 ui.pill(b, on[i], 14);
-                ChargingUi.set(b, (on[i] ? "✓  " : "") + (i == 0 ? "AC default" : "DC default"));
+                ChargingUi.set(b, (on[i] ? "✓  " : "") + I18n.t(i == 0 ? "AC default" : "DC default"));
                 if (!on[i]) b.setBackground(ui.box(0, edge, 14));
                 b.setSelected(on[i]);
             }

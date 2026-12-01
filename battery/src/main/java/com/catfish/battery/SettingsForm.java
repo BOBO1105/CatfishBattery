@@ -130,7 +130,7 @@ final class SettingsForm {
             for (int j = 0; j < b.length(); j++) if (b.optJSONObject(j).optString("id").equals(x.optString("id"))) y = b.optJSONObject(j);
             if (y == null) continue;
             String key = "charger." + x.optString("id") + ".";
-            if (!x.optString("name").equals(y.optString("name"))) out.put(key + "name", "Saved as " + y.optString("name"));
+            if (!x.optString("name").equals(y.optString("name"))) out.put(key + "name", I18n.f("Saved as %s", y.optString("name")));
             for (String k : new String[] { "price", "offPeak", "peak" }) number(out, key + k, x, y, k);
         }
         return out;
@@ -138,7 +138,7 @@ final class SettingsForm {
 
     private static void number(Map<String, String> out, String key, JSONObject sent, JSONObject clean, String k) {
         double a = sent.optDouble(k, 0), b = clean.optDouble(k, 0);
-        if (Math.abs(a - b) > 1e-9) out.put(key, "Saved as " + (b == 0 ? "0" : shown(b)));
+        if (Math.abs(a - b) > 1e-9) out.put(key, I18n.f("Saved as %s", b == 0 ? "0" : shown(b)));
     }
 
     /** The Auto reset line: the next date comes from the app after a save; before that the change is pending. */
@@ -176,9 +176,9 @@ final class SettingsForm {
 
     private String chargerName(String id) {
         for (Charger c : chargers) {
-            if (c.id.equals(id)) return c.name == null || c.name.isBlank() ? "Unnamed" : c.name.trim();
+            if (c.id.equals(id)) return c.name == null || c.name.isBlank() ? I18n.t("Unnamed") : c.name.trim();
         }
-        return "none";
+        return I18n.t("none");
     }
 
     private static String orZero(String v) { return v == null || v.isEmpty() ? "0" : v; }

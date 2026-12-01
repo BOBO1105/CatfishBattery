@@ -13,6 +13,7 @@ final class BatteryDataHub {
     private static BatteryLogger logger;
     private static SohRecorder soh;
     private static PackEnergy energy;
+    private static EnergyLedger ledger;
     private static int users;
     private static Context appContext;
 
@@ -28,6 +29,8 @@ final class BatteryDataHub {
         // the gRPC stream never pushes RANGE_REMAINING: read it through CarPropertyManager every 20 s
         reader.setRangeProbe(SohRecorder.carRange(app));
         logger = new BatteryLogger(app, reader);
+        ledger = new EnergyLedger(new java.io.File(app.getFilesDir(), "battery-history"));
+        logger.ledger = ledger;
         logger.onAlert = soc -> announce(app, soc);
         logger.start();
         soh = new SohRecorder(new java.io.File(app.getFilesDir(), "battery-history"), SohRecorder.carGear(app),
@@ -73,10 +76,12 @@ final class BatteryDataHub {
         logger.stop();
         soh.stop();
         energy.stop();
+        if (ledger != null) ledger.saveOpen();
         reader.close();
         logger = null;
         soh = null;
         energy = null;
+        ledger = null;
         reader = null;
     }
 
@@ -98,6 +103,7 @@ final class BatteryDataHub {
     static synchronized BatteryLogger logger() { return logger; }
     static synchronized SohRecorder soh() { return soh; }
     static synchronized PackEnergy energy() { return energy; }
+    static synchronized EnergyLedger ledger() { return ledger; }
 
     /** The BMS usable-window history (once per park) for the Health page; empty when nothing holds the hub. */
     static java.util.List<PackEnergy.Entry> usableEntries() {
@@ -120,6 +126,10 @@ final class BatteryDataHub {
         long updated = r == null ? 0L : r.lastUpdatedMs();
         json = json.substring(0, json.length() - 1) + ",\"lastUpdatedMs\":" + updated + "}";
         if (l != null) json = json.substring(0, json.length() - 1) + ",\"totals\":" + l.totalsJson() + "}";
+        // driving consumption over the last 200 km, for the range card's "real" range
+        EnergyModel.Recent use = EnergyLedger.recent();
+        json = json.substring(0, json.length() - 1) + ",\"energyUse\":{\"whPerKm\":" + (Double.isFinite(use.whPerKm) ? Math.round(use.whPerKm * 10) / 10d : "null")
+                + ",\"km\":" + Math.round(use.km) + "}}";
         SohRecorder s = soh();
         if (s == null) return json;
         Integer gear = s.gearNow(System.currentTimeMillis());

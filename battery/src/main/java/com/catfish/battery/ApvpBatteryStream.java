@@ -43,13 +43,14 @@ final class ApvpBatteryStream implements AutoCloseable {
     static final int CELL_T_SENSOR = 306185635, CELL_T_VALUE = 306185640;
     // Pack and range signals resolved by name from the car's table only (no built-in ids): internal keys outside the
     // APVP id range. HvBattCellTNr (sensor count), ShowTypOfDTESet (range display: 1 rated, 2 dynamic),
-    // DstEstimdToEmptyForTarSoc1 (full-charge range under that mode).
-    static final int SENSOR_COUNT = 0x7F000001, RANGE_MODE = 0x7F000002, FULL_RANGE = 0x7F000003;
+    // DstEstimdToEmptyForTarSoc1 (range at the charge target, not at 100 %), DstEstimdToEmptyForDrvgElecPred (the remaining
+    // range under rated conditions, in either display mode: 269 km at 60 % on the car, 2026-12-01).
+    static final int SENSOR_COUNT = 0x7F000001, RANGE_MODE = 0x7F000002, FULL_RANGE = 0x7F000003, RATED_REMAIN = 0x7F000004;
     private static final int[] POLLED = {RANGE_MODE};
     private static final int[] IDS = {308282803,308282801,CELL_UI_ARRAY,CELL_TEMP_ARRAY,308282837,308282838,308282836,308282129,308282181,306185790,308282947,308282958,306185644,308282795,
             306184675,306184674,306184676,308281832,308282990,306184741,306185030,308282798,
             306185657,306185799,308282952,308282950,306185797,306185645,306184632,306184633,308282806,306185647,308282987,291504192,308282946,308282944,306185807,306185808,306185842,
-            308282810,306185663,CELL_U_MAX,CELL_U_MIN,CELL_T_SENSOR,CELL_T_VALUE,SENSOR_COUNT,RANGE_MODE,FULL_RANGE};
+            308282810,306185663,CELL_U_MAX,CELL_U_MIN,CELL_T_SENSOR,CELL_T_VALUE,SENSOR_COUNT,RANGE_MODE,FULL_RANGE,RATED_REMAIN};
     private static final String[] NAMES = {"HvBattUDc","HvBattIDc1","PA_HvBattCellUIInfo_Res","PA_HvBattCellTinfo_Res","HvBattTMax","HvBattTMin","HvBattTAvg","VehBattUSysU","BattSocRaw","DcDcActvd","IDcDcActHiSide","IDcDcActLoSideIDcDcActLoSide","DCChrgSt","DCChaPwrAct",
             "HvCabinThermPwrCns","HvBattThermPwrCns","HvConvPwrAct","IsgIDc","IsgUDc","TotDrvPwrAct","BattCpEstimdRaw","HvBattCap",
             "HvSysRlyStsHvSysRlySts","OnBdChrgrSt","OnBdChrgrUAct","OnBdChrgrIAct","OnBdChrgrHndlSts1","DCChrgnHndlSts","ChrgLidAcSts","ChrgLidDCorAcDcSts","TotSingleChrgEgy","HvBattChrgnTiEstimd","RemnTiOfDrvChrg","PrpsnHvBattUsgOfChrgTarSOC","DchaUAct","DchaIAct","DischrgPwrExceedWarn","DischrgPwrExceedFlt","HvBattFullChrgCaution",
@@ -59,7 +60,7 @@ final class ApvpBatteryStream implements AutoCloseable {
             "HvBattVoltMaxSerlNr","CellUMax","CellUMin",
             // per-sensor cell temperature as two plain signals (build 244520 has no PA_HvBattCellTinfo_Res struct)
             "HvBattCellTInfoHvBattTSnsrNr","HvBattCellTInfoHvBattSnsrT",
-            "HvBattCellTNr","ShowTypOfDTESet","DstEstimdToEmptyForTarSoc1"};
+            "HvBattCellTNr","ShowTypOfDTESet","DstEstimdToEmptyForTarSoc1","DstEstimdToEmptyForDrvgElecPred"};
     private static final String CELL_TEMP_STRUCT = "PA_HvBattCellTinfo_Res";
 
     /** What is actually sent: the car's id and spelling per {@link #IDS} index; null name = not subscribed. */

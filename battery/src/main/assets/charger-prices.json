@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-11-18",
+  "updated": "2026-12-01",
   "regions": [
     {
       "currency": "THB",
@@ -72,12 +72,22 @@
     {
       "currency": "CNY",
       "name": "China",
-      "peakHours": "Electricity fee plus service fee; both change by city and hour",
+      "peakHours": "Priced per station; public prices float with the grid since 1 Mar 2026",
       "networks": [
-        { "brand": "Tesla Supercharger", "detail": "Non-Tesla cars, package rate", "price": 1.50, "from": true,
-          "source": "China EV Home", "url": "https://chinaevhome.com/2026/05/26/tesla-opens-supercharger-cards-to-non-tesla-ev-owners-from-0-22-kwh", "date": "2026-05-26" },
-        { "brand": "Commercial public chargers", "detail": "City hotspots, up to about", "price": 2.00,
-          "source": "Sichuan Daily", "url": "https://epaper.scdaily.cn/shtml/scrb/20260420/1076728.html", "date": "2026-04-20" }
+        { "brand": "Home charger", "detail": "Residential TOU, Yunnan, valley 23:00-07:00", "peak": 0.61, "offPeak": 0.31,
+          "source": "Yunnan Net, via Sina Finance", "url": "https://finance.sina.com.cn/jjxw/2026-08-24/doc-inipmhfq1956723.shtml", "date": "2026-08-24" },
+        { "brand": "Home charger", "detail": "Separately metered, Luzhou, Sichuan, valley varies by season", "peak": 0.857, "offPeak": 0.236,
+          "source": "State Grid Luzhou", "url": "https://wen.lzep.cn/wen/235778.html", "date": "2026-11-25" },
+        { "brand": "Home charger", "detail": "Residential TOU, Shandong, valley incl. 23:00-07:00", "peak": 0.585, "offPeak": 0.385,
+          "source": "Weihai Development and Reform Commission", "url": "https://fgw.weihai.gov.cn/art/2026/6/22/art_53888_6433748.html", "date": "2026-06-22" },
+        { "brand": "State Grid", "detail": "Taicang, Suzhou, all day", "price": 0.87,
+          "source": "Suzhou price monitoring centre", "url": "https://fg.suzhou.gov.cn/szfgw/jghq/202610/794020eb6da84ea8ab04f58d61666095.shtml", "date": "2026-10-28" },
+        { "brand": "Sinopec Shell", "detail": "Taicang, Suzhou", "peak": 1.09, "offPeak": 0.75,
+          "source": "Suzhou price monitoring centre", "url": "https://fg.suzhou.gov.cn/szfgw/jghq/202610/794020eb6da84ea8ab04f58d61666095.shtml", "date": "2026-10-28" },
+        { "brand": "Star Charge", "detail": "Shanghai mall, peak 08-11 and 18-21", "peak": 1.35, "offPeak": 0.95,
+          "source": "Daily Economic News", "url": "https://www.nbd.com.cn/articles/2026-04-01/4321337.html", "date": "2026-04-01" },
+        { "brand": "Expressway service area", "detail": "Shanghai-Kunming, Chang'an", "peak": 1.85, "offPeak": 0.99,
+          "source": "Daily Economic News", "url": "https://www.nbd.com.cn/articles/2026-04-01/4321337.html", "date": "2026-04-01" }
       ]
     }
   ]

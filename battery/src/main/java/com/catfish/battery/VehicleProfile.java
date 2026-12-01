@@ -10,8 +10,9 @@ import java.util.Locale;
  * (INFO_MODEL 999722) is the Galaxy E5, "Geely EX5" the EX5. "E245-A1" and other suffixed builds stay generic.
  *
  * Pack: everything is read from the car, nothing is looked up. Cells: frame 0 of the BMS cell struct
- * (PA_HvBattCellUIInfo_Res). Capacity: HvBattCap (Ah). Temperature sensors: HvBattCellTNr. Rated range:
- * DstEstimdToEmptyForTarSoc1 while the range display is set to rated (ShowTypOfDTESet = 1), kept once seen.
+ * (PA_HvBattCellUIInfo_Res). Capacity: HvBattCap (Ah). Temperature sensors: HvBattCellTNr. Rated range: the car has no
+ * signal for it (DstEstimdToEmptyForTarSoc1 read 395 km in rated mode on a 440 km E245: the range at the charge
+ * target), so it is estimated from the car's rated remaining range across SOC ({@link RatedRangeEstimate}).
  * Nominal energy: cells x Ah x 3.2 V (LFP nominal; 116 x 133.5 Ah gives 49.55 kWh against the 49.52 published for the
  * 440 km Galaxy E5); shown as "nominal" only. The energy the app works with is the BMS's own usable window
  * (HvBattEgyAvlDcha1 + HvBattEgyAvlChrg1 from CAN, see PackEnergy), kept in prefs so it is known before the first read.
@@ -39,7 +40,7 @@ final class VehicleProfile {
 
     private static volatile Model model = Model.GENERIC;
     private static volatile Model manualModel;
-    private static volatile int seenCells, seenSensors, maxSensor, ratedKm, usableWh;
+    private static volatile int seenCells, seenSensors, maxSensor, usableWh;
     private static volatile double seenAh = Double.NaN;
     private static volatile android.content.SharedPreferences store;
 
@@ -83,17 +84,21 @@ final class VehicleProfile {
 
     // ---- live state ----
 
-    static final String KEY_MODEL = "vehicleModel", KEY_RATED = "ratedRangeKm", KEY_USABLE = "usableWh", AUTO = "auto";
+    static final String KEY_MODEL = "vehicleModel", KEY_USABLE = "usableWh", KEY_RATED_POINTS = "ratedRangePoints", AUTO = "auto";
+    private static final long RATED_SAVE_MS = 60_000L;
+    private static final RatedRangeEstimate rated = new RatedRangeEstimate();
+    private static volatile long ratedSavedAt;
+    private static volatile boolean ratedDirty;
 
-    /** Detects the model, applies the driver's pinned model and restores the rated range seen before. */
+    /** Detects the model, applies the driver's pinned model and restores the usable window seen before. */
     static void init(android.content.Context context) {
         store = context.getApplicationContext().getSharedPreferences(I18n.PREFS, android.content.Context.MODE_PRIVATE);
         setDetectedModel(detectModel(android.os.Build.MODEL, android.os.Build.PRODUCT, null));
         if (model == Model.GALAXY_E5) BatterySettings.defaultCurrency = "CNY"; // a China-market car
         android.content.SharedPreferences p = store;
         setManual(modelOf(p.getString(KEY_MODEL, AUTO)));
-        ratedKm = p.getInt(KEY_RATED, 0);
         usableWh = p.getInt(KEY_USABLE, 0);
+        rated.load(p.getString(KEY_RATED_POINTS, null));
     }
 
     static void save(android.content.Context context, String modelName) {
@@ -134,19 +139,6 @@ final class VehicleProfile {
     }
 
     /**
-     * The full-charge range (DstEstimdToEmptyForTarSoc1) under the range display mode (ShowTypOfDTESet): in rated mode
-     * it is the rated range (440 / 530 / 610 km on the Galaxy E5), kept so it is known in dynamic mode too.
-     */
-    static void observeFullRange(int mode, double km) {
-        if (mode != RANGE_RATED || !Double.isFinite(km) || km < 50 || km > 2000) return;
-        int rounded = (int) Math.round(km);
-        if (rounded == ratedKm) return;
-        ratedKm = rounded;
-        android.content.SharedPreferences p = store;
-        if (p != null) p.edit().putInt(KEY_RATED, rounded).apply();
-    }
-
-    /**
      * The BMS's usable window (HvBattEgyAvlDcha1 + HvBattEgyAvlChrg1, Wh). Saved when it moves by 100 Wh or more, so a
      * restart has it before the first CAN read without writing prefs every 30 s.
      */
@@ -156,6 +148,16 @@ final class VehicleProfile {
         usableWh = rounded;
         android.content.SharedPreferences p = store;
         if (p != null && Math.abs(rounded - before) >= 100) p.edit().putInt(KEY_USABLE, rounded).apply();
+    }
+
+    /** SOC and the car's rated remaining range at the same moment, for the rated range estimate; saved at most once a minute. */
+    static void observeRatedRemain(double soc, double remainKm, long ts) {
+        if (rated.observe(soc, remainKm, ts)) ratedDirty = true;
+        if (!ratedDirty || ts - ratedSavedAt < RATED_SAVE_MS) return;
+        ratedDirty = false;
+        ratedSavedAt = ts;
+        android.content.SharedPreferences p = store;
+        if (p != null) p.edit().putString(KEY_RATED_POINTS, rated.save()).apply();
     }
 
     /** The BMS's usable window in Wh (live, else the last one seen); 0 until the first CAN read. */
@@ -192,8 +194,11 @@ final class VehicleProfile {
         return maxSensor > 0 ? maxSensor : 12;
     }
 
-    /** The rated range seen in rated display mode, 0 until then. */
-    static int ratedRangeKm() { return ratedKm; }
+    /** The estimated rated range at 100 % in km; 0 until the car's readings span enough SOC. */
+    static int ratedRangeKm() { return rated.km(System.currentTimeMillis()); }
+
+    /** Rated km per 100 SOC points from the same estimate, for trips without the rated remaining range; NaN until then. */
+    static double ratedKmPer100Soc() { return rated.kmPer100Soc(System.currentTimeMillis()); }
 
     /** Nominal kWh from the BMS: cells x Ah x 3.2 V; NaN until both are reported. */
     static double energyKwh() { return nominalKwh(seenCells, seenAh); }
@@ -213,16 +218,13 @@ final class VehicleProfile {
                 + (Double.isFinite(kwh) ? " · " + I18n.t("nominal") + " " + UiFormat.fixed(kwh, 1, " kWh") : "");
     }
 
-    /** "银河 E5 · 440 km" once the rated range is known, "银河 E5 · 49.6 kWh" before, "银河 E5" before the BMS reports. */
-    static String title() {
-        if (ratedKm > 0) return model().title() + " · " + ratedKm + " km";
-        double kwh = energyKwh();
-        return model().title() + (Double.isFinite(kwh) ? " · " + UiFormat.fixed(kwh, 1, " kWh") : "");
-    }
+    /** The car's name under the app name: "银河 E5". */
+    static String title() { return model().title(); }
 
     /** JSON for the pages. */
     static String json() {
         double kwh = energyKwh(), ah = seenAh;
+        int ratedKm = ratedRangeKm();
         return "{\"model\":\"" + model().name() + "\",\"modelName\":\"" + model().title()
                 + "\",\"packSummary\":\"" + packSummary() + "\",\"cells\":" + cellCount() + ",\"sensors\":" + sensorCount()
                 + ",\"seenCells\":" + seenCells + ",\"ah\":" + (Double.isFinite(ah) ? ah : "null")
@@ -234,7 +236,7 @@ final class VehicleProfile {
     /** Test hook: forget everything observed and pinned. */
     static void reset() {
         model = Model.GENERIC; manualModel = null; store = null;
-        seenCells = 0; seenSensors = 0; maxSensor = 0; ratedKm = 0; usableWh = 0; seenAh = Double.NaN;
+        seenCells = 0; seenSensors = 0; maxSensor = 0; usableWh = 0; ratedSavedAt = 0; ratedDirty = false; rated.load(null); seenAh = Double.NaN;
     }
 
     private static String norm(String s) { return s == null ? "" : s.trim().toLowerCase(Locale.ROOT); }

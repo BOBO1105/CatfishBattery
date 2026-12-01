@@ -20,8 +20,11 @@ final class SchematicData {
     final boolean powerIn;
     // swipe card pages: range and energy, pack power, extremes ("--" / NaN / 0 when unknown)
     final String rangeKm, energyLeft, packKwText, powerState, highCellV;
-    /** Range display mode and the full-charge range under it: "动态 · 满电 390 km" / "标称 · 满电 440 km"; "" when unknown. */
-    final String rangeTag;
+    /** The range card's three views (RANGE_RATED_VIEW, RANGE_DYNAMIC_VIEW, RANGE_REAL_VIEW): value, the note under it. */
+    final String[] rangeValues = new String[3], rangeNotes = new String[3];
+    /** The view the car's own display mode matches, shown until the driver picks one. */
+    final int rangeAuto;
+    static final int RANGE_RATED_VIEW = 0, RANGE_DYNAMIC_VIEW = 1, RANGE_REAL_VIEW = 2;
     final double energyShare, packKw;
     final int highCell, hotSensor, coolSensor; // cell 1..cellCount, sensor 1-12, 0 = unknown
     /** Cells in this pack (116 / 118 / 134 ...), from the reader's detected pack; 118 when unknown. */
@@ -29,7 +32,7 @@ final class SchematicData {
     final boolean sohReading;
     /** energyLeft is the SOC x the detected pack's usable energy: the car does not report it (Galaxy E5). */
     final boolean energyEstimated;
-    /** Under the energy left: where it comes from (BMS live, the car, or an estimate from the SOC). */
+    /** Under the energy left: only when it is an estimate from the SOC; empty for the car's own reading. */
     final String energyNote;
     /** Nominal pack voltage class next to "HV pack": "400 V" (all supported packs run 360-460 V). */
     final String packTag; // BECM DID 496D read in progress: the view shows a spinner in place of the value
@@ -123,14 +126,20 @@ final class SchematicData {
         inletName = inlet == SchematicReadings.INLET_DC ? "CCS2" : "AC Type 2";
         inletValue = inlet == SchematicReadings.INLET_V2L ? UiFormat.power(v2lW) + " " + I18n.t("out") : UiFormat.power(chargerW);
         rangeKm = UiFormat.fixed(km,0,"");
-        rangeTag = rangeTag(number(flow,"rangeMode",0,10),number(flow,"fullRangeKm",1,2000));
         double reported = number(current,"energyWh",0,200000);
         energyEstimated = Double.isNaN(reported) && Double.isFinite(number(current,"energyEstWh",0,200000));
-        String from = current == null ? "" : current.optString("energySource","");
-        energyNote = I18n.t(energyEstimated ? "Estimated from SOC and the last BMS reading" : "bms".equals(from) ? "Live from the BMS" : "Usable at this SOC");
+        energyNote = energyEstimated ? I18n.t("Estimated from SOC and the last BMS reading") : "";
         double energy = energyEstimated ? number(current,"energyEstWh",0,200000) : reported;
         energyLeft = (energyEstimated ? "≈ " : "") + UiFormat.fixed(energy / 1000,1," kWh");
         energyShare = Double.isFinite(energy) && Double.isFinite(socNow) ? socNow / 100 : Double.NaN;
+        JSONObject vehicle = current == null ? null : current.optJSONObject("vehicle");
+        JSONObject use = data == null ? null : data.optJSONObject("energyUse");
+        double mode = number(flow,"rangeMode",1,2);
+        rangeAuto = mode == VehicleProfile.RANGE_RATED ? RANGE_RATED_VIEW : RANGE_DYNAMIC_VIEW;
+        rangeViews(rangeValues,rangeNotes,mode,km,number(flow,"ratedRemainKm",0,2000),number(vehicle,"ratedKm",1,2000),energy,number(vehicle,"usableWh",1000,300000),
+                number(use,"whPerKm",1,1000),number(use,"km",0,1e7));
+        // the real range rests on the energy left: an estimated energy left makes it an estimate too
+        if (energyEstimated && rangeValues[RANGE_REAL_VIEW].matches("[0-9]+")) rangeValues[RANGE_REAL_VIEW] = "\u2248 " + rangeValues[RANGE_REAL_VIEW];
         packKw = watts / 1000;
         packKwText = Double.isNaN(packKw) ? UiFormat.MISSING
                 : (packKw >= .05 ? "+" : packKw <= -.05 ? "\u2212" : "") + String.format(java.util.Locale.US,"%.1f",Math.abs(packKw));
@@ -144,11 +153,48 @@ final class SchematicData {
                 charging ? number(flow,"chargeEtaMin",0,1440) : Double.NaN);
     }
 
-    /** ShowTypOfDTESet 1 rated / 2 dynamic, and DstEstimdToEmptyForTarSoc1 (the full-charge range under that mode). */
-    static String rangeTag(double mode,double fullKm) {
-        String name = mode == VehicleProfile.RANGE_RATED ? I18n.t("Rated") : mode == VehicleProfile.RANGE_DYNAMIC ? I18n.t("Dynamic") : "";
-        String full = Double.isFinite(fullKm) ? I18n.t("Full") + " " + UiFormat.fixed(fullKm,0," km") : "";
-        return name.isEmpty() ? full : full.isEmpty() ? name : name + " \u00b7 " + full;
+    /**
+     * The three range views. Rated: the car's rated-condition remaining range (DstEstimdToEmptyForDrvgElecPred), else
+     * RANGE_REMAINING in rated mode, else the rated range x energy left / usable window ("≈"). Dynamic: RANGE_REMAINING
+     * unless the car shows rated (it then gives no dynamic figure). Real: energy left / the app's measured driving
+     * consumption over the last 200 km; "collecting" under 50 km. Values are bare numbers ("231") or a word / "—".
+     * The car's own figures need no note (the tab names them); a note says only how an estimate was made or why not.
+     */
+    static void rangeViews(String[] values,String[] notes,double mode,double km,double ratedRemain,double ratedKm,
+                           double leftWh,double usableWh,double whPerKm,double realKm) {
+        boolean ratedMode = mode == VehicleProfile.RANGE_RATED;
+        // rated
+        if (Double.isFinite(ratedRemain)) {
+            values[RANGE_RATED_VIEW] = UiFormat.fixed(ratedRemain,0,"");
+            notes[RANGE_RATED_VIEW] = "";
+        } else if (ratedMode && Double.isFinite(km)) {
+            values[RANGE_RATED_VIEW] = UiFormat.fixed(km,0,"");
+            notes[RANGE_RATED_VIEW] = "";
+        } else if (Double.isFinite(ratedKm) && Double.isFinite(leftWh) && Double.isFinite(usableWh)) {
+            values[RANGE_RATED_VIEW] = "\u2248 " + UiFormat.fixed(ratedKm * leftWh / usableWh,0,"");
+            notes[RANGE_RATED_VIEW] = I18n.t("Rated range x energy left");
+        } else {
+            values[RANGE_RATED_VIEW] = UiFormat.MISSING;
+            notes[RANGE_RATED_VIEW] = I18n.t("The car does not report it yet");
+        }
+        // dynamic
+        if (!ratedMode && Double.isFinite(km)) {
+            values[RANGE_DYNAMIC_VIEW] = UiFormat.fixed(km,0,"");
+            notes[RANGE_DYNAMIC_VIEW] = "";
+        } else {
+            values[RANGE_DYNAMIC_VIEW] = UiFormat.MISSING;
+            notes[RANGE_DYNAMIC_VIEW] = I18n.t(ratedMode ? "Not given while the car shows rated" : "The car does not report it yet");
+        }
+        // real
+        boolean enough = Double.isFinite(whPerKm) && whPerKm > 0 && realKm >= EnergyModel.REAL_MIN_KM;
+        if (enough && Double.isFinite(leftWh)) {
+            values[RANGE_REAL_VIEW] = UiFormat.fixed(leftWh / whPerKm,0,"");
+            notes[RANGE_REAL_VIEW] = I18n.f("Measured %.1f kWh/100km over %d km",whPerKm / 10,(int) Math.round(Math.min(realKm,EnergyModel.REAL_KM)));
+        } else {
+            values[RANGE_REAL_VIEW] = enough ? UiFormat.MISSING : I18n.t("Collecting");
+            notes[RANGE_REAL_VIEW] = enough ? I18n.t("Energy left unknown")
+                    : I18n.f("Driven %d / %d km",(int) Math.floor(Double.isFinite(realKm) ? realKm : 0),(int) EnergyModel.REAL_MIN_KM);
+        }
     }
 
     /** "400 V", or "118 串" / "118 cells" once the reader knows the pack. */

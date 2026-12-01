@@ -1,0 +1,135 @@
+package com.catfish.battery;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.DoubleSupplier;
+
+/**
+ * Where each vehicle quantity comes from, in one place: every quantity lists its sources in order of trust (the BMS's
+ * own CAN frames, then APVP, then VHAL), each with its unit conversion, and the first source with a value wins. A car
+ * that lacks a source simply falls through to the next; another model is supported by adding its sources here, not by
+ * touching the pages. Values are SI-ish app units: Wh, km, km/h. NaN = unavailable (never a made-up number).
+ *
+ * Units checked on the Galaxy E5 (EVCC fleet log while driving, 2026-12-01): PERF_VEHICLE_SPEED is m/s although the
+ * table calls it km/h (20.66 against 78 km/h on the cluster; PERF_VEHICLE_SPEED_DISPLAY 21.39 m/s = 77 km/h), so it is
+ * x 3.6. PERF_ODOMETER is km in 1 km steps. GEAR_SELECTION / CURRENT_GEAR use the VehicleGear values (Park = 4, D = 8).
+ */
+final class CarSignals {
+    enum Q {
+        ENERGY_LEFT("Energy left", "Wh"), USABLE("Usable energy", "Wh"), GEAR("Gear", ""),
+        SPEED("Speed", "km/h"), ODOMETER("Odometer", "km"), RANGE_RATED("Rated-condition range", "km"),
+        RANGE_MODE("Range display mode", ""), FULL_RANGE("Full-charge range", "km");
+
+        final String label, unit;
+
+        Q(String label, String unit) { this.label = label; this.unit = unit; }
+    }
+
+    static final class Source {
+        final String name;
+        final DoubleSupplier read;
+
+        Source(String name, DoubleSupplier read) { this.name = name; this.read = read; }
+    }
+
+    static final class Value {
+        static final Value NONE = new Value(Double.NaN, "");
+        final double v;
+        final String source;
+
+        Value(double v, String source) { this.v = v; this.source = source; }
+
+        boolean known() { return Double.isFinite(v); }
+    }
+
+    static final int GEAR_SELECTION = 0x11400400, CURRENT_GEAR = 0x11400401, GEAR_PARK = 4;
+    static final int PERF_ODOMETER = 0x11600204, PERF_VEHICLE_SPEED = 0x11600207, EV_BATTERY_LEVEL = 0x11600309;
+    static final int TYPE_CHARGING_ENDURANCE_MILEAGE = 0x2160730F; // E245 vendor: the full-charge range, as TarSoc1
+
+    private static final Map<Q, List<Source>> CHAIN = new EnumMap<>(Q.class);
+
+    static {
+        put(Q.ENERGY_LEFT,
+                new Source("CAN 0x286 HvBattEgyAvlDcha1", () -> {
+                    PackEnergy.Reading r = PackEnergy.latest();
+                    return r != null && r.fresh(System.currentTimeMillis()) ? r.leftWh : Double.NaN;
+                }),
+                // the Galaxy E5 keeps it at 0: a zero with charge in the pack means "not reported"
+                new Source("VHAL EV_BATTERY_LEVEL", () -> positive(vhalFloat(EV_BATTERY_LEVEL, 1))));
+        put(Q.USABLE,
+                new Source("CAN 0x286 + 0x298", () -> {
+                    PackEnergy.Reading r = PackEnergy.latest();
+                    return r != null && r.fresh(System.currentTimeMillis()) ? r.usableWh() : Double.NaN;
+                }),
+                new Source("CAN, last seen", () -> positive(VehicleProfile.usableWh())));
+        put(Q.GEAR,
+                new Source("VHAL GEAR_SELECTION", () -> vhalInt(GEAR_SELECTION)),
+                new Source("VHAL CURRENT_GEAR", () -> vhalInt(CURRENT_GEAR)));
+        put(Q.SPEED, new Source("VHAL PERF_VEHICLE_SPEED (m/s)", () -> Math.abs(vhalFloat(PERF_VEHICLE_SPEED, 3.6))));
+        put(Q.ODOMETER, new Source("VHAL PERF_ODOMETER", () -> Math.floor(vhalFloat(PERF_ODOMETER, 1))));
+        put(Q.RANGE_RATED, new Source("APVP DstEstimdToEmptyForDrvgElecPred", () -> apvp(ApvpBatteryStream.RATED_REMAIN, 0, 2000)));
+        put(Q.RANGE_MODE, new Source("APVP ShowTypOfDTESet", () -> apvp(ApvpBatteryStream.RANGE_MODE, 1, 2)));
+        put(Q.FULL_RANGE,
+                new Source("APVP DstEstimdToEmptyForTarSoc1", () -> apvp(ApvpBatteryStream.FULL_RANGE, 1, 2000)),
+                new Source("VHAL TYPE_CHARGING_ENDURANCE_MILEAGE", () -> positive(vhalFloat(TYPE_CHARGING_ENDURANCE_MILEAGE, 1))));
+    }
+
+    private CarSignals() { }
+
+    private static void put(Q q, Source... sources) { CHAIN.put(q, Collections.unmodifiableList(Arrays.asList(sources))); }
+
+    /** The first source with a value, or NONE. */
+    static Value get(Q q) {
+        for (Source s : sources(q)) {
+            double v;
+            try { v = s.read.getAsDouble(); } catch (RuntimeException e) { v = Double.NaN; }
+            if (Double.isFinite(v)) return new Value(v, s.name);
+        }
+        return Value.NONE;
+    }
+
+    static double value(Q q) { return get(q).v; }
+
+    static List<Source> sources(Q q) {
+        List<Source> list = CHAIN.get(q);
+        return list == null ? new ArrayList<>() : list;
+    }
+
+    /** Parked: the gear says Park; unknown gear is not parked (callers treat it as "unknown"). */
+    static boolean parked(double gear) { return gear == GEAR_PARK; }
+
+    /** m/s from VHAL to km/h. */
+    static double kmh(double metresPerSecond) { return metresPerSecond * 3.6; }
+
+    private static double positive(double v) { return v > 0 ? v : Double.NaN; }
+
+    private static double vhalFloat(int id, double scale) {
+        Float f = VhalStream.floats().get(id);
+        return f == null || !Float.isFinite(f) ? Double.NaN : f * scale;
+    }
+
+    private static double vhalInt(int id) {
+        Integer i = VhalStream.ints().get(id);
+        return i == null ? Double.NaN : i;
+    }
+
+    private static double apvp(int key, double lo, double hi) {
+        VehicleBatteryReader r = BatteryDataHub.reader();
+        Double v = r == null ? null : r.apvpValue(key, lo, hi);
+        return v == null ? Double.NaN : v;
+    }
+
+    /** {"ENERGY_LEFT":"CAN 0x286 …", …}: which source each quantity uses right now ("" when none), for Settings. */
+    static String sourcesJson() {
+        StringBuilder b = new StringBuilder("{");
+        for (Q q : Q.values()) {
+            if (b.length() > 1) b.append(',');
+            b.append('"').append(q.name()).append("\":\"").append(get(q).source).append('"');
+        }
+        return b.append('}').toString();
+    }
+}

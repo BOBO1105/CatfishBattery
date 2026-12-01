@@ -202,6 +202,9 @@ public final class BatteryLogger {
         catch (Throwable t) { Log.w(TAG, "Battery sample failed", t); }
     }
 
+    /** Driving / parking energy (the Energy page), fed from every live sample; null in tests that do not need it. */
+    volatile EnergyLedger ledger;
+
     synchronized void sample(VehicleBatteryReader.Snapshot s, long ts) {
         boolean live = s != null && s.streamConnected;
         String plug = live ? plugType(s.dcChargeKw, s.flowJson) : null;
@@ -216,6 +219,17 @@ public final class BatteryLogger {
             catch (Throwable t) { Log.w(TAG, "Battery log write failed", t); }
             last = new double[]{ts, unbox(s.soc), unbox(s.energyWh)};
             lastPlug = plug;
+            EnergyLedger l = ledger;
+            if (l != null) {
+                try {
+                    // the pack SOC (HvBattSoc first); the energy left only from the car / BMS, never an estimate
+                    double soc = unbox(s.soc);
+                    VehicleProfile.observeRatedRemain(soc, CarSignals.value(CarSignals.Q.RANGE_RATED), ts);
+                    l.sample(new EnergyLedger.Sample(ts, CarSignals.value(CarSignals.Q.GEAR), CarSignals.value(CarSignals.Q.SPEED),
+                            CarSignals.value(CarSignals.Q.ODOMETER), unbox(s.battPowerKw), unbox(s.cabinThermW), unbox(s.battThermW),
+                            unbox(s.energyWh), soc, CarSignals.value(CarSignals.Q.RANGE_RATED), charging));
+                } catch (RuntimeException e) { Log.w(TAG, "Energy ledger sample failed", e); }
+            }
         }
         autoReset(ts);
         addPower(ts, live ? s.battPowerKw : null, plug != null);

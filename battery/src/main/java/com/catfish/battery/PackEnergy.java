@@ -18,7 +18,7 @@ import java.util.function.Supplier;
 
 /**
  * The BMS's own energy figures, read from the head unit's canspi CAN snapshot (subscribe-only MQTT, 127.0.0.1:1883)
- * every 30 s. The Galaxy E5's BECM sends them on PropulsionCAN, but the head unit does not map them to APVP or VHAL
+ * every 60 s. The Galaxy E5's BECM sends them on PropulsionCAN, but the head unit does not map them to APVP or VHAL
  * (both read 0): on the car, 2026-12-01, 0x286 HvBattEgyAvlDcha1 = 26,220 Wh and 0x298 HvBattEgyAvlChrg1 = 16,980 Wh
  * at BMS SOC 60.85 %, so the present window is 43,200 Wh and 26,220 / 43,200 = 60.7 % matches the SOC; 0x293
  * HvBattEgyCdn (SOH) read 95.5 %.
@@ -28,7 +28,8 @@ import java.util.function.Supplier;
  */
 final class PackEnergy {
     private static final String TAG = "CatfishEnergy";
-    static final long POLL_S = 30, FRESH_MS = 120_000L;
+    // once a minute: the value moves slowly and each poll is a broker connection; fresh for two polls
+    static final long POLL_S = 60, FRESH_MS = 150_000L;
     /** At most one history row per 6 h: an app restart in the same park must not add a second point. */
     static final long MIN_GAP_MS = 6 * 3_600_000L;
     private static final String HEADER = "ts,usable_wh,soc";

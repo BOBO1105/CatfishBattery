@@ -469,20 +469,58 @@ final class PackSchematicView extends View {
         }
     }
 
+    private static final String[] RANGE_VIEW_NAMES = {"Rated","Dynamic","Real"};
+    private static final String RANGE_VIEW_KEY = "rangeView";
+    /** The driver's pick (SchematicData.RANGE_*_VIEW), -1 = follow the car's display mode. Kept in the app only. */
+    private int rangeView = -2;
+    private final RectF[] rangeSegments = {new RectF(),new RectF(),new RectF()};
+
+    private int rangeView() {
+        if (rangeView == -2) rangeView = getContext().getSharedPreferences("battery_ui",Context.MODE_PRIVATE).getInt(RANGE_VIEW_KEY,-1);
+        return rangeView >= 0 && rangeView < 3 ? rangeView : data.rangeAuto;
+    }
+
+    private void pickRangeView(int view) {
+        rangeView = view;
+        getContext().getSharedPreferences("battery_ui",Context.MODE_PRIVATE).edit().putInt(RANGE_VIEW_KEY,view).apply();
+        announceForAccessibility(I18n.t(RANGE_VIEW_NAMES[view]));
+        invalidate();
+    }
+
     private void drawRangePage(Canvas c) {
         float l = SWIPE_L, t = SWIPE_T, r = SWIPE_R, b = SWIPE_B;
-        // the car's range display mode (dynamic / rated) with its full-charge range, beside the title
-        if (!data.rangeTag.isEmpty()) pill(c,data.rangeTag,r-16,t+26,tone(NIGHT_ACCENT,palette.accent),true);
+        int view = rangeView(), accent = tone(NIGHT_ACCENT,palette.accent);
+        // rated / dynamic / real: tap to switch; the dot marks the one the car itself shows
+        float x = r - 16;
+        for (int i = 2; i >= 0; i--) {
+            String name = I18n.t(RANGE_VIEW_NAMES[i]);
+            float w = measure(name,12,BOLD) + 18;
+            RectF seg = rangeSegments[i];
+            seg.set(x - w,t + 11,x,t + 33);
+            boolean on = i == view;
+            round(c,seg.left,seg.top,seg.right,seg.bottom,11,on ? (accent & 0xffffff) | tone(0x33000000,0x24000000) : 0,
+                    on ? accent : tone(0x384cc9f0,palette.line));
+            label(c,name,seg.centerX(),seg.bottom - 7,12,on ? accent : muted(),BOLD,Paint.Align.CENTER);
+            if (i == data.rangeAuto && i != SchematicData.RANGE_REAL_VIEW) {
+                fill(accent);
+                c.drawCircle(seg.right - 4,seg.top + 4,2.2f,paint);
+            }
+            x = seg.left - 4;
+        }
+        label(c,data.rangeNotes[view],l + 16,t + 46,11,muted(),NORMAL,Paint.Align.LEFT);
         Typeface big = palette.night ? LIGHT : BOLD;
-        label(c,data.rangeKm,l+16,b-14,38,ink(),big,Paint.Align.LEFT);
-        label(c,"km",l+22+measure(data.rangeKm,38,big),b-15,16,muted(),NORMAL,Paint.Align.LEFT);
+        String value = data.rangeValues[view];
+        boolean number = value.matches("[\u2248 0-9]+");
+        float size = number ? 38 : 26;
+        label(c,value,l+16,b-14,size,ink(),big,Paint.Align.LEFT);
+        if (number) label(c,"km",l+22+measure(value,size,big),b-15,16,muted(),NORMAL,Paint.Align.LEFT);
         float sx = l + 190;
         round(c,sx-14,t+44,sx-12.5f,b-10,0,tone(0x214cc9f0,palette.line),0);
         label(c,I18n.t("Energy left"),sx,t+56,13,muted(),NORMAL,Paint.Align.LEFT);
         value(c,data.energyLeft,r-16,t+56);
         round(c,sx,b-26,r-16,b-22,2,track(),0);
         if (Double.isFinite(data.energyShare)) {
-            round(c,sx,b-26,sx+(r-16-sx)*(float) Math.min(1,data.energyShare),b-22,2,tone(NIGHT_ACCENT,palette.accent),0);
+            round(c,sx,b-26,sx+(r-16-sx)*(float) Math.min(1,data.energyShare),b-22,2,accent,0);
         }
         label(c,data.energyNote,sx,b-8,12,muted(),NORMAL,Paint.Align.LEFT);
     }
@@ -711,6 +749,18 @@ final class PackSchematicView extends View {
                 Fit fit = fit(getWidth(),getHeight());
                 if (swiping) {
                     swiping = false;
+                    int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                    float ux = fit.designX(event.getX()), uy = fit.designY(event.getY());
+                    if (pager.page() == 0 && Math.hypot(event.getX()-downX,event.getY()-downY) <= slop) {
+                        for (int i = 0; i < rangeSegments.length; i++) {
+                            RectF seg = rangeSegments[i];
+                            if (ux >= seg.left - 4 && ux <= seg.right + 4 && uy >= seg.top - 8 && uy <= seg.bottom + 8) {
+                                pager.up(fit.designX(downX),event.getEventTime()); // springs back, no page turn
+                                pickRangeView(i);
+                                return true;
+                            }
+                        }
+                    }
                     pager.up(fit.designX(event.getX()),event.getEventTime());
                     postInvalidateOnAnimation();
                     return true;
