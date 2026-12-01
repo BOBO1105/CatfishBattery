@@ -27,12 +27,32 @@ public class SchematicGeometryTest {
         assertEquals(119,SchematicGeometry.solids().size());
         assertEquals(119,SchematicGeometry.solids().stream().map(SchematicGeometry.Box::cell).distinct().count());
 
+        // cell 1 is P1's back-left tile: plan (67, 5), 14.4 x 16.8 for 118 cells (rows of 8 8 7 7)
         SchematicGeometry.Box first = SchematicGeometry.solids().stream().filter(b -> b.cell() == 1).findFirst().get();
-        assertEquals(231.2f,first.top().a().x(),.01f);
+        assertEquals(242.2f,first.top().a().x(),.01f);
         assertEquals(236.11f,first.top().a().y(),.01f);
-        SchematicGeometry.Point center = SchematicGeometry.iso(64,43,44);
+        SchematicGeometry.Point center = SchematicGeometry.iso(74,13,44);
         assertTrue(first.top().contains(center.x(),center.y()));
-        assertFalse(first.top().contains(center.x()+15,center.y()));
+        assertFalse(first.top().contains(center.x()+25,center.y()));
+    }
+
+    @Test public void tilesEveryCellOnceInsideItsModule() {
+        for (int cells : new int[]{112,116,118,134}) {
+            float[][] tiles = SchematicGeometry.tiles(cells);
+            int[] start = VehicleProfile.moduleStarts(cells), size = VehicleProfile.modules(cells);
+            for (int i = 0; i < cells; i++) {
+                float[] t = tiles[i];
+                assertEquals(i + 1,(int) t[0]);
+                int m = (int) t[1];
+                assertTrue(i + 1 >= start[m] && i + 1 < start[m] + size[m]);
+                float[] at = SchematicGeometry.MODULE_AT[m];
+                assertTrue(t[2] >= at[0] && t[2] + t[4] <= at[0] + SchematicGeometry.MODULE_W + .01f);
+                assertTrue(t[3] >= at[1] && t[3] + t[5] <= at[1] + SchematicGeometry.MODULE_H + .01f);
+                assertTrue(t[4] > 10 && t[5] > 10);
+            }
+        }
+        assertEquals(4,SchematicGeometry.tileRows(29));
+        assertEquals(4,SchematicGeometry.tileRows(34));
     }
 
     @Test public void keepsTheSensorAnchorsWithTheOwnersPortOrder() {

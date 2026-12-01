@@ -43,8 +43,11 @@ final class PackSchematicView extends View {
             new float[]{0,.6f,1},Shader.TileMode.CLAMP);
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final List<DrawableBox> solids = new ArrayList<>();
-    private final DrawableBox base = new DrawableBox(box(0,-6,-6,0,372,192,12));
     private final DrawableBox[] cells = new DrawableBox[VehicleProfile.MAX_CELLS];
+    private final Prism[] tiles = new Prism[VehicleProfile.MAX_CELLS];
+    private final int[] tileModule = new int[VehicleProfile.MAX_CELLS];
+    private int[] tileOrder = new int[0]; // cell indexes back to front (plan y - x ascending)
+    private DrawableBox bms;
     private int cellCount = -1;
     private final List<DrawableSensor> sensors = new ArrayList<>();
     private final Path[] flows = new Path[FLOW_KEYS.length];
@@ -68,13 +71,17 @@ final class PackSchematicView extends View {
     private final Path bmsGlint = polyline(new float[]{iso(0,0,54).x(),iso(0,0,54).y(),iso(54,0,54).x(),iso(54,0,54).y(),
             iso(54,180,54).x(),iso(54,180,54).y()});
     private SchematicData data = new SchematicData(null);
-    // 2026-12 polish (owner asked for the EnergyFlow look, no layout change): a chamfered, lit rim on the tray, a neon
-    // outline and a glass sheen on each module's top. Module origins and sizes mirror SchematicGeometry.solids().
-    private static final float[][] MODULE_AT = {{62,0},{216,0},{62,94},{216,94}};
-    private static final float MODULE_W = 146, MODULE_H = 86, MODULE_TOP = 44;
-    private final Path[] moduleTops = new Path[MODULE_AT.length];
-    private final Shader[] moduleSheen = new Shader[MODULE_AT.length];
-    private final Path trayRim = chamfer(-2,-2,362,182,14,12);
+    // Pack redesign (2026-12, owner asked for EnergyFlow's battery): a chamfered metal tray with a recessed well and
+    // clips, four module casings with a lit rim, and every cell a chamfered tile in a grid (SchematicGeometry.tiles),
+    // neon on a dark well at night, frosted mint on a teal well by day. Anchors, wires and the bus bars are unchanged.
+    private final Prism tray = new Prism(oct(-6,-6,372,192,16),0,12);
+    private final Path trayWell = new Prism(oct(3,3,354,174,10),12,12).top;
+    private final Path trayRim = tray.top;
+    private final Prism[] casings = new Prism[MODULE_AT.length];
+    private final Path[] caseRims = new Path[MODULE_AT.length];
+    private final Path clips = new Path();
+    // back to front: P4 (back-right), P1, P3, P2 (front-left); the BMS block is drawn after them
+    private static final int[] MODULE_ORDER = {3,0,2,1};
     private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
     // cell lift (CellMotion): targets are rebuilt in setData/setNight, never in onDraw
     private final CellMotion motion = new CellMotion(VehicleProfile.MAX_CELLS, ValueAnimator.areAnimatorsEnabled());
@@ -97,15 +104,12 @@ final class PackSchematicView extends View {
         floorGlow.setLocalMatrix(glow);
         buildSolids(data.cellCount);
         for (int m = 0; m < MODULE_AT.length; m++) {
-            float x = MODULE_AT[m][0], y = MODULE_AT[m][1];
-            Point a = iso(x,y,MODULE_TOP), b = iso(x+MODULE_W,y,MODULE_TOP), c = iso(x+MODULE_W,y+MODULE_H,MODULE_TOP),
-                    d = iso(x,y+MODULE_H,MODULE_TOP);
-            moduleTops[m] = polyline(new float[]{a.x(),a.y(),b.x(),b.y(),c.x(),c.y(),d.x(),d.y()});
-            moduleTops[m].close();
-            // light from the back-left corner towards the front-right one
-            moduleSheen[m] = new LinearGradient(a.x(),a.y(),c.x(),c.y(),new int[]{0x40ffffff,0x0dffffff,0x00ffffff},
-                    new float[]{0,.45f,1},Shader.TileMode.CLAMP);
+            casings[m] = new Prism(oct(MODULE_AT[m][0],MODULE_AT[m][1],MODULE_W,MODULE_H,6),12,CASE_TOP);
+            caseRims[m] = casings[m].top;
         }
+        // clips on the tray frame, like the latches round EnergyFlow's pack
+        for (float x : new float[]{60,180,300}) { clip(x,-3,12); clip(x,183,12); }
+        for (float y : new float[]{50,130}) { clip(-3,y,12); clip(363,y,12); }
         this.glow.setStyle(Paint.Style.STROKE);
         this.glow.setStrokeJoin(Paint.Join.ROUND);
         this.glow.setMaskFilter(new BlurMaskFilter(7,BlurMaskFilter.Blur.NORMAL));
@@ -125,11 +129,23 @@ final class PackSchematicView extends View {
         cellCount = count;
         solids.clear();
         java.util.Arrays.fill(cells,null);
+        java.util.Arrays.fill(tiles,null);
         for (Box box : solids(count)) {
             DrawableBox drawable = new DrawableBox(box);
             solids.add(drawable);
             if (box.cell() > 0) cells[box.cell() - 1] = drawable;
+            else bms = drawable;
         }
+        for (float[] t : SchematicGeometry.tiles(count)) {
+            int i = (int) t[0] - 1;
+            float cut = Math.min(t[4],t[5]) * .12f;
+            tiles[i] = new Prism(oct(t[2],t[3],t[4],t[5],cut),TILE_Z,TILE_TOP);
+            tileModule[i] = (int) t[1];
+        }
+        float[][] plan = SchematicGeometry.tiles(count);
+        tileOrder = java.util.stream.IntStream.range(0,count).boxed()
+                .sorted(java.util.Comparator.comparingDouble(i -> plan[i][3] + plan[i][5] / 2 - plan[i][2] - plan[i][4] / 2))
+                .mapToInt(Integer::intValue).toArray();
         if (selected != null && selected.cell > count) selected = null;
     }
 
@@ -164,56 +180,7 @@ final class PackSchematicView extends View {
         pager.step(now);
         drawSystem(canvas);
         drawSwipeCard(canvas);
-        // glass pack: floor reflection, tray and BMS framed like the cards, translucent cells with a rim
-        int edge = tone(0x664cc9f0,0xff9fb2c6), glint = tone(0xffe3eef7,0xffffffff);
-        canvas.save();
-        canvas.translate(floor.x(),floor.y()+12);
-        canvas.rotate(-29);
-        paint.setShader(floorGlow);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setAlpha(palette.night ? 255 : 120);
-        canvas.drawOval(-232,-24,232,24,paint);
-        paint.setShader(null);
-        canvas.restore();
-        int tray = tone(0xff141a24,0xffc9d7e5);
-        drawBox(canvas,base,tray,tone(0xff06101a,0xff93a7bd),shade(tray,.7f),edge,.85f);
-        drawTrayRim(canvas);
-        for (DrawableBox box : solids) {
-            if (box.geometry.cell() == 0) {
-                drawBox(canvas,box,tone(0xff2a3446,0xffe7eff7),tone(0xff191f2b,0xffbbccdc),
-                        tone(0xff111621,0xffa9bdd2),edge,.85f);
-                stroke(canvas,bmsGlint,(glint & 0xffffff) | 0x77000000,.85f);
-            } else {
-                int i = box.geometry.cell()-1;
-                boolean waiting = data.cellBands[i] == SchematicReadings.Band.WAIT && !palette.night;
-                int color = motion.color(i);
-                float lift = motion.offset(i,now);
-                if (lift > .3f) { // the empty slot it rose from, tinted red under a danger cell
-                    fill(dangers[i] ? (palette.danger & 0xffffff) | 0x55000000 : tone(0x99000000,0x40000000));
-                    canvas.drawPath(box.paths[2],paint);
-                }
-                canvas.save();
-                canvas.translate(0,-lift*1.25f); // iso(): one unit of height is 1.25 design px up
-                boolean calm = waiting || data.cellBands[i] == SchematicReadings.Band.GOOD
-                        || data.cellBands[i] == SchematicReadings.Band.WAIT;
-                fill(shade(color,.72f));
-                paint.setAlpha(153);
-                canvas.drawPath(box.paths[0],paint);
-                fill(shade(color,.54f));
-                paint.setAlpha(199);
-                canvas.drawPath(box.paths[1],paint);
-                fill(color);
-                paint.setAlpha(calm ? 170 : 240);
-                canvas.drawPath(box.paths[2],paint);
-                stroke(canvas,box.paths[2],calm ? (glint & 0xffffff) | 0x55000000 : color,.55f);
-                canvas.restore();
-            }
-        }
-        drawModuleRims(canvas);
-        stroke(canvas,busPositive,edge,7);
-        stroke(canvas,busPositive,0xfff2616b,4);
-        stroke(canvas,busNegative,edge,7);
-        stroke(canvas,busNegative,tone(0xff2a3142,0xff3e5062),4);
+        drawPack(canvas,now);
         for (DrawableSensor drawable : sensors) {
             Sensor sensor = drawable.sensor;
             int n = sensor.number();
@@ -229,50 +196,118 @@ final class PackSchematicView extends View {
         if (motion.moving() || motion.hovering() || pager.moving() || pager.dragging()) postInvalidateOnAnimation();
     }
 
-    /** The tray's chamfered top rim: a soft glow (cyan at night, steel by day) under a crisp line. */
-    private void drawTrayRim(Canvas c) {
-        int rim = tone(0xff4cc9f0,0xff7f97b0);
-        glow.setColor((rim & 0xffffff) | tone(0x8c000000,0x55000000));
-        glow.setStrokeWidth(5);
-        c.drawPath(trayRim,glow);
-        stroke(c,trayRim,(rim & 0xffffff) | tone(0xcc000000,0xb3000000),1.4f);
-    }
-
     /**
-     * Each module's top: a glass sheen over the cells and a lit outline, green while the module's cells read and grey
-     * while waiting. Night glows like a neon tray; day stays a clean white rim.
+     * The pack, back to front: floor shadow, tray with its well and clips, then per module (back first) the casing and
+     * its cell tiles, then the BMS block and the bus bars. Cells keep their lift (CellMotion) and band colours.
      */
-    private void drawModuleRims(Canvas c) {
+    private void drawPack(Canvas canvas,long now) {
+        int edge = tone(0x664cc9f0,0xff9fb2c6), glint = tone(0xffe3eef7,0xffffffff);
+        canvas.save();
+        canvas.translate(floor.x(),floor.y()+12);
+        canvas.rotate(-29);
+        paint.setShader(floorGlow);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setAlpha(palette.night ? 255 : 120);
+        canvas.drawOval(-232,-24,232,24,paint);
+        paint.setShader(null);
+        canvas.restore();
+
+        // tray: brushed frame, a darker recessed well, latches on the frame, a thin lit rim
+        int frame = tone(0xff1d2732,0xffe8eef4), frameEdge = tone(0xff3d4e60,0xffaebdcc);
+        tray.draw(canvas,tone(0xff19222d,0xffc9d5e0),frame,frameEdge,.9f);
+        fill(tone(0xff080d13,0xffd3dee7));
+        canvas.drawPath(trayWell,paint);
+        stroke(canvas,trayWell,tone(0xff2b3a49,0xffb9c8d5),.8f);
+        fill(tone(0xff2f3e4d,0xffc3d0dc));
+        canvas.drawPath(clips,paint);
+        int rim = tone(0xff4cc9f0,0xff8aa3ba);
+        if (palette.night) {
+            glow.setColor((rim & 0xffffff) | 0x59000000);
+            glow.setStrokeWidth(4);
+            canvas.drawPath(trayRim,glow);
+        }
+        stroke(canvas,trayRim,(rim & 0xffffff) | tone(0x99000000,0xb3000000),1.1f);
+
         boolean any = false;
         for (SchematicReadings.Band band : data.cellBands) any |= band != SchematicReadings.Band.WAIT;
         int lit = any ? tone(0xff3ee07f,0xffffffff) : tone(0xff4a5a6e,0xffffffff);
-        for (int m = 0; m < moduleTops.length; m++) {
-            paint.setShader(moduleSheen[m]);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setAlpha(palette.night ? 150 : 255);
-            c.drawPath(moduleTops[m],paint);
-            paint.setShader(null);
+        for (int m : MODULE_ORDER) {
+            casings[m].draw(canvas,tone(0xff0f1c17,0xffd2e6dd),tone(0xff030907,any ? 0xff7fa898 : 0xffaebccb),0,0);
             if (palette.night && any) {
-                glow.setColor((lit & 0xffffff) | 0x73000000);
+                glow.setColor((lit & 0xffffff) | 0x66000000);
                 glow.setStrokeWidth(4);
-                c.drawPath(moduleTops[m],glow);
+                canvas.drawPath(caseRims[m],glow);
             }
-            stroke(c,moduleTops[m],(lit & 0xffffff) | tone(any ? 0xd9000000 : 0x80000000,0xcc000000),palette.night ? 1.3f : 1.6f);
+            stroke(canvas,caseRims[m],(lit & 0xffffff) | tone(any ? 0xb3000000 : 0x80000000,0xe6000000),palette.night ? 1.1f : 1.5f);
+            for (int i : tileOrder) if (tileModule[i] == m) drawTile(canvas,i,now);
         }
+
+        if (bms != null) {
+            drawBox(canvas,bms,tone(0xff2a3446,0xffe7eff7),tone(0xff191f2b,0xffbbccdc),tone(0xff111621,0xffa9bdd2),edge,.85f);
+            stroke(canvas,bmsGlint,(glint & 0xffffff) | 0x77000000,.85f);
+        }
+        stroke(canvas,busPositive,edge,7);
+        if (palette.night) {
+            glow.setColor(0x80f2616b);
+            glow.setStrokeWidth(6);
+            canvas.drawPath(busPositive,glow);
+        }
+        stroke(canvas,busPositive,0xfff2616b,4);
+        stroke(canvas,busNegative,edge,7);
+        stroke(canvas,busNegative,tone(0xff2a3142,0xff3e5062),4);
     }
 
-    /** A rectangle in plan with cut corners, at height z, as an iso outline. */
-    private static Path chamfer(float x0, float y0, float x1, float y1, float cut, float z) {
-        float[][] plan = {{x0+cut,y0},{x1-cut,y0},{x1,y0+cut},{x1,y1-cut},{x1-cut,y1},{x0+cut,y1},{x0,y1-cut},{x0,y0+cut}};
-        float[] xy = new float[plan.length*2];
-        for (int i = 0; i < plan.length; i++) {
-            Point p = iso(plan[i][0],plan[i][1],z);
-            xy[2*i] = p.x();
-            xy[2*i+1] = p.y();
+    /**
+     * One cell tile. Night: a dark face lit by its band colour, a neon edge and a soft halo, so the gaps glow like
+     * EnergyFlow's grid. Day: frosted tile in a pale tint of the band colour with a crisp edge. Warn and danger tiles
+     * fill brighter in both themes; a lifted tile leaves its dark slot behind.
+     */
+    private void drawTile(Canvas c,int i,long now) {
+        Prism t = tiles[i];
+        SchematicReadings.Band band = i < data.cellBands.length ? data.cellBands[i] : SchematicReadings.Band.WAIT;
+        boolean calm = band == SchematicReadings.Band.GOOD || band == SchematicReadings.Band.WAIT;
+        int color = motion.color(i);
+        float lift = motion.offset(i,now);
+        if (lift > .3f) {
+            fill(dangers[i] ? (palette.danger & 0xffffff) | 0x66000000 : tone(0xcc000000,0x40000000));
+            c.drawPath(t.foot,paint);
         }
-        Path path = polyline(xy);
-        path.close();
-        return path;
+        c.save();
+        c.translate(0,-lift*1.25f); // iso(): one unit of height is 1.25 design px up
+        if (palette.night) {
+            int face = mix(color,0xff04100a,calm ? .74f : .45f);
+            t.drawWalls(c,mix(color,0xff04100a,.6f));
+            fill(face);
+            c.drawPath(t.top,paint);
+            stroke(c,t.top,(color & 0xffffff) | 0x33000000,3.6f);
+            stroke(c,t.top,(color & 0xffffff) | 0xff000000,1.1f);
+        } else {
+            t.drawWalls(c,mix(color,0xffffffff,calm ? .45f : .2f));
+            fill(mix(color,0xffffffff,calm ? .74f : .45f));
+            c.drawPath(t.top,paint);
+            stroke(c,t.top,mix(color,0xff1d4f3f,.3f) & 0xe6ffffff,.9f);
+        }
+        c.restore();
+    }
+
+    /** a blended towards b by k (0: a, 1: b), opaque. */
+    private static int mix(int a,int b,float k) {
+        int r = Math.round(((a >> 16) & 255) * (1-k) + ((b >> 16) & 255) * k);
+        int g = Math.round(((a >> 8) & 255) * (1-k) + ((b >> 8) & 255) * k);
+        int bl = Math.round((a & 255) * (1-k) + (b & 255) * k);
+        return 0xff000000 | (r << 16) | (g << 8) | bl;
+    }
+
+    /** A latch on the tray frame: a small raised block centred on (x, y). */
+    private void clip(float x,float y,float z) {
+        Path p = new Prism(oct(x-7,y-2.5f,14,5,1.2f),z,z+1.5f).top;
+        clips.addPath(p);
+    }
+
+    /** A w x h rectangle in plan with its corners cut by {@code cut}, clockwise from the back edge. */
+    private static float[][] oct(float x,float y,float w,float h,float cut) {
+        float x1 = x + w, y1 = y + h;
+        return new float[][]{{x+cut,y},{x1-cut,y},{x1,y+cut},{x1,y1-cut},{x1-cut,y1},{x+cut,y1},{x,y1-cut},{x,y+cut}};
     }
 
     /** New lift and colour targets from the current readings; the ripple starts at the most deviating cell. */
@@ -852,6 +887,67 @@ final class PackSchematicView extends View {
                 paths[i].computeBounds(faceBounds[i],true);
                 bounds.union(faceBounds[i]);
             }
+        }
+    }
+
+    /**
+     * A convex plan polygon extruded from z0 to z1 in iso: its top, its footprint and the walls that face the viewer
+     * (outward normal with ny > nx), each with a shade from its direction: .72 for a left wall, .54 for a front one.
+     */
+    private final class Prism {
+        final Path top, foot;
+        final Path[] walls;
+        final float[] shades;
+
+        Prism(float[][] plan,float z0,float z1) {
+            top = ring(plan,z1);
+            foot = ring(plan,z0);
+            List<Path> w = new ArrayList<>();
+            List<Float> k = new ArrayList<>();
+            for (int i = 0; i < plan.length && z1 > z0; i++) {
+                float[] p = plan[i], q = plan[(i + 1) % plan.length];
+                float nx = q[1] - p[1], ny = p[0] - q[0], len = (float) Math.hypot(nx,ny);
+                if (len < 1e-3f || ny - nx <= 1e-3f) continue;
+                nx /= len;
+                ny /= len;
+                Point a = iso(p[0],p[1],z1), b = iso(q[0],q[1],z1), c = iso(q[0],q[1],z0), d = iso(p[0],p[1],z0);
+                Path path = polyline(new float[]{a.x(),a.y(),b.x(),b.y(),c.x(),c.y(),d.x(),d.y()});
+                path.close();
+                w.add(path);
+                k.add(.63f + .09f * (-nx - ny));
+            }
+            walls = w.toArray(new Path[0]);
+            shades = new float[k.size()];
+            for (int i = 0; i < shades.length; i++) shades[i] = k.get(i);
+        }
+
+        void drawWalls(Canvas c,int color) {
+            for (int i = 0; i < walls.length; i++) {
+                float k = shades[i] / .72f * .8f; // left wall .8, front wall .6
+                fill(shade(color,palette.night ? k : 1 - (1 - k) * .5f)); // day walls stay frosted
+                c.drawPath(walls[i],paint);
+            }
+        }
+
+        /** Walls shaded from {@code wall}, the top filled with {@code topColor}; edge 0 draws no outline. */
+        void draw(Canvas c,int wall,int topColor,int edge,float width) {
+            drawWalls(c,wall);
+            if (edge != 0) for (Path p : walls) stroke(c,p,edge,width);
+            fill(topColor);
+            c.drawPath(top,paint);
+            if (edge != 0) stroke(c,top,edge,width);
+        }
+
+        private Path ring(float[][] plan,float z) {
+            float[] xy = new float[plan.length * 2];
+            for (int i = 0; i < plan.length; i++) {
+                Point p = iso(plan[i][0],plan[i][1],z);
+                xy[2*i] = p.x();
+                xy[2*i+1] = p.y();
+            }
+            Path path = polyline(xy);
+            path.close();
+            return path;
         }
     }
 

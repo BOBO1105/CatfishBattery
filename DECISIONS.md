@@ -223,3 +223,12 @@ Do not resolve signer mismatches by uninstalling or clearing data.
 - Owner request: Settings > Update is gone, with UpdateCheck, UpdateInstaller and LoopbackAdb. The app no longer reads
   the original author's GitHub releases and has no install path of its own; updates go through `adb install -r` as in
   the README. The charger price list (`charger-prices.json`) is still fetched read-only when online.
+
+## Pack drawing redesign (2026-12-01, 1.7.2)
+- Owner found the slab-and-stripe pack plain and asked for EnergyFlow's battery look. Same iso projection, tray plan,
+  module footprints, sensor anchors, bus bars and wires; new artwork: a chamfered tray with a recessed well and latches,
+  a chamfered casing per module with a lit rim, and each cell a flat chamfered tile in a grid
+  (SchematicGeometry.tiles: 4 rows per module for 28-34 cells, rows back to front, cells left to right).
+- Night: dark tiles lit by their band colour with a neon edge and halo. Day: frosted mint tiles on a teal well.
+  Warn and danger tiles fill brighter; lift, colours and touch targets work as before (tile tops stay at z 44).
+

@@ -131,21 +131,48 @@ public final class SchematicGeometry {
 
     static List<Box> solids() { return solids(118); }
 
+    // Modules in plan (2026-12 redesign, EnergyFlow look): P1 back-left, P4 back-right, P2 front-left, P3 front-right.
+    // Each is a casing (z 12..CASE_TOP) holding its cells as a grid of tiles (z TILE_Z..TILE_TOP); the sensor tags and
+    // the bus bars stay on the tile tops at z 44, as on the original drawing.
+    static final float[][] MODULE_AT = {{62,0},{62,94},{216,94},{216,0}}; // P1 P2 P3 P4
+    static final float MODULE_W = 146, MODULE_H = 86, CASE_TOP = 39, TILE_Z = 39, TILE_TOP = 44, TILE_PAD = 5, TILE_GAP = 3;
+
+    /** Grid rows for a module of n cells: tiles about as deep as they are wide (4 for 28-34 cells). */
+    static int tileRows(int n) {
+        return Math.max(1, Math.round((float) Math.sqrt(n * (MODULE_H - 2 * TILE_PAD) / (MODULE_W - 2 * TILE_PAD))));
+    }
+
     /**
-     * The BMS block and the cells in four modules: P1 back-left, P4 back-right, P2 front-left, P3 front-right. Cell
-     * ranges follow {@link VehicleProfile#modules(int)} (118 = 30 30 29 29, 116 = 29 x 4, 134 = 34 34 33 33); the
-     * module outlines stay where they are and the cells get narrower. Positions are illustrative.
+     * Each cell's tile in plan: {cell, module, x, y, w, h}. Rows run back to front and cells left to right in each row;
+     * a module whose cells do not fill the grid gives the first rows one more cell, so every row spans the module.
+     */
+    static float[][] tiles(int cells) {
+        int[] size = VehicleProfile.modules(cells), start = VehicleProfile.moduleStarts(cells);
+        float[][] out = new float[cells][];
+        for (int m = 0; m < 4; m++) {
+            int n = size[m], rows = tileRows(n), cell = start[m];
+            float pitchY = (MODULE_H - 2 * TILE_PAD + TILE_GAP) / rows;
+            for (int r = 0; r < rows; r++) {
+                int inRow = n / rows + (r < n % rows ? 1 : 0);
+                if (inRow == 0) continue;
+                float pitchX = (MODULE_W - 2 * TILE_PAD + TILE_GAP) / inRow;
+                for (int k = 0; k < inRow; k++, cell++) {
+                    out[cell - 1] = new float[]{cell, m, MODULE_AT[m][0] + TILE_PAD + k * pitchX,
+                            MODULE_AT[m][1] + TILE_PAD + r * pitchY, pitchX - TILE_GAP, pitchY - TILE_GAP};
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The BMS block and one tile per cell. Cell ranges per module follow {@link VehicleProfile#modules(int)} (118 =
+     * 30 30 29 29, 116 = 29 x 4, 134 = 34 34 33 33); positions are illustrative.
      */
     static List<Box> solids(int cells) {
         List<Box> boxes = new ArrayList<>();
         boxes.add(box(0,0,0,12,54,180,42));
-        int[] size = VehicleProfile.modules(cells), start = VehicleProfile.moduleStarts(cells);
-        for (int[] module : new int[][]{{62,0,start[0],size[0]},{216,0,start[3],size[3]},{62,94,start[1],size[1]},{216,94,start[2],size[2]}}) {
-            float width = 146f / module[3];
-            for (int k = 0; k < module[3]; k++) {
-                boxes.add(box(module[2]+k,module[0]+k*width,module[1],12,width-.4f,86,32));
-            }
-        }
+        for (float[] t : tiles(cells)) boxes.add(box((int) t[0],t[2],t[3],TILE_Z,t[4],t[5],TILE_TOP-TILE_Z));
         boxes.sort(Comparator.comparingDouble(Box::depth));
         return List.copyOf(boxes);
     }
