@@ -471,6 +471,8 @@ final class PackSchematicView extends View {
 
     private void drawRangePage(Canvas c) {
         float l = SWIPE_L, t = SWIPE_T, r = SWIPE_R, b = SWIPE_B;
+        // the car's range display mode (dynamic / rated) with its full-charge range, beside the title
+        if (!data.rangeTag.isEmpty()) pill(c,data.rangeTag,r-16,t+26,tone(NIGHT_ACCENT,palette.accent),true);
         Typeface big = palette.night ? LIGHT : BOLD;
         label(c,data.rangeKm,l+16,b-14,38,ink(),big,Paint.Align.LEFT);
         label(c,"km",l+22+measure(data.rangeKm,38,big),b-15,16,muted(),NORMAL,Paint.Align.LEFT);

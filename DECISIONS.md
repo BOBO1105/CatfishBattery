@@ -244,3 +244,25 @@ Do not resolve signer mismatches by uninstalling or clearing data.
   property carries the rated range; "440 / 530 / 610 km" is only a name from the table (CarConfig 566 reads 39 / 40 /
   45 on the three packs but is undocumented, so it is not used).
 
+## Everything about the pack from the car (2026-12-01, 1.7.4)
+- Owner: read the pack values from the car instead of keeping them in the code. The known-pack table is gone:
+  cells (cell struct), Ah (HvBattCap), temperature sensors (HvBattCellTNr, else the highest multiplex number) and
+  the rated range (DstEstimdToEmptyForTarSoc1 while ShowTypOfDTESet = 1, kept in app prefs) all come from the car.
+  Energy = cells x Ah x 3.2 V (LFP nominal): 49.55 kWh for 116 x 133.5 Ah against the 49.52 published for the 440 km
+  Galaxy E5. Only Ah is reported, so a kWh figure needs some voltage; the BMS publishes no nominal voltage.
+- Energy left: the Galaxy E5 reports none (HvBattEgyAvlDcha1 and EV_BATTERY_LEVEL read 0 on the car, 2026-12-01, and
+  in every fleet log). Estimated as nominal energy x BMS SOC x 0.905: on the EX5, which reports it, the ratio read
+  0.86-0.94 (median 0.905) over 28 fleet readings of the 118-cell pack, so the estimate is good to about 5 %.
+- Range card: RANGE_REMAINING under the car's own display mode, tagged with that mode (ShowTypOfDTESet: rated /
+  dynamic) and the full-charge range under it (DstEstimdToEmptyForTarSoc1). Verified on the car: dynamic 390 km,
+  rated 440 km at 60 %; DstEstimdToEmptyForDrvgElecPred (269 km) is the rated-condition remaining range in both modes.
+  The energy centre keeps its own display setting; RANGE_REMAINING follows it.
+- ShowTypOfDTESet is a control signal the APVP stream never pushes (subscribed, no value in 60 s on the car), so it
+  is read with the read-only TransferServer/readSignal (id and name; by id alone the car answers NOT_FOUND) on connect
+  and every 30 s. Checked on the car: the card read "动态 · 满电 390 km", then "标称 · 满电 440 km" and the header
+  "银河 E5 · 440 km" once the mode was set to rated for 40 s (a test write, set back to dynamic afterwards).
+- Thresholds stay in the code (cell spread 2 / 8 mV, sensors 35 / 42 C, power bar 140 / 180 kW): the car only sends
+  flags (HvBattLowSOCIndcn, BattFltStsPrim, DischrgPwrExceedWarn, HvBattLimnIndcn), no numeric limits.
+- Removed: the pack table, the manual pack choice, BatteryLogger.WH_PER_SOC and EXPECTED_CELL_COUNT /
+  EXPECTED_CELL_TEMP_COUNT (sensor numbers up to 24 are accepted now).
+

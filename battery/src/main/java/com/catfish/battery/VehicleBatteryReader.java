@@ -75,8 +75,6 @@ public final class VehicleBatteryReader {
     /** Per-card freshness for the flow page: key -> property whose arrival time is reported as ageMs. */
     private static final String[] AGE_KEYS = {"pack", "motor", "cabin", "therm", "dcdc", "lv", "chg", "dc", "v2l", "relay"};
     private static final int[] AGE_IDS = {308282801, ISG_CURRENT_A, CABIN_THERM_W, BATT_THERM_W, DCDC_W, LV_BATTERY_V, 308282950, DC_CHARGE_KW, 308282944, 306185657};
-    public static final int EXPECTED_CELL_COUNT = 118;
-    public static final int EXPECTED_CELL_TEMP_COUNT = 12;
 
     private final Context context;
     private final LinkedHashMap<Integer, CellSample> cells = new LinkedHashMap<>();
@@ -252,15 +250,18 @@ public final class VehicleBatteryReader {
     }
 
     /**
-     * The car's pack energy (Wh); null when it does not report one. The Galaxy E5 keeps EV_BATTERY_LEVEL at 0.0 with
-     * any SOC (EVCC logs, 2026-11), so a zero with a SOC above 1 % means "not reported", never an empty pack.
+     * Energy left when the car reports none (Galaxy E5): cells x Ah x 3.2 V x SOC x 0.905 (VehicleProfile.USABLE),
+     * shown with "≈"; null without a SOC or before the BMS reported its cells and capacity.
      */
-    /** Usable energy left from the SOC and the pack the BMS reports (shown with "≈"); null without a SOC or a pack. */
     static Double estimatedEnergyWh(Double soc) {
-        if (soc == null || !Double.isFinite(VehicleProfile.energyKwh())) return null;
-        return VehicleProfile.whPerSoc() * soc;
+        double perSoc = VehicleProfile.whPerSoc();
+        return soc == null || !Double.isFinite(perSoc) ? null : perSoc * soc;
     }
 
+    /**
+     * The car's pack energy (Wh); null when it does not report one. The Galaxy E5 keeps EV_BATTERY_LEVEL at 0.0 with
+     * any SOC (EVCC logs and the car, 2026-12), so a zero with a SOC above 1 % means "not reported", never an empty pack.
+     */
     static Double packEnergy(Double wh, Double soc) {
         if (wh == null) return null;
         return wh <= 0 && (soc == null || soc > 1) ? null : wh;
@@ -279,7 +280,12 @@ public final class VehicleBatteryReader {
         double value = floating ? floatValue.doubleValue() : integerValue.doubleValue();
         if (Double.isFinite(value)) {
             if (propertyId == HV_BATT_CAP) VehicleProfile.observeCapacity(value);
+            if (propertyId == ApvpBatteryStream.SENSOR_COUNT) VehicleProfile.observeSensorCount((int) value);
             observedScalars.put(propertyId, value);
+            if (propertyId == ApvpBatteryStream.RANGE_MODE || propertyId == ApvpBatteryStream.FULL_RANGE) {
+                Double mode = observedScalars.get(ApvpBatteryStream.RANGE_MODE), full = observedScalars.get(ApvpBatteryStream.FULL_RANGE);
+                if (mode != null && full != null) VehicleProfile.observeFullRange(mode.intValue(), full);
+            }
             observedAtMs.put(propertyId, System.currentTimeMillis());
             if (loggedScalarProperties.add(propertyId))
                 Log.i(TAG, "Observed battery property " + propertyId + " = " + value);
@@ -302,7 +308,9 @@ public final class VehicleBatteryReader {
                 propertyId == CABIN_THERM_W || propertyId == BATT_THERM_W || propertyId == DCDC_W ||
                 propertyId == ISG_CURRENT_A || propertyId == ISG_VOLTAGE_V || propertyId == TOT_DRIVE_PWR ||
                 propertyId == BATT_CAP_ESTIMD || propertyId == HV_BATT_CAP || isFlowId(propertyId) ||
-                propertyId == ApvpBatteryStream.CELL_U_MAX || propertyId == ApvpBatteryStream.CELL_U_MIN;
+                propertyId == ApvpBatteryStream.CELL_U_MAX || propertyId == ApvpBatteryStream.CELL_U_MIN ||
+                propertyId == ApvpBatteryStream.SENSOR_COUNT || propertyId == ApvpBatteryStream.RANGE_MODE ||
+                propertyId == ApvpBatteryStream.FULL_RANGE;
     }
 
     private static boolean isFlowId(int propertyId) {
@@ -316,6 +324,9 @@ public final class VehicleBatteryReader {
         for (int i = 0; i < FLOW_IDS.length; i++)
             b.append(i > 0 ? "," : "").append('"').append(FLOW_KEYS[i]).append("\":")
              .append(Snapshot.number(value(observedScalars, FLOW_IDS[i], -1e9, 1e9)));
+        // range display mode (1 rated, 2 dynamic) and the full-charge range under it
+        b.append(",\"rangeMode\":").append(Snapshot.number(value(observedScalars, ApvpBatteryStream.RANGE_MODE, 0, 10)))
+         .append(",\"fullRangeKm\":").append(Snapshot.number(value(observedScalars, ApvpBatteryStream.FULL_RANGE, 1, 2000)));
         b.append(",\"ageMs\":{");
         long now = System.currentTimeMillis();
         for (int i = 0; i < AGE_IDS.length; i++) {
@@ -329,10 +340,10 @@ public final class VehicleBatteryReader {
         int[] decoded = decodeCellTemp(raw);
         if (decoded == null) return;
         Integer previous = cellTemps.put(decoded[0], decoded[1]);
-        VehicleProfile.observeSensor(decoded[0]);
+        VehicleProfile.observeSensorNumber(decoded[0]);
         if (previous == null)
             Log.i(TAG, "Cell temperature sensor " + decoded[0] + " = " + decoded[1] + " C, total " +
-                    cellTemps.size() + "/" + EXPECTED_CELL_TEMP_COUNT);
+                    cellTemps.size() + "/" + VehicleProfile.sensorCount());
     }
 
     /**
@@ -342,25 +353,25 @@ public final class VehicleBatteryReader {
      */
     private synchronized void acceptPlainCellTemp(int sensor, int tempC) {
         Integer previous = cellTemps.put(sensor, tempC);
-        VehicleProfile.observeSensor(sensor);
+        VehicleProfile.observeSensorNumber(sensor);
         if (previous == null)
             Log.i(TAG, "Cell temperature sensor " + sensor + " = " + tempC + " C (plain signals), total " +
-                    cellTemps.size() + "/" + EXPECTED_CELL_TEMP_COUNT);
+                    cellTemps.size() + "/" + VehicleProfile.sensorCount());
     }
 
-    /** PA_HvBattCellTinfo_Res data[6] = valid, temp+40, sensor 1..12, 0, 0, 0; returns {sensor, degC} or null. */
+    /** PA_HvBattCellTinfo_Res data[6] = valid, temp+40, sensor 1..HvBattCellTNr, 0, 0, 0; returns {sensor, degC} or null. */
     static int[] decodeCellTemp(int[] raw) {
         if (raw == null || raw.length < 3) return null;
         int valid = byteValue(raw[0]), offsetTemp = byteValue(raw[1]), sensor = byteValue(raw[2]);
         int temp = offsetTemp - 40;
-        if (valid != 1 || sensor < 1 || sensor > EXPECTED_CELL_TEMP_COUNT || offsetTemp < 0 ||
+        if (valid != 1 || sensor < 1 || sensor > VehicleProfile.MAX_SENSORS || offsetTemp < 0 ||
                 temp < -40 || temp > 120) return null;
         return new int[]{sensor, temp};
     }
 
     private synchronized List<CellTemp> cellTempSnapshot() {
         ArrayList<CellTemp> out = new ArrayList<>();
-        for (int sensor = 1; sensor <= EXPECTED_CELL_TEMP_COUNT; sensor++) {
+        for (int sensor = 1; sensor <= VehicleProfile.MAX_SENSORS; sensor++) {
             Integer temp = cellTemps.get(sensor);
             if (temp != null) out.add(new CellTemp(sensor, temp));
         }

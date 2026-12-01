@@ -25,61 +25,46 @@ public class VehicleProfileTest {
         assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("sdk_gcar", "sdk_gcar_x86", null));
     }
 
-    @Test public void theThreeGalaxyE5PacksComeFromTheCellCount() {
-        VehicleProfile.Model e5 = VehicleProfile.Model.GALAXY_E5;
-        assertSame(VehicleProfile.Pack.E5_440, VehicleProfile.detectPack(e5, 116, 133.5));
-        assertSame(VehicleProfile.Pack.E5_530, VehicleProfile.detectPack(e5, 118, 162.5));
-        assertSame(VehicleProfile.Pack.E5_610, VehicleProfile.detectPack(e5, 134, Double.NaN));
-        assertSame(VehicleProfile.Pack.EX5_60, VehicleProfile.detectPack(VehicleProfile.Model.EX5, 118, 162.5));
-        assertNull(VehicleProfile.detectPack(e5, 118, 133.5)); // a capacity that does not fit is not guessed
-        assertNull(VehicleProfile.detectPack(e5, 0, Double.NaN));
-    }
-
-    @Test public void liveDetectionDrivesTheDrawingAndTheTitle() {
+    @Test public void thePackComesFromTheBmsAlone() {
         VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
         assertEquals(118, VehicleProfile.cellCount()); // EX5 drawing until the BMS reports
         assertEquals("Galaxy E5", VehicleProfile.title());
-        VehicleProfile.observeCells(134);
-        assertEquals(134, VehicleProfile.cellCount());
-        assertEquals("Galaxy E5 · 610 km", VehicleProfile.title());
+        assertTrue(Double.isNaN(VehicleProfile.whPerSoc()));
+        VehicleProfile.observeCells(116);
+        VehicleProfile.observeCapacity(133.5);
+        assertEquals(116, VehicleProfile.cellCount());
+        assertEquals(49.55, VehicleProfile.energyKwh(), .01); // 116 x 133.5 Ah x 3.2 V; published: 49.52
+        assertEquals(49555 * VehicleProfile.USABLE / 100, VehicleProfile.whPerSoc(), 1);
+        assertEquals("Galaxy E5 · 49.6 kWh", VehicleProfile.title());
         I18n.setZh(true);
-        assertEquals("银河 E5 · 610 km", VehicleProfile.title());
-        VehicleProfile.observeCapacity(162.5);
-        assertEquals(69.68, VehicleProfile.energyKwh(), .01); // 134 x 162.5 Ah x 3.2 V: no published figure
-        assertFalse(VehicleProfile.energyPublished());
-        assertEquals("134 串 · 162.5 Ah · 69.7 kWh", VehicleProfile.packSummary());
+        assertEquals("116 串 · 133.5 Ah · 49.6 kWh", VehicleProfile.packSummary());
+        assertTrue(VehicleProfile.json().contains("\"kwh\":49.56"));
     }
 
-    @Test public void aPackNotInTheTableStillAdaptsFromTheBms() {
+    @Test public void theRatedRangeIsTakenOnlyInRatedMode() {
         VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
-        VehicleProfile.observeCells(126);
-        VehicleProfile.observeCapacity(150);
-        assertNull(VehicleProfile.pack());
-        assertEquals(126, VehicleProfile.cellCount());
-        assertEquals(60.48, VehicleProfile.energyKwh(), .01);
-        assertEquals("Galaxy E5 · 60.5 kWh", VehicleProfile.title());
-        assertEquals(60480 * VehicleProfile.USABLE / 100, VehicleProfile.whPerSoc(), .01);
-        VehicleProfile.observeSensor(9);
-        VehicleProfile.observeSensor(4);
+        VehicleProfile.observeFullRange(VehicleProfile.RANGE_DYNAMIC, 390);
+        assertEquals(0, VehicleProfile.ratedRangeKm());
+        VehicleProfile.observeFullRange(VehicleProfile.RANGE_RATED, 440);
+        assertEquals(440, VehicleProfile.ratedRangeKm());
+        VehicleProfile.observeFullRange(VehicleProfile.RANGE_DYNAMIC, 380); // dynamic values never replace it
+        assertEquals(440, VehicleProfile.ratedRangeKm());
+        assertEquals("Galaxy E5 · 440 km", VehicleProfile.title());
+        VehicleProfile.observeFullRange(VehicleProfile.RANGE_RATED, 0); // out of range: ignored
+        assertEquals(440, VehicleProfile.ratedRangeKm());
+    }
+
+    @Test public void sensorsComeFromTheirCountThenTheHighestNumber() {
+        assertEquals(12, VehicleProfile.sensorCount());
+        VehicleProfile.observeSensorNumber(9);
+        VehicleProfile.observeSensorNumber(4);
         assertEquals(9, VehicleProfile.sensorCount());
-        assertTrue(VehicleProfile.json().contains("\"kwh\":60.48"));
-    }
-
-    @Test public void aKnownPackKeepsItsPublishedEnergy() {
-        VehicleProfile.setDetectedModel(VehicleProfile.Model.EX5);
-        VehicleProfile.observeCells(118);
-        VehicleProfile.observeCapacity(162.5);
-        assertEquals(60.22, VehicleProfile.energyKwh(), 0);
-        assertTrue(VehicleProfile.energyPublished());
-        assertEquals(550, VehicleProfile.whPerSoc(), .5);
-    }
-
-    @Test public void anEmiReportingAsEx5IsToldApartByItsPack() {
-        VehicleProfile.setDetectedModel(VehicleProfile.Model.EX5);
-        VehicleProfile.observeCapacity(52.5);
-        VehicleProfile.observeCells(112);
-        assertSame(VehicleProfile.Model.EX5_EMI, VehicleProfile.model());
+        VehicleProfile.observeSensorCount(8);
         assertEquals(8, VehicleProfile.sensorCount());
+    }
+
+    @Test public void anEmiIsToldApartByItsPlatform() {
+        assertSame(VehicleProfile.Model.EX5_EMI, VehicleProfile.detectModel("Geely EX5", "antora1000_p145_eu", null));
     }
 
     @Test public void modulesSplitLikeTheEx5Drawing() {
@@ -91,19 +76,13 @@ public class VehicleProfileTest {
         assertEquals(116, SchematicGeometry.solids(116).size() - 1);
     }
 
-    @Test public void usableEnergyPerSocFollowsThePack() {
-        assertEquals(550, VehicleProfile.whPerSoc(), 0); // nothing reported yet
-        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
-        VehicleProfile.observeCells(116);
-        assertEquals(452, VehicleProfile.whPerSoc(), 1); // 440 km: 49.52 kWh published
-    }
-
     @Test public void aZeroPackEnergyWithAChargeIsNotReported() {
         assertNull(VehicleBatteryReader.packEnergy(0d, 75d));
         assertEquals(0d, VehicleBatteryReader.packEnergy(0d, 0.5d), 0);
         assertEquals(41000d, VehicleBatteryReader.packEnergy(41000d, 75d), 0);
-        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        assertNull(VehicleBatteryReader.estimatedEnergyWh(75d)); // no pack reported yet
         VehicleProfile.observeCells(116);
-        assertEquals(452 * 75, VehicleBatteryReader.estimatedEnergyWh(75d), 100);
+        VehicleProfile.observeCapacity(133.5);
+        assertEquals(49555 * VehicleProfile.USABLE * .75, VehicleBatteryReader.estimatedEnergyWh(75d), 10);
     }
 }

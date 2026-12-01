@@ -9,7 +9,7 @@ behind them. Chinese (default) and English, switchable in Settings.
 | | |
 |---|---|
 | **Package** | `com.catfish.battery` |
-| **Version** | 1.7.3 (`versionCode` 17) |
+| **Version** | 1.7.4 (`versionCode` 18) |
 | **Android** | 11+ (`minSdk` 30), built for the 2560x1600 head unit |
 | **Vehicle access** | Read-only. It never writes vehicle properties |
 | **Vehicles** | Galaxy E5 (E245, 440 / 530 / 610 km packs: 116 / 118 / 134 cells): tested on the E245 N5 VM (firmware 263632), not yet on a car. EX5 (e245): verified on the car up to 1.6.6. EX5 EM-i (p145) and EX2 (e22/p22): detected, not verified on a car |

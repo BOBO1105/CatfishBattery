@@ -32,16 +32,24 @@ final class ApvpBatteryStream implements AutoCloseable {
     private static final String HOST = "localhost";
     private static final int PORT = 40005;
     private static final String METHOD = "transfer_proto.TransferServer/listenerSignalStream";
+    // Read-only unary read, for ShowTypOfDTESet: a control signal the stream never pushes (seen on the car, 2026-12-01)
+    private static final String READ_METHOD = "transfer_proto.TransferServer/readSignal";
+    private static final long POLL_S = 30;
     private static final int MAX_MESSAGE = 65536;
     static final int CELL_UI_ARRAY = 309332894, CELL_TEMP_ARRAY = 309332892;
     // the BMS's own highest / lowest cell voltage (V); the VHAL cache never carried them on this car
     static final int CELL_U_MAX = 308282814, CELL_U_MIN = 308282816;
     // HvBattCellTInfoHvBattTSnsrNr / HvBattCellTInfoHvBattSnsrT (ids from build 244520); internal keys, never scalars
     static final int CELL_T_SENSOR = 306185635, CELL_T_VALUE = 306185640;
+    // Pack and range signals resolved by name from the car's table only (no built-in ids): internal keys outside the
+    // APVP id range. HvBattCellTNr (sensor count), ShowTypOfDTESet (range display: 1 rated, 2 dynamic),
+    // DstEstimdToEmptyForTarSoc1 (full-charge range under that mode).
+    static final int SENSOR_COUNT = 0x7F000001, RANGE_MODE = 0x7F000002, FULL_RANGE = 0x7F000003;
+    private static final int[] POLLED = {RANGE_MODE};
     private static final int[] IDS = {308282803,308282801,CELL_UI_ARRAY,CELL_TEMP_ARRAY,308282837,308282838,308282836,308282129,308282181,306185790,308282947,308282958,306185644,308282795,
             306184675,306184674,306184676,308281832,308282990,306184741,306185030,308282798,
             306185657,306185799,308282952,308282950,306185797,306185645,306184632,306184633,308282806,306185647,308282987,291504192,308282946,308282944,306185807,306185808,306185842,
-            308282810,306185663,CELL_U_MAX,CELL_U_MIN,CELL_T_SENSOR,CELL_T_VALUE};
+            308282810,306185663,CELL_U_MAX,CELL_U_MIN,CELL_T_SENSOR,CELL_T_VALUE,SENSOR_COUNT,RANGE_MODE,FULL_RANGE};
     private static final String[] NAMES = {"HvBattUDc","HvBattIDc1","PA_HvBattCellUIInfo_Res","PA_HvBattCellTinfo_Res","HvBattTMax","HvBattTMin","HvBattTAvg","VehBattUSysU","BattSocRaw","DcDcActvd","IDcDcActHiSide","IDcDcActLoSideIDcDcActLoSide","DCChrgSt","DCChaPwrAct",
             "HvCabinThermPwrCns","HvBattThermPwrCns","HvConvPwrAct","IsgIDc","IsgUDc","TotDrvPwrAct","BattCpEstimdRaw","HvBattCap",
             "HvSysRlyStsHvSysRlySts","OnBdChrgrSt","OnBdChrgrUAct","OnBdChrgrIAct","OnBdChrgrHndlSts1","DCChrgnHndlSts","ChrgLidAcSts","ChrgLidDCorAcDcSts","TotSingleChrgEgy","HvBattChrgnTiEstimd","RemnTiOfDrvChrg","PrpsnHvBattUsgOfChrgTarSOC","DchaUAct","DchaIAct","DischrgPwrExceedWarn","DischrgPwrExceedFlt","HvBattFullChrgCaution",
@@ -50,7 +58,8 @@ final class ApvpBatteryStream implements AutoCloseable {
             // number of the highest cell, so the schematic names the BMS's own max instead of guessing among equal samples
             "HvBattVoltMaxSerlNr","CellUMax","CellUMin",
             // per-sensor cell temperature as two plain signals (build 244520 has no PA_HvBattCellTinfo_Res struct)
-            "HvBattCellTInfoHvBattTSnsrNr","HvBattCellTInfoHvBattSnsrT"};
+            "HvBattCellTInfoHvBattTSnsrNr","HvBattCellTInfoHvBattSnsrT",
+            "HvBattCellTNr","ShowTypOfDTESet","DstEstimdToEmptyForTarSoc1"};
     private static final String CELL_TEMP_STRUCT = "PA_HvBattCellTinfo_Res";
 
     /** What is actually sent: the car's id and spelling per {@link #IDS} index; null name = not subscribed. */
@@ -65,6 +74,8 @@ final class ApvpBatteryStream implements AutoCloseable {
 
     private static boolean plainCellTemp(int index) { return IDS[index] == CELL_T_SENSOR || IDS[index] == CELL_T_VALUE; }
 
+    private static boolean tableOnly(int index) { return IDS[index] >= SENSOR_COUNT; }
+
     /**
      * Resolves every signal by name in the car's table. Signals the car does not list are left out instead of
      * guessed. The plain cell-temperature pair is only used when the struct is absent; with no table the
@@ -75,7 +86,7 @@ final class ApvpBatteryStream implements AutoCloseable {
         boolean plainTemps = table != null && !table.containsKey(CELL_TEMP_STRUCT);
         for (int i = 0; i < IDS.length; i++) {
             if (table == null) {
-                if (!plainCellTemp(i)) { plan.ids[i] = IDS[i]; plan.names[i] = NAMES[i]; plan.resolved++; }
+                if (!plainCellTemp(i) && !tableOnly(i)) { plan.ids[i] = IDS[i]; plan.names[i] = NAMES[i]; plan.resolved++; }
                 continue;
             }
             if (plainCellTemp(i) && !plainTemps) continue;
@@ -135,6 +146,32 @@ final class ApvpBatteryStream implements AutoCloseable {
             .setType(MethodDescriptor.MethodType.BIDI_STREAMING).setFullMethodName(METHOD)
             .setRequestMarshaller(RAW).setResponseMarshaller(RAW).build();
 
+    private static final MethodDescriptor<byte[], byte[]> READ = MethodDescriptor.<byte[], byte[]>newBuilder()
+            .setType(MethodDescriptor.MethodType.UNARY).setFullMethodName(READ_METHOD)
+            .setRequestMarshaller(RAW).setResponseMarshaller(RAW).build();
+
+    /** SignalIdentify {value = id, name}. */
+    static byte[] identify(int id, String name) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        varint(out, 8); varint(out, id); field(out, 2, name.getBytes(StandardCharsets.UTF_8));
+        return out.toByteArray();
+    }
+
+    /** Reads the {@link #POLLED} signals once (readSignal) and again every {@link #POLL_S} s while this connection lives. */
+    private void poll(long attempt, Plan active) {
+        if (closed || attempt != generation) return;
+        ManagedChannel ch = channel;
+        for (int key : POLLED) for (int i = 0; i < IDS.length; i++) {
+            if (IDS[i] != key || active.names[i] == null || ch == null) continue;
+            try {
+                byte[] reply = ClientCalls.blockingUnaryCall(ch, READ, CallOptions.DEFAULT.withDeadlineAfter(3, TimeUnit.SECONDS),
+                        identify(active.ids[i], active.names[i]));
+                if (attempt == generation) decodeSignal(reply, active, listener, null);
+            } catch (RuntimeException e) { Log.d(TAG, "APVP read of " + active.names[i] + " failed: " + e.getMessage()); }
+        }
+        worker.schedule(() -> poll(attempt, active), POLL_S, TimeUnit.SECONDS);
+    }
+
     private void connect() {
         if (closed) return;
         final long attempt = ++generation;
@@ -158,6 +195,7 @@ final class ApvpBatteryStream implements AutoCloseable {
             };
             StreamObserver<byte[]> request = ClientCalls.asyncBidiStreamingCall(call, response);
             request.onNext(subscription(active));
+            worker.schedule(() -> poll(attempt, active), 2, TimeUnit.SECONDS);
         } catch (Exception e) {
             healthy = false; listener.connected(false);
             Log.w(TAG, "APVP battery connection unavailable", e);
@@ -225,11 +263,11 @@ final class ApvpBatteryStream implements AutoCloseable {
         }
     }
 
-    /** {sensor 1..12, degC -40..120} from an integral sensor number and temperature, else null. */
+    /** {sensor 1..24, degC -40..120} from an integral sensor number and temperature, else null. */
     static int[] cellTempPair(double[] pair) {
         double sensor=pair[0],temp=pair[1];
         if(!Double.isFinite(sensor) || !Double.isFinite(temp) || sensor!=Math.rint(sensor)) return null;
-        if(sensor<1 || sensor>VehicleBatteryReader.EXPECTED_CELL_TEMP_COUNT || temp<-40 || temp>120) return null;
+        if(sensor<1 || sensor>VehicleProfile.MAX_SENSORS || temp<-40 || temp>120) return null;
         return new int[]{(int)sensor,(int)Math.round(temp)};
     }
 

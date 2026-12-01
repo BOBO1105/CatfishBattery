@@ -20,6 +20,8 @@ final class SchematicData {
     final boolean powerIn;
     // swipe card pages: range and energy, pack power, extremes ("--" / NaN / 0 when unknown)
     final String rangeKm, energyLeft, packKwText, powerState, highCellV;
+    /** Range display mode and the full-charge range under it: "动态 · 满电 390 km" / "标称 · 满电 440 km"; "" when unknown. */
+    final String rangeTag;
     final double energyShare, packKw;
     final int highCell, hotSensor, coolSensor; // cell 1..cellCount, sensor 1-12, 0 = unknown
     /** Cells in this pack (116 / 118 / 134 ...), from the reader's detected pack; 118 when unknown. */
@@ -119,6 +121,7 @@ final class SchematicData {
         inletName = inlet == SchematicReadings.INLET_DC ? "CCS2" : "AC Type 2";
         inletValue = inlet == SchematicReadings.INLET_V2L ? UiFormat.power(v2lW) + " " + I18n.t("out") : UiFormat.power(chargerW);
         rangeKm = UiFormat.fixed(km,0,"");
+        rangeTag = rangeTag(number(flow,"rangeMode",0,10),number(flow,"fullRangeKm",1,2000));
         double reported = number(current,"energyWh",0,200000);
         energyEstimated = Double.isNaN(reported) && Double.isFinite(number(current,"energyEstWh",0,200000));
         double energy = energyEstimated ? number(current,"energyEstWh",0,200000) : reported;
@@ -135,6 +138,13 @@ final class SchematicData {
         coolSensor = extreme(temperatures,false) + 1;
         chargeNote = SchematicReadings.chargeNote(number(flow,"chargeKwh",0,200),
                 charging ? number(flow,"chargeEtaMin",0,1440) : Double.NaN);
+    }
+
+    /** ShowTypOfDTESet 1 rated / 2 dynamic, and DstEstimdToEmptyForTarSoc1 (the full-charge range under that mode). */
+    static String rangeTag(double mode,double fullKm) {
+        String name = mode == VehicleProfile.RANGE_RATED ? I18n.t("Rated") : mode == VehicleProfile.RANGE_DYNAMIC ? I18n.t("Dynamic") : "";
+        String full = Double.isFinite(fullKm) ? I18n.t("Full") + " " + UiFormat.fixed(fullKm,0," km") : "";
+        return name.isEmpty() ? full : full.isEmpty() ? name : name + " \u00b7 " + full;
     }
 
     /** "400 V", or "118 串" / "118 cells" once the reader knows the pack. */

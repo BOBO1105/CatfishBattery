@@ -666,14 +666,12 @@ final class SettingsPage extends FrameLayout {
         }));
 
         // the pack is read from the BMS, not chosen: cells (cell struct), Ah (HvBattCap), energy = cells x Ah x 3.2 V
-        VehicleProfile.Pack known = VehicleProfile.pack();
         String summary = VehicleProfile.packSummary();
-        TextView packValue = ui.text(24, ui.text, 600);
-        packValue.setGravity(Gravity.END);
-        ChargingUi.set(packValue, summary.isEmpty() ? I18n.t("waiting for the BMS")
-                : summary + (known != null && known.model == VehicleProfile.model() ? " · " + known.version : ""));
-        prow(vehicle, "Battery pack", VehicleProfile.energyPublished() ? "Reported by the BMS; energy is the published figure"
-                : "Reported by the BMS; energy = cells × Ah × 3.2 V", packValue);
+        prow(vehicle, "Battery pack", "Reported by the BMS; energy = cells × Ah × 3.2 V",
+                readOnly(summary.isEmpty() ? I18n.t("waiting for the BMS") : summary));
+        int rated = VehicleProfile.ratedRangeKm();
+        prow(vehicle, "Rated range", rated > 0 ? null : "Shown after the range display is set to rated once",
+                readOnly(rated > 0 ? rated + " km" : UiFormat.MISSING));
 
         String[] languages = { "中文", "English" };
         prow(vehicle, "Language", "中文 / English", spinner(languages, I18n.zh() ? 0 : 1, i -> {
@@ -681,6 +679,13 @@ final class SettingsPage extends FrameLayout {
             if (getContext() instanceof BatteryActivity) ((BatteryActivity) getContext()).languageChanged();
         }));
         vehicleSummary();
+    }
+
+    private TextView readOnly(String value) {
+        TextView v = ui.text(24, ui.text, 600);
+        v.setGravity(Gravity.END);
+        ChargingUi.set(v, value);
+        return v;
     }
 
     private void vehicleChanged() {

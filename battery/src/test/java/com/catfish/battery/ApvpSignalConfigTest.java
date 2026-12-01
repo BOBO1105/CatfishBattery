@@ -75,8 +75,9 @@ public class ApvpSignalConfigTest {
     /** EX5 EM-i (p145) firmware 24.07.01.263020.263924, table from the 2.2 OTA (vendor/etc/transfers/libapvp/p145_j1). */
     @Test public void theP145FirmwareResolvesEverySignalByName() throws Exception {
         ApvpBatteryStream.Plan plan = ApvpBatteryStream.plan(ApvpSignalConfig.parse(resource("/apvp/signal_config_263924_p145_trimmed.json")));
-        assertTrue(plan.missing.toString(), plan.missing.isEmpty());
-        assertEquals(43, plan.resolved); // all but the plain cell-temperature pair: this firmware has the struct
+        // the range display signals are not in this trimmed EX5 table: left out, never guessed
+        assertEquals(java.util.List.of("ShowTypOfDTESet", "DstEstimdToEmptyForTarSoc1"), plan.missing);
+        assertEquals(44, plan.resolved); // all but the plain cell-temperature pair (this firmware has the struct)
         assertEquals(308282804, idFor(plan, "HvBattUDc"));
         assertEquals(308282838, idFor(plan, "HvBattTMax"));
         assertEquals(308282811, idFor(plan, "HvBattSoc"));
@@ -127,7 +128,7 @@ public class ApvpSignalConfigTest {
         assertArrayEquals(new int[]{12, 20}, temps.get(5));
         assertArrayEquals(new int[]{1, 24}, temps.get(6));
         assertTrue(scalars.isEmpty());
-        assertNull(ApvpBatteryStream.cellTempPair(new double[]{13, 20}));
+        assertNull(ApvpBatteryStream.cellTempPair(new double[]{25, 20})); // HvBattCellTNr may exceed 12, not 24
         assertNull(ApvpBatteryStream.cellTempPair(new double[]{2.5, 20}));
     }
 
@@ -218,5 +219,12 @@ public class ApvpSignalConfigTest {
             @Override public void cellTemp(int sensor, int tempC) { if (temps != null) temps.add(new int[]{sensor, tempC}); }
             @Override public void connected(boolean connected) { }
         };
+    }
+
+    @Test public void readSignalAsksByIdAndName() {
+        // SignalIdentify {1: 289407048, 2: "ShowTypOfDTESet"}, the form the car's readSignal answers (by id alone: NOT_FOUND)
+        byte[] request = ApvpBatteryStream.identify(289407048, "ShowTypOfDTESet");
+        assertEquals(0x08, request[0]);
+        assertTrue(new String(request, StandardCharsets.ISO_8859_1).endsWith("\u0012\u000fShowTypOfDTESet"));
     }
 }

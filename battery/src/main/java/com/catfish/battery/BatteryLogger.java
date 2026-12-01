@@ -53,8 +53,6 @@ public final class BatteryLogger {
      * such as an app update or a crash mid-charge, only carries the open session on, from charge-open.csv.
      */
     static final long PARKED_GAP_MS = 5L * 60L * 1000L;
-    /** Pack energy per SOC point, from the car's own energy / SOC pairs (2026-09-17..29); only for a missing energy. */
-    static final double WH_PER_SOC = 550d;
 
     private final File dir;
     private final VehicleBatteryReader reader;

@@ -105,7 +105,7 @@ public class BatteryStreamTest {
     public void decodesCellTemperatureWithOffset() {
         assertArrayEquals(new int[]{5, 31}, VehicleBatteryReader.decodeCellTemp(new int[]{1, 71, 5, 0, 0, 0}));
         assertNull(VehicleBatteryReader.decodeCellTemp(new int[]{0, 71, 5, 0, 0, 0}));
-        assertNull(VehicleBatteryReader.decodeCellTemp(new int[]{1, 71, 13, 0, 0, 0}));
+        assertNull(VehicleBatteryReader.decodeCellTemp(new int[]{1, 71, 25, 0, 0, 0}));
     }
 
     @Test
