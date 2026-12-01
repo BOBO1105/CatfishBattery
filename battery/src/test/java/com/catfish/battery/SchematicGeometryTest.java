@@ -70,9 +70,10 @@ public class SchematicGeometryTest {
     }
 
     @Test public void legendGroupsOwnTheRowsUnderThem() {
-        // BMS SYSTEM, HV BUS, COOLANT, DC CHARGE: header 22 above its first row, 26 between rows, 34 to the next header
+        // BMS SYSTEM, HV BUS, COOLANT, DC CHARGE: header 22 above its first row, 26 between rows, 32 to the next header;
+        // 51 below the HV pack figures since the card box went (2026-12-01, owner: "a little lower")
         int[] order = {11, 7, 8, 5, 6, 9, 10};
-        float[] rowY = {180, 228, 254, 302, 328, 376, 402};
+        float[] rowY = {200, 254, 280, 334, 360, 414, 440};
         var sensors = SchematicGeometry.sensors();
         for (int i = 0; i < order.length; i++) {
             int n = order[i];
@@ -80,7 +81,7 @@ public class SchematicGeometryTest {
             assertFalse(s.tag());
             assertEquals(rowY[i],s.labelAt().y(),0f);
         }
-        assertArrayEquals(new float[]{158,206,280,354},SchematicGeometry.LEGEND_HEADER_Y,0f);
+        assertArrayEquals(new float[]{178,232,312,392},SchematicGeometry.LEGEND_HEADER_Y,0f);
         for (int g = 0; g < 4; g++) {
             float header = SchematicGeometry.LEGEND_HEADER_Y[g];
             assertTrue(header > SchematicGeometry.LEGEND_HEADER_Y[Math.max(0,g-1)] - 1);

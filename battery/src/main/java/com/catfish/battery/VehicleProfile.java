@@ -84,7 +84,7 @@ final class VehicleProfile {
 
     // ---- live state ----
 
-    static final String KEY_MODEL = "vehicleModel", KEY_USABLE = "usableWh", KEY_RATED_POINTS = "ratedRangePoints", AUTO = "auto";
+    static final String KEY_MODEL = "vehicleModel", KEY_USABLE = "usableWh", KEY_SOC_WINDOW = "socWindow", KEY_RATED_POINTS = "ratedRangePoints", AUTO = "auto";
     private static final long RATED_SAVE_MS = 60_000L;
     private static final RatedRangeEstimate rated = new RatedRangeEstimate();
     private static volatile long ratedSavedAt;
@@ -98,6 +98,9 @@ final class VehicleProfile {
         android.content.SharedPreferences p = store;
         setManual(modelOf(p.getString(KEY_MODEL, AUTO)));
         usableWh = p.getInt(KEY_USABLE, 0);
+        String window = p.getString(KEY_SOC_WINDOW, "");
+        String[] w = window.split(",");
+        if (w.length == 2) try { socMin = Double.parseDouble(w[0]); socMax = Double.parseDouble(w[1]); } catch (NumberFormatException ignored) { }
         rated.load(p.getString(KEY_RATED_POINTS, null));
     }
 
@@ -159,6 +162,31 @@ final class VehicleProfile {
         android.content.SharedPreferences p = store;
         if (p != null) p.edit().putString(KEY_RATED_POINTS, rated.save()).apply();
     }
+
+    private static volatile double socMin = Double.NaN, socMax = Double.NaN;
+
+    /**
+     * HvBattSocLimMin / Max (CAN 0x293): the SOC window the BMS lets the car use. The cluster shows the BMS SOC inside it,
+     * (SOC - min) / (max - min): with 3 .. 100 % on the Galaxy E5 this matched the cluster on 110 of 111 EVCC fleet logs
+     * (the other one off by 1 %, a reading taken mid-change). Saved so it is known while the CAN frame is not forwarded.
+     */
+    static void observeSocWindow(double min, double max) {
+        if (!(min >= 0 && min < max && max <= 100)) return;
+        boolean changed = Math.abs(min - socMin) > 0.01 || Math.abs(max - socMax) > 0.01 || Double.isNaN(socMin);
+        socMin = min; socMax = max;
+        android.content.SharedPreferences p = store;
+        if (changed && p != null) p.edit().putString(KEY_SOC_WINDOW, min + "," + max).apply();
+    }
+
+    /** The cluster's SOC for a BMS SOC (one decimal more than the cluster); NaN until the window is known. */
+    static double displaySoc(double bmsSoc) {
+        double min = socMin, max = socMax;
+        if (!Double.isFinite(bmsSoc) || !(max > min)) return Double.NaN;
+        return Math.max(0, Math.min(100, (bmsSoc - min) / (max - min) * 100));
+    }
+
+    static double socWindowMin() { return socMin; }
+    static double socWindowMax() { return socMax; }
 
     /** The BMS's usable window in Wh (live, else the last one seen); 0 until the first CAN read. */
     static int usableWh() { return usableWh; }
@@ -236,7 +264,7 @@ final class VehicleProfile {
     /** Test hook: forget everything observed and pinned. */
     static void reset() {
         model = Model.GENERIC; manualModel = null; store = null;
-        seenCells = 0; seenSensors = 0; maxSensor = 0; usableWh = 0; ratedSavedAt = 0; ratedDirty = false; rated.load(null); seenAh = Double.NaN;
+        seenCells = 0; seenSensors = 0; maxSensor = 0; usableWh = 0; socMin = Double.NaN; socMax = Double.NaN; ratedSavedAt = 0; ratedDirty = false; rated.load(null); seenAh = Double.NaN;
     }
 
     private static String norm(String s) { return s == null ? "" : s.trim().toLowerCase(Locale.ROOT); }

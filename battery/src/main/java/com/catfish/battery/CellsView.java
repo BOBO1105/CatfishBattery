@@ -116,7 +116,8 @@ final class CellsView extends View {
         small.setColor(s.muted2);
         String note = I18n.t("Collected passively as the vehicle cycles its sensors.");
         c.drawText(note, w - small.measureText(note), base, small);
-        float tw = (w - gap * 11) / 12;
+        int k = Math.max(1, model.sensors.size()); // as many tiles as the pack has sensors (12 on the EX5 / Galaxy E5)
+        float tw = (w - gap * (k - 1)) / k;
         for (int i = 0; i < model.sensors.size(); i++) {
             r.set(i * (tw + gap), sensorTop, i * (tw + gap) + tw, h);
             tile(c, model.sensors.get(i), r, true);

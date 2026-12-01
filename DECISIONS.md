@@ -292,3 +292,34 @@ Do not resolve signer mismatches by uninstalling or clearing data.
   BECM read (it failed with ClassNotFoundException on every open). Sources read "BECM 诊断" / "CAN 总线" instead of
   "BECM" / "canspi", and table dates follow the language ("12月1日 00:42").
 
+## Cluster SOC, honest DC-DC power, Data page, pack polish (2026-12-01, 1.8.2)
+- The big SOC is the cluster's: the BMS SOC (HvBattSoc) inside the BMS's window, (SOC - HvBattSocLimMin) /
+  (HvBattSocLimMax - HvBattSocLimMin) from CAN 0x293 (3 / 100 % on the Galaxy E5). It matched the cluster on 110 of 111
+  EVCC fleet logs (one off by 1 %, read mid-change) and on the car (BMS 97.9 % = cluster 98 %). The window is kept in
+  prefs, as the frame is not forwarded in every state; without it the car's whole-number TYPE_EV_BATTERY_PERCENTAGE
+  is shown. The BMS SOC is still what the logger, ledger and charts use, and it is shown next to the title.
+- DC-DC card: each side as volts x amps (HV: pack voltage x IDcDcActHiSide; 12 V: VehBattUSysU x IDcDcActLoSide).
+  Before, the 12 V line showed the ZCU's HvConvPwrAct, which sits at the HV side (fleet: 29.8 A x 13.6 V = 405 W out,
+  1.3 A x 376 V = 489 W in, HvConvPwrAct 460 W). 100-600 W is the normal 12 V load (ECUs, pumps, fans, blower, lights).
+- 12 V SOC is BattSocRaw from the ZCU's battery sensor: it varies across the fleet (70-99.6 %), so it is a real
+  reading; with the DC-DC holding 13.7 V it sits near 100 %.
+- PropulsionCAN frames (0x286 / 0x298 / 0x14b ...) are not in the canspi snapshot in every car state (missing at
+  14:05 on 2026-12-01 at 97.9 %); the app keeps the last window and SOC window and marks estimates.
+- Data page (tab between Health and Settings): every value with its source signal and how it is worked out (DataSheet,
+  the same JSON the other pages use); "Export table" writes it plus all cell voltages and sensor temperatures as CSV
+  (UTF-8 with BOM) to Download/CatfishBattery through MediaStore, no storage permission.
+- Pack polish: the BMS block is a chamfered housing with a brushed lid, a finned inset, a connector plate behind the
+  ports and a status light (anchors unchanged); the flow dots are comets with fading tails at one speed on every wire,
+  over a faint wire glow; the HV pack card lost its box, which ran 8 units inside the panel border and never lined up.
+- Sensor legend moved down (headers 178 / 232 / 312 / 392, rows 26 apart, 32 between groups): with the HV pack card box
+  gone it sat tight under the figures (owner).
+- Any pack: the drawing tiles every cell count from 8 to MAX_CELLS (200) without overlap (PackAdaptsTest sweeps all of
+  them), the Cells view splits them the same way, and its sensor row follows HvBattCellTNr. The twelve anchors carry
+  the places of the 12-sensor packs (EX5, Galaxy E5); with another count they read S1..S12 and the place groups hide,
+  rather than name a sensor wrongly.
+- Gear, speed and odometer on the Galaxy E5: its VHAL stream never sends GEAR_SELECTION, PERF_VEHICLE_SPEED or
+  PERF_ODOMETER (car_service has them: 4, 0.0, 49316), so the Energy page's ledger saw no gear and logged no trip on
+  the car. CarSignals now falls back to CarPropertyManager GEAR_SELECTION (CAR_POWERTRAIN, granted), APVP VehSpdLgtA
+  (m/s; equal to PERF_VEHICLE_SPEED in the fleet logs) and CAN 0x160 BkpOfDstTrvld on ZCU_CANFD1 (canspi bus 0,
+  49316 km = PERF_ODOMETER). The canspi poll runs every 15 s while moving, every 60 s parked.
+

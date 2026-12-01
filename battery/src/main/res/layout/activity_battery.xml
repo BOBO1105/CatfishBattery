@@ -67,6 +67,7 @@
             <Button android:id="@+id/battery_tab_charging" style="@style/Tab" android:text="@string/battery_tab_charging" />
             <Button android:id="@+id/battery_tab_history" style="@style/Tab" android:text="@string/battery_tab_history" />
             <Button android:id="@+id/battery_tab_health" style="@style/Tab" android:text="@string/battery_tab_health" />
+            <Button android:id="@+id/battery_tab_data" style="@style/Tab" android:text="@string/battery_tab_data" />
             <Button android:id="@+id/battery_tab_settings" style="@style/Tab" android:text="@string/battery_tab_settings" android:layout_marginEnd="0dp" />
         </LinearLayout>
     </LinearLayout>

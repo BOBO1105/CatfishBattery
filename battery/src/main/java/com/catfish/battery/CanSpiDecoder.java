@@ -24,6 +24,13 @@ final class CanSpiDecoder {
     static final Signal HV_BATT_PWR_CDN = new Signal("HvBattPwrCdn", 0x301, 7, 8, false, 0.5, 0, "%");
     static final Signal HV_BATT_EGY_AVL_DCHA = new Signal("HvBattEgyAvlDcha1", 0x286, 4, 13, false, 20, 0, "Wh");
     // energy the pack can still take; with HvBattEgyAvlDcha1 it is the BMS's present full window (Galaxy E5 DBC v1.0.3)
+    // the SOC window the BMS lets the car use (Galaxy E5: 3 .. 100 %); the cluster's SOC is the BMS SOC inside it
+    // the odometer, as the DHU sends it to the zone controller on ZCU_CANFD1 (canspi bus 0); 49316 km on the car with
+    // PERF_ODOMETER 49316.0, 2026-12-01. The VHAL value never reaches the app's stream on the Galaxy E5.
+    static final int BUS_ZCU1 = 0;
+    static final Signal ODOMETER = new Signal("BkpOfDstTrvld", BUS_ZCU1, 0x160, 223, 21, false, 1, 0, "km");
+    static final Signal HV_BATT_SOC_LIM_MIN = new Signal("HvBattSocLimMin", 0x293, 2, 11, false, 0.05, 0, "%");
+    static final Signal HV_BATT_SOC_LIM_MAX = new Signal("HvBattSocLimMax", 0x293, 18, 11, false, 0.05, 0, "%");
     static final Signal HV_BATT_EGY_AVL_CHRG = new Signal("HvBattEgyAvlChrg1", 0x298, 52, 13, false, 20, 0, "Wh");
     static final Signal HV_BATT_SOC = new Signal("HvBattSoc", 0x178, 47, 11, false, 0.05, 0, "%");
     static final Signal CELL_U_MAX = new Signal("CellUMax", 0x145, 7, 13, false, 0.001, 0, "V");
@@ -68,11 +75,16 @@ final class CanSpiDecoder {
      */
     static final class Signal {
         final String name, unit;
-        final int frameId, startBit, length;
+        final int bus, frameId, startBit, length;
         final boolean signed;
         final double scale, offset;
 
         Signal(String name, int frameId, int startBit, int length, boolean signed, double scale, double offset, String unit) {
+            this(name, BUS_PROPULSION, frameId, startBit, length, signed, scale, offset, unit);
+        }
+
+        Signal(String name, int bus, int frameId, int startBit, int length, boolean signed, double scale, double offset, String unit) {
+            this.bus = bus;
             this.name = name;
             this.frameId = frameId;
             this.startBit = startBit;
@@ -85,7 +97,7 @@ final class CanSpiDecoder {
 
         /** Physical value, or NaN when the frame is missing or too short (unavailable, never zero). */
         double value(Snapshot snapshot) {
-            Frame f = snapshot.find(BUS_PROPULSION, frameId);
+            Frame f = snapshot.find(bus, frameId);
             if (f == null) return Double.NaN;
             long raw = 0;
             int bit = startBit; // DBC numbering: byte * 8 + bit, start = MSB

@@ -26,6 +26,7 @@ final class BatteryDataHub {
         I18n.init(app);
         VehicleProfile.init(app);
         reader = new VehicleBatteryReader(app);
+        CarSignals.carGear = SohRecorder.carGear(app);
         // the gRPC stream never pushes RANGE_REMAINING: read it through CarPropertyManager every 20 s
         reader.setRangeProbe(SohRecorder.carRange(app));
         logger = new BatteryLogger(app, reader);
@@ -130,6 +131,16 @@ final class BatteryDataHub {
         EnergyModel.Recent use = EnergyLedger.recent();
         json = json.substring(0, json.length() - 1) + ",\"energyUse\":{\"whPerKm\":" + (Double.isFinite(use.whPerKm) ? Math.round(use.whPerKm * 10) / 10d : "null")
                 + ",\"km\":" + Math.round(use.km) + "}}";
+        // every quantity with its source (CarSignals), the BMS's own energy figures and its SOC window, for the pages
+        PackEnergy.Reading bms = PackEnergy.latest();
+        long now = System.currentTimeMillis();
+        Float carSoc = VhalStream.floats().get(CarSignals.TYPE_EV_BATTERY_PERCENTAGE);
+        json = json.substring(0, json.length() - 1) + ",\"socCar\":" + (carSoc == null || !Float.isFinite(carSoc) ? "null" : carSoc)
+                + ",\"signals\":" + CarSignals.valuesJson()
+                + ",\"bms\":" + (bms == null ? "null" : "{\"leftWh\":" + Math.round(bms.leftWh) + ",\"roomWh\":" + Math.round(bms.roomWh)
+                        + ",\"sohPct\":" + (Double.isFinite(bms.sohPct) ? bms.sohPct : "null") + ",\"ageMs\":" + (now - bms.atMs) + "}")
+                + ",\"socWindow\":" + (Double.isFinite(VehicleProfile.socWindowMin())
+                        ? "{\"min\":" + VehicleProfile.socWindowMin() + ",\"max\":" + VehicleProfile.socWindowMax() + "}" : "null") + "}";
         SohRecorder s = soh();
         if (s == null) return json;
         Integer gear = s.gearNow(System.currentTimeMillis());

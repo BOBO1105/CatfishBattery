@@ -212,13 +212,13 @@ public final class SchematicGeometry {
     }
 
     /**
-     * Sensor legend under the HV pack card (2026-11-19): four groups, each header 22 above its first row, rows 26 apart,
-     * 34 from a group's last row to the next header. Rows: dot at x -79, label from -67, value right-aligned at 42,
+     * Sensor legend under the HV pack figures (2026-11-19, lowered 2026-12-01): four groups, each header 22 above its
+     * first row, rows 26 apart, 32 from a group's last row to the next header. Rows: dot at x -79, label from -67, value right-aligned at 42,
      * trace from 48 along the row's own lane. Port order on the BMS face, top first (owner): coolant out, coolant in,
      * DC+, DC−. Pack tags hang straight 38 units above (behind the bus: P1, P4) or below (P2, P3, air) their anchor.
      */
     static final String[] LEGEND_GROUPS = {"BMS SYSTEM", "HV BUS", "COOLANT", "DC CHARGE"};
-    static final float[] LEGEND_HEADER_Y = {158, 206, 280, 354};
+    static final float[] LEGEND_HEADER_Y = {178, 232, 312, 392};
     static final float LEGEND_X = -84, LEGEND_VALUE_X = 42, LEGEND_TRACE_X = 48, TAG_DROP = 38;
 
     static List<Sensor> sensors() {
@@ -227,13 +227,13 @@ public final class SchematicGeometry {
                 tag(4,"P4","P4",iso(289,43,44),-TAG_DROP),
                 tag(2,"P2","P2",iso(135,137,44),TAG_DROP),
                 tag(3,"P3","P3",iso(289,137,44),TAG_DROP),
-                row(11,"board","BMS board",iso(27,20,54),180,200,0xff8f9cb3),
-                row(7,"B+","B+",iso(70,87,45),228,186,0xfff2616b),
-                row(8,"B−","B−",iso(54,92,45),254,172,0xff1a1e26),
-                row(5,"out","Coolant out",iso(-1,66,27),302,158,0xfff0792a),
-                row(6,"in","Coolant in",iso(-1,86,27),328,144,0xff2f8fe0),
-                row(9,"DC+","DC+",iso(-1,126,27),376,150,0xfff2616b),
-                row(10,"DC−","DC−",iso(-1,148,27),402,164,0xff1a1e26),
+                row(11,"board","BMS board",iso(27,20,54),200,200,0xff8f9cb3),
+                row(7,"B+","B+",iso(70,87,45),254,186,0xfff2616b),
+                row(8,"B−","B−",iso(54,92,45),280,172,0xff1a1e26),
+                row(5,"out","Coolant out",iso(-1,66,27),334,158,0xfff0792a),
+                row(6,"in","Coolant in",iso(-1,86,27),360,144,0xff2f8fe0),
+                row(9,"DC+","DC+",iso(-1,126,27),414,150,0xfff2616b),
+                row(10,"DC−","DC−",iso(-1,148,27),440,164,0xff1a1e26),
                 tag(12,"air","Air",iso(208,90,30),TAG_DROP));
     }
 

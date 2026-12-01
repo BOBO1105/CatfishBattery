@@ -68,13 +68,23 @@ final class PackSchematicView extends View {
     private final Path busPositive = line(iso(54,87,45),iso(360,87,45));
     private final Path busNegative = line(iso(54,92,45),iso(360,92,45));
     // lit back edges of the BMS lid (its top face corners a, b, c: box(0,0,0,12,54,180,42))
-    private final Path bmsGlint = polyline(new float[]{iso(0,0,54).x(),iso(0,0,54).y(),iso(54,0,54).x(),iso(54,0,54).y(),
-            iso(54,180,54).x(),iso(54,180,54).y()});
+    private final Path bmsGlint = polyline(new float[]{iso(4,0,54).x(),iso(4,0,54).y(),iso(50,0,54).x(),iso(50,0,54).y(),
+            iso(54,4,54).x(),iso(54,4,54).y(),iso(54,176,54).x(),iso(54,176,54).y()}); // follows the housing's cut corners
     private SchematicData data = new SchematicData(null);
     // Pack redesign (2026-12, owner asked for EnergyFlow's battery): a chamfered metal tray with a recessed well and
     // clips, four module casings with a lit rim, and every cell a chamfered tile in a grid (SchematicGeometry.tiles),
     // neon on a dark well at night, frosted mint on a teal well by day. Anchors, wires and the bus bars are unchanged.
     private final Prism tray = new Prism(oct(-6,-6,372,192,16),0,12);
+    // BMS block (2026-12): a chamfered housing with a brushed lid, a recessed finned panel, a status light, and a
+    // connector plate behind the coolant / DC ports. Plan 0..54 x 0..180, z 12..54, as the box it replaces (anchors unchanged).
+    private final Prism bmsBody = new Prism(oct(0,0,54,180,4),12,54);
+    private final Path bmsInset = new Prism(oct(7,9,40,162,3),54,54).top;
+    private final Path bmsFins = new Path(), bmsPlate = new Path();
+    private final Point bmsLed = iso(46,170,54);
+    private final Shader bmsLidNight = new LinearGradient(iso(0,0,54).x(),iso(0,0,54).y(),iso(54,180,54).x(),iso(54,180,54).y(),
+            new int[]{0xff34435a,0xff222c3c,0xff1a2230},new float[]{0,.5f,1},Shader.TileMode.CLAMP);
+    private final Shader bmsLidDay = new LinearGradient(iso(0,0,54).x(),iso(0,0,54).y(),iso(54,180,54).x(),iso(54,180,54).y(),
+            new int[]{0xffffffff,0xffeef3f8,0xffdbe4ed},new float[]{0,.5f,1},Shader.TileMode.CLAMP);
     private final Path trayWell = new Prism(oct(3,3,354,174,10),12,12).top;
     private final Path trayRim = tray.top;
     private final Prism[] casings = new Prism[MODULE_AT.length];
@@ -103,6 +113,14 @@ final class PackSchematicView extends View {
         glow.setScale(232,24);
         floorGlow.setLocalMatrix(glow);
         buildSolids(data.cellCount);
+        for (float y = 18; y <= 162; y += 8) { // fins across the BMS lid's inset
+            Point a = iso(11,y,54), b = iso(43,y,54);
+            bmsFins.moveTo(a.x(),a.y());
+            bmsFins.lineTo(b.x(),b.y());
+        }
+        Point p0 = iso(0,56,36), p1 = iso(0,158,36), p2 = iso(0,158,18), p3 = iso(0,56,18); // connector plate on the left wall
+        bmsPlate.moveTo(p0.x(),p0.y()); bmsPlate.lineTo(p1.x(),p1.y()); bmsPlate.lineTo(p2.x(),p2.y()); bmsPlate.lineTo(p3.x(),p3.y());
+        bmsPlate.close();
         for (int m = 0; m < MODULE_AT.length; m++) {
             casings[m] = new Prism(oct(MODULE_AT[m][0],MODULE_AT[m][1],MODULE_W,MODULE_H,6),12,CASE_TOP);
             caseRims[m] = casings[m].top;
@@ -242,10 +260,7 @@ final class PackSchematicView extends View {
             for (int i : tileOrder) if (tileModule[i] == m) drawTile(canvas,i,now);
         }
 
-        if (bms != null) {
-            drawBox(canvas,bms,tone(0xff2a3446,0xffe7eff7),tone(0xff191f2b,0xffbbccdc),tone(0xff111621,0xffa9bdd2),edge,.85f);
-            stroke(canvas,bmsGlint,(glint & 0xffffff) | 0x77000000,.85f);
-        }
+        if (bms != null) drawBms(canvas,edge,glint,any);
         stroke(canvas,busPositive,edge,7);
         if (palette.night) {
             glow.setColor(0x80f2616b);
@@ -255,6 +270,36 @@ final class PackSchematicView extends View {
         stroke(canvas,busPositive,0xfff2616b,4);
         stroke(canvas,busNegative,edge,7);
         stroke(canvas,busNegative,tone(0xff2a3142,0xff3e5062),4);
+    }
+
+    /** The BMS housing: walls, brushed lid, finned inset, connector plate under the ports, a status light. */
+    private void drawBms(Canvas c,int edge,int glint,boolean live) {
+        bmsBody.drawWalls(c,tone(0xff1e2736,0xffd0dbe6));
+        for (Path wall : bmsBody.walls) stroke(c,wall,edge,.8f);
+        fill(tone(0xff0a0f17,0xffb4c3d2));
+        c.drawPath(bmsPlate,paint);
+        stroke(c,bmsPlate,tone(0x5c4cc9f0,0xff8fa3b7),.9f);
+        paint.setShader(palette.night ? bmsLidNight : bmsLidDay);
+        paint.setStyle(Paint.Style.FILL);
+        c.drawPath(bmsBody.top,paint);
+        paint.setShader(null);
+        stroke(c,bmsBody.top,edge,.9f);
+        fill(tone(0xff141b26,0xffd7e1ea));
+        c.drawPath(bmsInset,paint);
+        stroke(c,bmsFins,tone(0xff0a0e15,0xffb9c7d4),1.3f);
+        c.save();
+        c.translate(0,.9f);
+        stroke(c,bmsFins,tone(0x1fffffff,0xccffffff),.7f); // the lit edge of each fin
+        c.restore();
+        stroke(c,bmsInset,tone(0x40a8c4dc,0xffa9bccd),.8f);
+        stroke(c,bmsGlint,(glint & 0xffffff) | tone(0x99000000,0xe6000000),1.1f);
+        int led = live ? palette.good : tone(0xff4a5a6e,0xff9fb2c6);
+        if (live && palette.night) {
+            glow.setColor((led & 0xffffff) | 0x99000000);
+            glow.setStrokeWidth(5);
+            c.drawCircle(bmsLed.x(),bmsLed.y(),2.2f,glow);
+        }
+        circle(c,bmsLed,2.6f,led,tone(0xff0a0f17,0xffffffff),.8f);
     }
 
     /**
@@ -375,8 +420,8 @@ final class PackSchematicView extends View {
             circle(canvas,new Point(xy[xy.length-2],xy[xy.length-1]),4,port,0,0);
         }
 
-        // HV pack card: SOC, SOH, power line, SOC graph
-        node(canvas,HERO_L,HERO_T,HERO_R,HERO_B);
+        // HV pack: SOC, SOH, power line, SOC graph. No card box: its border ran 8 units inside the panel's own and
+        // never lined up with it (owner, 2026-12-01); the figures sit straight on the panel.
         float hx = HERO_L + 16;
         title(canvas,I18n.t("HV pack"),hx,HERO_T+25);
         label(canvas,data.packTag,hx+measure(I18n.t("HV pack"),18,BOLD)+10,HERO_T+25,13,muted(),NORMAL,Paint.Align.LEFT);
@@ -568,6 +613,7 @@ final class PackSchematicView extends View {
     }
 
     private String sensorName(int number) {
+        if (!data.namedSensors) return "S" + number;
         for (DrawableSensor d : sensors) if (d.sensor.number() == number) return I18n.t(d.sensor.name());
         return "";
     }
@@ -661,6 +707,7 @@ final class PackSchematicView extends View {
 
     /** Group headers of the sensor legend with a bar beside each group's rows (LEGEND_HEADER_Y in the geometry). */
     private void drawLegendGroups(Canvas canvas) {
+        if (!data.namedSensors) return; // the groups are places on a 12-sensor pack
         int[] rowsPerGroup = {1,2,2,2};
         int color = kicker(); // group headers are labels, not accents
         paint.setLetterSpacing(1/12f);
@@ -672,6 +719,11 @@ final class PackSchematicView extends View {
         paint.setLetterSpacing(0);
     }
 
+    /** The anchor's place name on a 12-sensor pack, else just its number ("S5"). */
+    private String sensorName(Sensor sensor) {
+        return data.namedSensors ? I18n.t(sensor.label()) : "S" + sensor.number();
+    }
+
     private void drawSensor(Canvas canvas, DrawableSensor drawable) {
         Sensor sensor = drawable.sensor;
         Point at = sensor.labelAt();
@@ -681,15 +733,16 @@ final class PackSchematicView extends View {
         String reading = data.sensorReadings[index];
         int readingColor = bandInk(data.sensorBands[index],ink());
         if (sensor.tag()) {
-            float nameWidth = measure(I18n.t(sensor.label()),12,NORMAL), width = nameWidth + 6 + measure(reading,14,BOLD) + 20;
+            String name = sensorName(sensor);
+            float nameWidth = measure(name,12,NORMAL), width = nameWidth + 6 + measure(reading,14,BOLD) + 20;
             RectF r = drawable.labelBounds;
             r.set(at.x()-width/2,at.y()-12,at.x()+width/2,at.y()+12);
             round(canvas,r.left,r.top,r.right,r.bottom,7,tone(0xd9080c14,0xf2ffffff),tone(0x59a0afc8,palette.line));
-            label(canvas,I18n.t(sensor.label()),r.left+10,at.y()+5,12,muted(),NORMAL,Paint.Align.LEFT);
+            label(canvas,name,r.left+10,at.y()+5,12,muted(),NORMAL,Paint.Align.LEFT);
             label(canvas,reading,r.left+16+nameWidth,at.y()+5,14,readingColor,BOLD,Paint.Align.LEFT);
         } else {
             circle(canvas,new Point(at.x()+5,at.y()-5),5,sensor.color(),sensor.outline(),1);
-            label(canvas,I18n.t(sensor.label()),at.x()+17,at.y(),16,muted(),NORMAL,Paint.Align.LEFT);
+            label(canvas,sensorName(sensor),at.x()+17,at.y(),16,muted(),NORMAL,Paint.Align.LEFT);
             label(canvas,reading,LEGEND_VALUE_X,at.y(),17,readingColor,BOLD,Paint.Align.RIGHT);
         }
     }

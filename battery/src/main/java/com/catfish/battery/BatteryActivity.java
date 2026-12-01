@@ -26,7 +26,7 @@ import org.json.JSONObject;
  */
 public final class BatteryActivity extends Activity {
     private static final String TAG = "CatfishBattery";
-    private static final String[] PAGES = { "status", "energy", "charging", "history", "health", "settings" };
+    private static final String[] PAGES = { "status", "energy", "charging", "history", "health", "data", "settings" };
     private static final int SLOW_REFRESH_S = 30;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -37,6 +37,7 @@ public final class BatteryActivity extends Activity {
     private ChargingPage charging;
     private HistoryPage history;
     private HealthPage health;
+    private DataPage dataPage;
     private EnergyPage energy;
     private SettingsPage settings;
     private volatile String page = "status";
@@ -66,15 +67,16 @@ public final class BatteryActivity extends Activity {
         vehicleTitle = findViewById(R.id.vehicle_title);
         updateVehicleTitle();
         tabs = new Button[] { findViewById(R.id.battery_tab_status), findViewById(R.id.battery_tab_energy), findViewById(R.id.battery_tab_charging),
-                findViewById(R.id.battery_tab_history), findViewById(R.id.battery_tab_health),
+                findViewById(R.id.battery_tab_history), findViewById(R.id.battery_tab_health), findViewById(R.id.battery_tab_data),
                 findViewById(R.id.battery_tab_settings) };
         status = new StatusPage(this);
         energy = new EnergyPage(this);
         charging = new ChargingPage(this);
         history = new HistoryPage(this);
         health = new HealthPage(this);
+        dataPage = new DataPage(this);
         settings = new SettingsPage(this);
-        pages = new View[] { status, energy, charging, history, health, settings };
+        pages = new View[] { status, energy, charging, history, health, dataPage, settings };
         FrameLayout slot = findViewById(R.id.battery_page_slot);
         for (View p : pages) {
             p.setVisibility(View.GONE);
@@ -89,10 +91,11 @@ public final class BatteryActivity extends Activity {
     }
 
     /** "am start ... -e page settings|energy|…" opens that tab (and "-e view cells" the Cells view); unknown names are ignored. */
-    /** "-e view schematic|cells" for Status, "simple|expert" for Health, "vehicle|region|prefs|chargers|totals|about" for
-     *  Settings (emulator and car checks; taps do not reach). */
+    /** "-e view schematic|cells" for Status, "simple|expert" for Health, "export" for Data (its Export button),
+     *  "vehicle|region|prefs|chargers|totals|about" for Settings (emulator and car checks; taps do not reach). */
     private void showView(String view) {
-        if ("simple".equals(view) || "expert".equals(view)) health.showView(view);
+        if ("export".equals(view)) dataPage.export();
+        else if ("simple".equals(view) || "expert".equals(view)) health.showView(view);
         else if (java.util.Arrays.asList(SettingsPage.VIEWS).contains(view)) settings.showView(view);
         else status.showView(view);
     }
@@ -172,6 +175,7 @@ public final class BatteryActivity extends Activity {
             case "charging": charging.setVisibleNow(visible); if (visible) charging.refresh(); break;
             case "history": history.setVisibleNow(visible); if (visible) history.refresh(); break;
             case "health": health.setVisibleNow(visible); if (visible) health.refresh(); break;
+            case "data": dataPage.setVisibleNow(visible); break;
             case "settings": settings.setVisibleNow(visible); if (visible) settings.refresh(); break;
             default: status.setVisibleNow(visible); break;
         }

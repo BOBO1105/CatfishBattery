@@ -20,6 +20,7 @@ import java.util.function.DoubleSupplier;
  */
 final class CarSignals {
     enum Q {
+        SOC_BMS("BMS SOC", "%"), SOC_DISPLAY("Displayed SOC", "%"),
         ENERGY_LEFT("Energy left", "Wh"), USABLE("Usable energy", "Wh"), GEAR("Gear", ""),
         SPEED("Speed", "km/h"), ODOMETER("Odometer", "km"), RANGE_RATED("Rated-condition range", "km"),
         RANGE_MODE("Range display mode", ""), FULL_RANGE("Full-charge range", "km");
@@ -51,8 +52,18 @@ final class CarSignals {
     static final int TYPE_CHARGING_ENDURANCE_MILEAGE = 0x2160730F; // E245 vendor: the full-charge range, as TarSoc1
 
     private static final Map<Q, List<Source>> CHAIN = new EnumMap<>(Q.class);
+    /** GEAR_SELECTION through CarPropertyManager, set by BatteryDataHub (needs a Context). */
+    static volatile java.util.function.Supplier<Integer> carGear;
+
+    static final int TYPE_EV_BATTERY_PERCENTAGE = 0x2160730E, DISP_HV_BATT_LVL = 0x21608057;
 
     static {
+        put(Q.SOC_BMS, new Source("APVP HvBattSoc", () -> apvp(VehicleBatteryReader.SOC_APVP, 0, 100)));
+        // the cluster's SOC: the BMS SOC inside the BMS's window (one decimal), else the car's whole-number figure
+        put(Q.SOC_DISPLAY,
+                new Source("HvBattSoc in the BMS window (CAN 0x293)", () -> VehicleProfile.displaySoc(apvp(VehicleBatteryReader.SOC_APVP, 0, 100))),
+                new Source("VHAL TYPE_EV_BATTERY_PERCENTAGE", () -> vhalFloat(TYPE_EV_BATTERY_PERCENTAGE, 1)),
+                new Source("VHAL DispHvBattLvlOfChrg", () -> vhalFloat(DISP_HV_BATT_LVL, 1)));
         put(Q.ENERGY_LEFT,
                 new Source("CAN 0x286 HvBattEgyAvlDcha1", () -> {
                     PackEnergy.Reading r = PackEnergy.latest();
@@ -68,9 +79,19 @@ final class CarSignals {
                 new Source("CAN, last seen", () -> positive(VehicleProfile.usableWh())));
         put(Q.GEAR,
                 new Source("VHAL GEAR_SELECTION", () -> vhalInt(GEAR_SELECTION)),
+                // the Galaxy E5's VHAL stream never sends the gear: ask CarPropertyManager (CAR_POWERTRAIN, granted)
+                new Source("CarPropertyManager GEAR_SELECTION", () -> {
+                    java.util.function.Supplier<Integer> g = carGear;
+                    Integer v = g == null ? null : g.get();
+                    return v == null ? Double.NaN : v;
+                }),
                 new Source("VHAL CURRENT_GEAR", () -> vhalInt(CURRENT_GEAR)));
-        put(Q.SPEED, new Source("VHAL PERF_VEHICLE_SPEED (m/s)", () -> Math.abs(vhalFloat(PERF_VEHICLE_SPEED, 3.6))));
-        put(Q.ODOMETER, new Source("VHAL PERF_ODOMETER", () -> Math.floor(vhalFloat(PERF_ODOMETER, 1))));
+        put(Q.SPEED,
+                new Source("VHAL PERF_VEHICLE_SPEED (m/s)", () -> Math.abs(vhalFloat(PERF_VEHICLE_SPEED, 3.6))),
+                new Source("APVP VehSpdLgtA (m/s)", () -> Math.abs(apvp(ApvpBatteryStream.SPEED_MS, -100, 100) * 3.6)));
+        put(Q.ODOMETER,
+                new Source("VHAL PERF_ODOMETER", () -> Math.floor(vhalFloat(PERF_ODOMETER, 1))),
+                new Source("CAN 0x160 BkpOfDstTrvld", () -> PackEnergy.odometerKm(System.currentTimeMillis())));
         put(Q.RANGE_RATED, new Source("APVP DstEstimdToEmptyForDrvgElecPred", () -> apvp(ApvpBatteryStream.RATED_REMAIN, 0, 2000)));
         put(Q.RANGE_MODE, new Source("APVP ShowTypOfDTESet", () -> apvp(ApvpBatteryStream.RANGE_MODE, 1, 2)));
         put(Q.FULL_RANGE,
@@ -121,6 +142,18 @@ final class CarSignals {
         VehicleBatteryReader r = BatteryDataHub.reader();
         Double v = r == null ? null : r.apvpValue(key, lo, hi);
         return v == null ? Double.NaN : v;
+    }
+
+    /** {"SOC_BMS":{"v":60.85,"src":"APVP HvBattSoc"}, …}: every quantity's value (null when none) and its source. */
+    static String valuesJson() {
+        StringBuilder b = new StringBuilder("{");
+        for (Q q : Q.values()) {
+            Value v = get(q);
+            if (b.length() > 1) b.append(',');
+            b.append('"').append(q.name()).append("\":{\"v\":").append(v.known() ? String.valueOf(Math.round(v.v * 100) / 100d) : "null")
+                    .append(",\"src\":\"").append(v.source).append("\"}");
+        }
+        return b.append('}').toString();
     }
 
     /** {"ENERGY_LEFT":"CAN 0x286 …", …}: which source each quantity uses right now ("" when none), for Settings. */

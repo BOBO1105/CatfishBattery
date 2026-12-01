@@ -1,0 +1,79 @@
+package com.catfish.battery;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Test;
+
+public class DataSheetTest {
+    @After public void clean() { VehicleProfile.reset(); PackEnergy.setLatest(null); I18n.setZh(false); }
+
+    private static DataSheet.Row find(List<DataSheet.Row> rows, String item) {
+        for (DataSheet.Row r : rows) if (r.item.equals(item)) return r;
+        throw new AssertionError("no row " + item);
+    }
+
+    @Test public void theClusterSocIsTheBmsSocInsideItsWindow() {
+        VehicleProfile.observeSocWindow(3, 100);
+        // Galaxy E5, 2026-12-01: BMS 60.85 % = cluster 60, 97.9 % = 98, 23.4 % = 21 (owner's screen)
+        assertEquals(59.64, VehicleProfile.displaySoc(60.85), 0.01);
+        assertEquals(98, Math.round(VehicleProfile.displaySoc(97.9)));
+        assertEquals(21, Math.round(VehicleProfile.displaySoc(23.4)));
+        assertEquals(0, VehicleProfile.displaySoc(2), 0);
+        VehicleProfile.reset();
+        assertTrue(Double.isNaN(VehicleProfile.displaySoc(50))); // no window seen: the car's own figure is used instead
+    }
+
+    @Test public void theSocWindowComesFromFrame0x293() {
+        List<CanSpiDecoder.Frame> frames = new ArrayList<>();
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x293, new byte[] {
+                0x20, 0x3c, (byte) 0xdf, (byte) 0xd0, 0x19, 0x1f, 0x6c, (byte) 0xbf })); // from the car, 2026-12-01
+        double[] w = PackEnergy.socWindow(new CanSpiDecoder.Snapshot(0, frames));
+        assertEquals(3, w[0], 0);
+        assertEquals(100, w[1], 0);
+        assertEquals(null, PackEnergy.socWindow(new CanSpiDecoder.Snapshot(0, new ArrayList<>())));
+    }
+
+    @Test public void rowsExplainEachValueAndExportAsCsv() throws Exception {
+        JSONObject d = new JSONObject("{\"battVoltageV\":376.5,\"battCurrentA\":2.1,\"lvBatteryV\":13.6,\"dcdcHiA\":1.3,\"dcdcLoA\":29.8,"
+                + "\"dcdcW\":460,\"socRaw\":100,\"energyWh\":10100,\"dcdcOn\":true,"
+                + "\"signals\":{\"SOC_BMS\":{\"v\":23.4,\"src\":\"APVP HvBattSoc\"},\"SOC_DISPLAY\":{\"v\":21.03,\"src\":\"x\"},\"SPEED\":{\"v\":74.38,\"src\":\"VHAL\"}},"
+                + "\"bms\":{\"leftWh\":10100,\"roomWh\":33100,\"sohPct\":95.5,\"ageMs\":20000},\"vehicle\":{\"kwh\":49.56,\"seenCells\":116},"
+                + "\"cells\":[{\"cell\":1,\"millivolts\":3290}],\"cellTemps\":[{\"sensor\":1,\"tempC\":14}]}");
+        List<DataSheet.Row> rows = DataSheet.rows(d, false);
+        assertEquals("21.0 %", find(rows, "Displayed SOC").value);
+        assertEquals("23.40 %", find(rows, "BMS SOC").value);
+        assertEquals("489 W", find(rows, "HV side power").value);       // 376.5 V x 1.3 A
+        assertEquals("405 W", find(rows, "12 V side power").value);     // 13.6 V x 29.8 A
+        assertEquals("43.20 kWh", find(rows, "Usable energy").value);   // 10.1 + 33.1
+        assertEquals("87.2 %", find(rows, "Usable vs nominal").value);
+        assertEquals("74.4 km/h", find(rows, "Speed").value);
+        assertEquals(UiFormat.MISSING, find(rows, "Odometer").value);  // never made up
+        int all = DataSheet.rows(d, true).size();
+        assertEquals(rows.size() + 2, all); // + one cell, one sensor
+        String csv = DataSheet.csv(rows, "2026-12-01 14:00:00");
+        assertTrue(csv.startsWith("Exported,2026-12-01 14:00:00\nGroup,Item,Value,Source,How it is worked out\n"));
+        assertTrue(csv.contains("\"Usable energy ÷ nominal: ageing (SOH), the BMS's reserve and cold all take a share\""));
+    }
+
+    @Test public void theOdometerComesFromTheZoneControllerFrame() {
+        // a made-up 12,345 km written with the DBC's Motorola bit order into a zeroed 64-byte CAN FD frame
+        byte[] frame = new byte[64];
+        long raw = 12_345;
+        int bit = CanSpiDecoder.ODOMETER.startBit;
+        for (int i = CanSpiDecoder.ODOMETER.length - 1; i >= 0; i--) {
+            if (((raw >> i) & 1) != 0) frame[bit / 8] |= (byte) (1 << (bit % 8));
+            bit = bit % 8 == 0 ? bit + 15 : bit - 1;
+        }
+        List<CanSpiDecoder.Frame> frames = new ArrayList<>();
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_ZCU1, 0x160, frame));
+        assertEquals(12_345, CanSpiDecoder.ODOMETER.value(new CanSpiDecoder.Snapshot(0, frames)), 0);
+        frames.set(0, new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x160, frame)); // another bus: not it
+        assertTrue(Double.isNaN(CanSpiDecoder.ODOMETER.value(new CanSpiDecoder.Snapshot(0, frames))));
+    }
+}

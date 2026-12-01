@@ -69,7 +69,8 @@ final class CellsModel {
     static CellsModel from(JSONObject data) {
         int cellCount = SchematicData.cellCount(data);
         Map<Integer, Integer> cells = cellSamples(data, cellCount);
-        Map<Integer, Integer> temps = sensorTemps(data);
+        int sensorCount = sensorCount(data);
+        Map<Integer, Integer> temps = sensorTemps(data, sensorCount);
         List<Integer> sorted = new ArrayList<>(cells.values());
         Collections.sort(sorted);
         int n = sorted.size();
@@ -99,9 +100,11 @@ final class CellsModel {
         }
         Marks tempMarks = new Marks(temps);
         List<Tile> sensors = new ArrayList<>();
-        for (int s = 1; s <= SENSORS; s++) {
+        for (int s = 1; s <= sensorCount; s++) {
             Integer v = temps.get(s);
-            sensors.add(new Tile("S" + s + " \u00b7 " + I18n.t(SENSOR_NAMES[s - 1]), StatusFormat.whole(v, " \u00b0C"),
+            // the place names are those of the 12-sensor packs (EX5, Galaxy E5); other packs show the numbers only
+            String name = sensorCount == SENSORS ? " \u00b7 " + I18n.t(SENSOR_NAMES[s - 1]) : "";
+            sensors.add(new Tile("S" + s + name, StatusFormat.whole(v, " \u00b0C"),
                     v == null ? WAIT : tempBand(v), tempMarks.of(v)));
         }
         return new CellsModel(modules, sensors);
@@ -138,8 +141,16 @@ final class CellsModel {
         return out;
     }
 
+    /** The pack's temperature sensors (HvBattCellTNr, via the reader), 12 when not known yet; at most MAX_SENSORS. */
+    static int sensorCount(JSONObject data) {
+        int n = data == null ? 0 : data.optInt("expectedCellTempCount", 0);
+        return n >= 1 && n <= VehicleProfile.MAX_SENSORS ? n : SENSORS;
+    }
+
     /** Valid sensor temperatures by sensor number (1-12, -40..120 °C), only while the stream is up. */
-    static Map<Integer, Integer> sensorTemps(JSONObject data) {
+    static Map<Integer, Integer> sensorTemps(JSONObject data) { return sensorTemps(data, SENSORS); }
+
+    static Map<Integer, Integer> sensorTemps(JSONObject data, int sensorCount) {
         Map<Integer, Integer> out = new LinkedHashMap<>();
         if (data == null || !data.optBoolean("streamConnected", false)) return out;
         JSONArray a = data.optJSONArray("cellTemps");
@@ -147,7 +158,7 @@ final class CellsModel {
             JSONObject x = a.optJSONObject(i);
             if (x == null) continue;
             Integer s = whole(x.opt("sensor")), t = whole(x.opt("tempC"));
-            if (s != null && s >= 1 && s <= SENSORS && t != null && t >= -40 && t <= 120) out.put(s, t);
+            if (s != null && s >= 1 && s <= sensorCount && t != null && t >= -40 && t <= 120) out.put(s, t);
         }
         return out;
     }

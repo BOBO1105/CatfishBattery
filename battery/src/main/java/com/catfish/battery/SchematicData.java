@@ -36,6 +36,7 @@ final class SchematicData {
     final String energyNote;
     /** Nominal pack voltage class next to "HV pack": "400 V" (all supported packs run 360-460 V). */
     final String packTag; // BECM DID 496D read in progress: the view shows a spinner in place of the value
+    final boolean namedSensors;
 
     SchematicData(JSONObject data) {
         boolean live = data != null && Boolean.TRUE.equals(data.opt("streamConnected"));
@@ -44,6 +45,8 @@ final class SchematicData {
         cellCount = cellCount(data);
         cells = samples(data,"cells","cell","millivolts",cellCount,2000,5000);
         temperatures = samples(current,"cellTemps","sensor","tempC",12,-40,120);
+        // the twelve anchors carry the places of the 12-sensor packs (EX5, Galaxy E5); another pack shows S1..S12 only
+        namedSensors = CellsModel.sensorCount(current) == CellsModel.SENSORS;
         extremes = SchematicReadings.Cells.of(cells);
         cellBands = new SchematicReadings.Band[cells.length];
         for (int i = 0; i < cells.length; i++) {
@@ -88,12 +91,15 @@ final class SchematicData {
         JSONObject health = data == null ? null : data.optJSONObject("soh");
         soh = SchematicReadings.soh(number(health,"pct",0,100),health == null ? null : health.optString("source",null));
         sohReading = health != null && "reading".equals(health.optString("state"));
-        soc = UiFormat.fixed(number(current,"soc",0,100),1,"%");
+        // the big SOC is the cluster's (the BMS SOC inside the BMS window); the BMS's own SOC goes next to the title
+        JSONObject signals = current == null ? null : current.optJSONObject("signals");
+        double shown = signalValue(signals,"SOC_DISPLAY",0,100), bmsSoc = signalValue(signals,"SOC_BMS",0,100);
+        soc = UiFormat.fixed(Double.isFinite(shown) ? shown : number(current,"soc",0,100),1,"%");
         lvSoc = UiFormat.fixed(number(current,"socRaw",0,100),1," %");
         packPower = SchematicReadings.packPower(watts);
         powerIn = watts < 0;
         range = Double.isFinite(km) ? "≈ " + UiFormat.fixed(km,0," km") : "";
-        packTag = packTag(data);
+        packTag = packTag(data) + (Double.isFinite(shown) && Double.isFinite(bmsSoc) ? " \u00b7 BMS " + UiFormat.fixed(bmsSoc,1," %") : "");
         packVA = UiFormat.fixed(volts,1," V") + " · " + UiFormat.fixed(amps,1," A");
         inlet = SchematicReadings.inlet(data);
         double v2lW = number(flow,"v2lV",0,300) * number(flow,"v2lA",0,100);
@@ -102,9 +108,11 @@ final class SchematicData {
                 + (hvOn && Double.isFinite(watts) ? " · " + UiFormat.power(Math.abs(watts)) : "");
         dcState = dcdcOn instanceof Boolean ? (dcOn ? "ON" : "OFF") : UiFormat.MISSING;
         lvState = dcdcOn instanceof Boolean ? (dcOn ? "charging" : "discharging") : UiFormat.MISSING;
-        dcHigh = UiFormat.fixed(number(current,"dcdcHiA",0,50),1," A");
-        dcLow = UiFormat.fixed(low,1," A") + " · "
-                + (Double.isNaN(converter) && Double.isFinite(derived) ? "≈ " : "") + UiFormat.power(conv);
+        // each side as volts x amps: the pack into the converter, the converter into the 12 V system (fleet logs: the
+        // ZCU's HvConvPwrAct sits between the two, about the input)
+        double high = number(current,"dcdcHiA",0,50);
+        dcHigh = UiFormat.fixed(high,1," A") + (Double.isFinite(volts * high) ? " · " + UiFormat.power(volts * high) : "");
+        dcLow = UiFormat.fixed(low,1," A") + (Double.isFinite(derived) ? " · " + UiFormat.power(derived) : "");
         lvVoltage = UiFormat.fixed(lv,1," V");
         lvBand = lv < 11.5 ? SchematicReadings.Band.DANGER : lv < 12 ? SchematicReadings.Band.WARN
                 : dcOn && Double.isFinite(lv) ? SchematicReadings.Band.GOOD : SchematicReadings.Band.WAIT;
@@ -195,6 +203,12 @@ final class SchematicData {
             notes[RANGE_REAL_VIEW] = enough ? I18n.t("Energy left unknown")
                     : I18n.f("Driven %d / %d km",(int) Math.floor(Double.isFinite(realKm) ? realKm : 0),(int) EnergyModel.REAL_MIN_KM);
         }
+    }
+
+    /** A CarSignals value from the page JSON ({"SOC_BMS":{"v":..,"src":..}}), NaN when missing or out of range. */
+    static double signalValue(JSONObject signals,String key,double min,double max) {
+        JSONObject q = signals == null ? null : signals.optJSONObject(key);
+        return number(q,"v",min,max);
     }
 
     /** "400 V", or "118 串" / "118 cells" once the reader knows the pack. */

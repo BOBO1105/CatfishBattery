@@ -24,7 +24,7 @@ public final class VehicleBatteryReader {
     private static final String TAG = "CFBatteryReader";
     private static final int SOC_PERCENT = 0x2160730E;
     private static final int SOC_DISPLAY = 0x21608057;
-    private static final int SOC_APVP = 0x126005BA;
+    static final int SOC_APVP = 0x126005BA;
     /**
      * SOC preference. HvBattSoc (APVP, the BMS value in 0.05 % steps) first: on build 244520 both VHAL percentages are
      * whole numbers (2026-11-21: TYPE_EV_BATTERY_PERCENTAGE 80.0, DispHvBattLvlOfChrg 80.0, HvBattSoc 80.95), so the
@@ -309,7 +309,8 @@ public final class VehicleBatteryReader {
                 propertyId == BATT_CAP_ESTIMD || propertyId == HV_BATT_CAP || isFlowId(propertyId) ||
                 propertyId == ApvpBatteryStream.CELL_U_MAX || propertyId == ApvpBatteryStream.CELL_U_MIN ||
                 propertyId == ApvpBatteryStream.SENSOR_COUNT || propertyId == ApvpBatteryStream.RANGE_MODE ||
-                propertyId == ApvpBatteryStream.FULL_RANGE || propertyId == ApvpBatteryStream.RATED_REMAIN;
+                propertyId == ApvpBatteryStream.FULL_RANGE || propertyId == ApvpBatteryStream.RATED_REMAIN ||
+                propertyId == ApvpBatteryStream.SPEED_MS;
     }
 
     private static boolean isFlowId(int propertyId) {

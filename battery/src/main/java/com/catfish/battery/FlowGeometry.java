@@ -55,6 +55,15 @@ final class FlowGeometry {
         return routes;
     }
 
+    /** Length of a route in design units. */
+    static float length(int route) {
+        float[] lengths = LENGTHS[route];
+        return lengths[lengths.length - 1];
+    }
+
+    /** The points of a route (x, y interleaved), for drawing it. */
+    static float[] points(int route) { return ROUTES[route].clone(); }
+
     static void position(int route, float fraction, float[] xy) {
         float[] points = ROUTES[route];
         float[] lengths = LENGTHS[route];

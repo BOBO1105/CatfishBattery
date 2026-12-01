@@ -28,8 +28,9 @@ import java.util.function.Supplier;
  */
 final class PackEnergy {
     private static final String TAG = "CatfishEnergy";
-    // once a minute: the value moves slowly and each poll is a broker connection; fresh for two polls
-    static final long POLL_S = 60, FRESH_MS = 150_000L;
+    // once a minute parked (the values move slowly, each poll is a broker connection), every 15 s while moving so the
+    // odometer marks a trip's ends closely; a reading counts as fresh for two parked polls
+    static final long POLL_S = 60, MOVING_POLL_S = 15, FRESH_MS = 150_000L;
     /** At most one history row per 6 h: an app restart in the same park must not add a second point. */
     static final long MIN_GAP_MS = 6 * 3_600_000L;
     private static final String HEADER = "ts,usable_wh,soc";
@@ -58,6 +59,11 @@ final class PackEnergy {
     }
 
     private static volatile Reading latest;
+    private static volatile double odometerKm = Double.NaN;
+    private static volatile long odometerAt;
+
+    /** The odometer from CAN 0x160 (1 km steps) while fresh, else NaN. */
+    static double odometerKm(long now) { return now - odometerAt <= FRESH_MS ? odometerKm : Double.NaN; }
 
     private final File file;
     private final Supplier<Integer> gear;
@@ -91,6 +97,13 @@ final class PackEnergy {
         return new Reading(left, room, soh > 0 && soh <= 100 ? soh : Double.NaN, now);
     }
 
+    /** {min, max} of HvBattSocLimMin / Max (0x293), or null when missing or implausible. */
+    static double[] socWindow(CanSpiDecoder.Snapshot snapshot) {
+        if (snapshot == null) return null;
+        double min = CanSpiDecoder.HV_BATT_SOC_LIM_MIN.value(snapshot), max = CanSpiDecoder.HV_BATT_SOC_LIM_MAX.value(snapshot);
+        return min >= 0 && min <= 20 && max >= 80 && max <= 100 ? new double[]{min, max} : null;
+    }
+
     private static boolean valid(double wh) { return Double.isFinite(wh) && wh >= 0 && wh < INVALID_WH; }
 
     synchronized void start() {
@@ -98,10 +111,16 @@ final class PackEnergy {
         executor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "CFPackEnergy"); t.setDaemon(true); return t;
         });
-        executor.scheduleWithFixedDelay(() -> {
-            try { tick(System.currentTimeMillis()); }
-            catch (RuntimeException e) { Log.w(TAG, "BMS energy poll failed", e); }
-        }, 2, POLL_S, TimeUnit.SECONDS);
+        executor.schedule(this::run, 2, TimeUnit.SECONDS);
+    }
+
+    private void run() {
+        try { tick(System.currentTimeMillis()); }
+        catch (RuntimeException e) { Log.w(TAG, "BMS energy poll failed", e); }
+        boolean moving = CarSignals.value(CarSignals.Q.SPEED) > 2;
+        synchronized (this) {
+            if (executor != null) executor.schedule(this::run, moving ? MOVING_POLL_S : POLL_S, TimeUnit.SECONDS);
+        }
     }
 
     synchronized void stop() {
@@ -110,7 +129,12 @@ final class PackEnergy {
     }
 
     void tick(long now) {
-        Reading r = decode(fetch.get(), now);
+        CanSpiDecoder.Snapshot snapshot = fetch.get();
+        double odo = snapshot == null ? Double.NaN : CanSpiDecoder.ODOMETER.value(snapshot);
+        if (odo > 0 && odo < 2_000_000) { odometerKm = odo; odometerAt = now; }
+        double[] window = socWindow(snapshot);
+        if (window != null) VehicleProfile.observeSocWindow(window[0], window[1]);
+        Reading r = decode(snapshot, now);
         if (r == null) return;
         latest = r;
         VehicleProfile.observeUsableEnergy(r.usableWh());
