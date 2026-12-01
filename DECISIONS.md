@@ -336,3 +336,17 @@ Do not resolve signer mismatches by uninstalling or clearing data.
   "HV 489 W -> 12 V 405 W, 83 % efficient" (currents are on the Data page); 12 V reads voltage, SOC and a small
   battery filled to the SOC.
 
+## EVCC Open API dual channel with per-property fallback & release signing (2026-12-01, 1.9.0)
+- Added a strictly read-only EVCC Open API Binder channel (`EvccApiProtocol`, `EvccApiChannel`, `com.kooo.evcc.evccapi.BIND`)
+  as the default data channel (`Mode.EVCC`) alongside the built-in native channels (`Mode.NATIVE`, VHAL/APVP/CarPropertyManager/CAN).
+- Resolution is per-property with automatic fallback: when EVCC is absent, unauthorized, disconnected, an EVCC source is disabled,
+  or an individual property is missing/invalid (e.g. E245 APVP dead-zero `HvBattEgyAvlDcha1 = 0`), only that property falls back to
+  the built-in channel while other properties continue using EVCC.
+- Added **Settings > Data connection** (`SettingsPage`) showing live EVCC handshake state, active sources, fallback link states
+  (VHAL / APVP / CAN), one-tap jump to EVCC authorization, instant mode toggle, and per-property link visibility across all 28 core
+  properties; added the "Data channel" row to `DataSheet` / `DataPage`.
+- Moved official fork releases onto a dedicated 4096-bit signing key stored strictly outside git (GitHub Repository Secrets via
+  `.github/workflows/release.yml`, SHA-256 `9ba0cfc4…e7d2`, verified by `apksigner` before publishing to GitHub Releases and the
+  EVCC Store).
+
+
