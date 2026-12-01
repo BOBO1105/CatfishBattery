@@ -12,9 +12,9 @@ import java.util.Locale;
  * Pack: everything is read from the car, nothing is looked up. Cells: frame 0 of the BMS cell struct
  * (PA_HvBattCellUIInfo_Res). Capacity: HvBattCap (Ah). Temperature sensors: HvBattCellTNr. Rated range:
  * DstEstimdToEmptyForTarSoc1 while the range display is set to rated (ShowTypOfDTESet = 1), kept once seen.
- * Energy: cells x Ah x 3.2 V (LFP nominal; 116 x 133.5 Ah gives 49.55 kWh against the 49.52 published for the 440 km
- * Galaxy E5). The Galaxy E5 reports no energy left (HvBattEgyAvlDcha1 and EV_BATTERY_LEVEL stay 0, checked on the car
- * and in the EVCC fleet logs, 2026-12-01), so it is estimated as energy x SOC x {@link #USABLE}.
+ * Nominal energy: cells x Ah x 3.2 V (LFP nominal; 116 x 133.5 Ah gives 49.55 kWh against the 49.52 published for the
+ * 440 km Galaxy E5); shown as "nominal" only. The energy the app works with is the BMS's own usable window
+ * (HvBattEgyAvlDcha1 + HvBattEgyAvlChrg1 from CAN, see PackEnergy), kept in prefs so it is known before the first read.
  */
 final class VehicleProfile {
     enum Model {
@@ -31,11 +31,6 @@ final class VehicleProfile {
         String title() { return I18n.zh() ? zh : en; }
     }
 
-    /**
-     * Energy available per unit of nominal energy x BMS SOC: HvBattEgyAvlDcha1 / (cells x Ah x 3.2 V x HvBattSoc) on
-     * the EX5, which reports it, read 0.86-0.94 (median 0.905) over 28 EVCC fleet readings of the 118-cell pack.
-     */
-    static final double USABLE = 0.905;
     /** Nominal LFP cell voltage. */
     static final double CELL_V = 3.2;
     static final int MAX_CELLS = 200, MAX_SENSORS = 24;
@@ -44,7 +39,7 @@ final class VehicleProfile {
 
     private static volatile Model model = Model.GENERIC;
     private static volatile Model manualModel;
-    private static volatile int seenCells, seenSensors, maxSensor, ratedKm;
+    private static volatile int seenCells, seenSensors, maxSensor, ratedKm, usableWh;
     private static volatile double seenAh = Double.NaN;
     private static volatile android.content.SharedPreferences store;
 
@@ -88,7 +83,7 @@ final class VehicleProfile {
 
     // ---- live state ----
 
-    static final String KEY_MODEL = "vehicleModel", KEY_RATED = "ratedRangeKm", AUTO = "auto";
+    static final String KEY_MODEL = "vehicleModel", KEY_RATED = "ratedRangeKm", KEY_USABLE = "usableWh", AUTO = "auto";
 
     /** Detects the model, applies the driver's pinned model and restores the rated range seen before. */
     static void init(android.content.Context context) {
@@ -98,6 +93,7 @@ final class VehicleProfile {
         android.content.SharedPreferences p = store;
         setManual(modelOf(p.getString(KEY_MODEL, AUTO)));
         ratedKm = p.getInt(KEY_RATED, 0);
+        usableWh = p.getInt(KEY_USABLE, 0);
     }
 
     static void save(android.content.Context context, String modelName) {
@@ -150,6 +146,21 @@ final class VehicleProfile {
         if (p != null) p.edit().putInt(KEY_RATED, rounded).apply();
     }
 
+    /**
+     * The BMS's usable window (HvBattEgyAvlDcha1 + HvBattEgyAvlChrg1, Wh). Saved when it moves by 100 Wh or more, so a
+     * restart has it before the first CAN read without writing prefs every 30 s.
+     */
+    static void observeUsableEnergy(double wh) {
+        if (!Double.isFinite(wh) || wh < 1000 || wh > 300_000) return;
+        int rounded = (int) Math.round(wh), before = usableWh;
+        usableWh = rounded;
+        android.content.SharedPreferences p = store;
+        if (p != null && Math.abs(rounded - before) >= 100) p.edit().putInt(KEY_USABLE, rounded).apply();
+    }
+
+    /** The BMS's usable window in Wh (live, else the last one seen); 0 until the first CAN read. */
+    static int usableWh() { return usableWh; }
+
     static Model model() {
         Model m = manualModel;
         return m != null ? m : model;
@@ -180,19 +191,19 @@ final class VehicleProfile {
     /** Nominal kWh from the BMS: cells x Ah x 3.2 V; NaN until both are reported. */
     static double energyKwh() { return nominalKwh(seenCells, seenAh); }
 
-    /** Usable Wh per SOC %, for the energy left and charges logged without the car's own pack energy; NaN until known. */
+    /** Usable Wh per SOC %: the BMS window / 100, for charges logged without the car's energy; NaN until known. */
     static double whPerSoc() {
-        double kwh = energyKwh();
-        return Double.isFinite(kwh) ? kwh * 1000 * USABLE / 100 : Double.NaN;
+        int wh = usableWh;
+        return wh > 0 ? wh / 100d : Double.NaN;
     }
 
-    /** "116 串 · 133.5 Ah · 49.6 kWh" from what the BMS reported; "" before the first struct. */
+    /** "116 串 · 133.5 Ah · 标称 49.6 kWh" from what the BMS reported; "" before the first struct. */
     static String packSummary() {
         int cells = seenCells;
         if (cells <= 0) return "";
         double ah = seenAh, kwh = energyKwh();
         return cells + (I18n.zh() ? " 串" : " cells") + (Double.isFinite(ah) ? " · " + UiFormat.fixed(ah, 1, " Ah") : "")
-                + (Double.isFinite(kwh) ? " · " + UiFormat.fixed(kwh, 1, " kWh") : "");
+                + (Double.isFinite(kwh) ? " · " + I18n.t("nominal") + " " + UiFormat.fixed(kwh, 1, " kWh") : "");
     }
 
     /** "银河 E5 · 440 km" once the rated range is known, "银河 E5 · 49.6 kWh" before, "银河 E5" before the BMS reports. */
@@ -209,13 +220,14 @@ final class VehicleProfile {
                 + "\",\"packSummary\":\"" + packSummary() + "\",\"cells\":" + cellCount() + ",\"sensors\":" + sensorCount()
                 + ",\"seenCells\":" + seenCells + ",\"ah\":" + (Double.isFinite(ah) ? ah : "null")
                 + ",\"kwh\":" + (Double.isFinite(kwh) ? Math.round(kwh * 100) / 100d : "null")
-                + ",\"ratedKm\":" + (ratedKm > 0 ? ratedKm : "null") + ",\"modelAuto\":" + !modelManual() + "}";
+                + ",\"ratedKm\":" + (ratedKm > 0 ? ratedKm : "null") + ",\"usableWh\":" + (usableWh > 0 ? usableWh : "null")
+                + ",\"modelAuto\":" + !modelManual() + "}";
     }
 
     /** Test hook: forget everything observed and pinned. */
     static void reset() {
         model = Model.GENERIC; manualModel = null; store = null;
-        seenCells = 0; seenSensors = 0; maxSensor = 0; ratedKm = 0; seenAh = Double.NaN;
+        seenCells = 0; seenSensors = 0; maxSensor = 0; ratedKm = 0; usableWh = 0; seenAh = Double.NaN;
     }
 
     private static String norm(String s) { return s == null ? "" : s.trim().toLowerCase(Locale.ROOT); }

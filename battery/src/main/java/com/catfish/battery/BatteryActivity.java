@@ -83,10 +83,16 @@ public final class BatteryActivity extends Activity {
             tabs[i].setOnClickListener(v -> select(name));
         }
         show(page);
-        if (getIntent() != null && getIntent().getStringExtra("view") != null) status.showView(getIntent().getStringExtra("view"));
+        if (getIntent() != null && getIntent().getStringExtra("view") != null) showView(getIntent().getStringExtra("view"));
     }
 
     /** "am start ... -e page settings" opens that tab (and "-e view cells" the Cells view); unknown names are ignored. */
+    /** "-e view schematic|cells" for Status, "simple|expert" for Health (emulator and car checks; taps do not reach). */
+    private void showView(String view) {
+        if ("simple".equals(view) || "expert".equals(view)) health.showView(view);
+        else status.showView(view);
+    }
+
     private static String requestedPage(android.content.Intent intent, String fallback) {
         String asked = intent == null ? null : intent.getStringExtra("page");
         for (String p : PAGES) if (p.equals(asked)) return p;
@@ -97,7 +103,7 @@ public final class BatteryActivity extends Activity {
         super.onNewIntent(intent);
         String asked = requestedPage(intent, null);
         if (asked != null) select(asked);
-        if (intent != null && intent.getStringExtra("view") != null) status.showView(intent.getStringExtra("view"));
+        if (intent != null && intent.getStringExtra("view") != null) showView(intent.getStringExtra("view"));
     }
 
     @Override protected void onResume() {

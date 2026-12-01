@@ -34,7 +34,7 @@ final class HealthPage extends FrameLayout {
     private final TextView soh, verdict, meta, rateKm, rateYear, projection, collectHead, collectBody, sinceNew;
     private final View rates, collect;
     private final LinearLayout collectTrack;
-    private final HealthChartView byTime, byKm, byDiff;
+    private final HealthChartView byTime, byKm, byDiff, byUsable;
     private final LinearLayout table;
     private boolean expertShown, visible;
 
@@ -146,7 +146,10 @@ final class HealthPage extends FrameLayout {
         byTime = new HealthChartView(context, ui, "SOH vs date", "", 365.2425, "%/year", "");
         byKm = new HealthChartView(context, ui, "SOH vs distance", "", 10_000, "%/10k km", "");
         byDiff = new HealthChartView(context, ui, "SOH vs cell spread", "V diff", 1, "%/mV", "correlation, not cause");
-        HealthChartView[] all = { byTime, byKm, byDiff };
+        // the BMS's usable window (CAN, once per park): a finer capacity trend than the 0.5 % SOH steps
+        byUsable = new HealthChartView(context, ui, "Usable energy vs date", "", 365.2425, "kWh/year", "");
+        byUsable.setYUnit(" kWh");
+        HealthChartView[] all = { byTime, byKm, byDiff, byUsable };
         for (int i = 0; i < all.length; i++) {
             if (i > 0) charts.addView(ui.space(20, 1));
             ui.panel(all[i]);
@@ -173,7 +176,8 @@ final class HealthPage extends FrameLayout {
             try {
                 List<SohRecorder.Entry> rows = BatteryDataHub.sohEntries();
                 HealthModel model = HealthModel.from(rows, System.currentTimeMillis(), TimeZone.getDefault());
-                main.post(() -> { if (visible) render(model); });
+                List<PackEnergy.Entry> usable = BatteryDataHub.usableEntries();
+                main.post(() -> { if (visible) { render(model); renderUsable(usable); } });
             } catch (RuntimeException e) {
                 Log.e(TAG, "Health page load failed", e);
             }
@@ -214,6 +218,24 @@ final class HealthPage extends FrameLayout {
             ChargingUi.set(none, "No SOH reading yet: open the app once in Park.");
             table.addView(none, margins(ChargingUi.fillWidth(), 16));
         }
+    }
+
+    /** Usable window (kWh) by day since the first park reading, with its trend; the latest value under the SOH. */
+    private void renderUsable(List<PackEnergy.Entry> rows) {
+        int n = rows.size();
+        double[] x = new double[n], y = new double[n];
+        for (int i = 0; i < n; i++) {
+            x[i] = (rows.get(i).ts - rows.get(0).ts) / 86_400_000d;
+            y[i] = rows.get(i).usableWh / 1000d;
+        }
+        TimeZone zone = TimeZone.getDefault();
+        // like the SOH charts: a trend only once the readings span HealthModel.MIN_DAYS
+        boolean enough = n >= 2 && x[n - 1] >= HealthModel.MIN_DAYS;
+        byUsable.setNote(enough ? "" : I18n.f("rough until %d days of readings (%d so far)", HealthModel.MIN_DAYS, n == 0 ? 0 : (int) x[n - 1] + 1));
+        byUsable.setData(x, y, enough ? HealthModel.fit(x, y) : null,
+                n == 0 ? "" : UiFormat.date(rows.get(0).ts, zone), n == 0 ? "" : UiFormat.date(rows.get(n - 1).ts, zone));
+        int live = VehicleProfile.usableWh();
+        if (live > 0) ChargingUi.set(meta, meta.getText() + " · " + I18n.f("Usable %s (BMS)", UiFormat.fixed(live / 1000d, 1, " kWh")));
     }
 
     private LinearLayout tableRow(String[] cells, boolean header) {
@@ -262,6 +284,8 @@ final class HealthPage extends FrameLayout {
         t.setClickable(true);
         return t;
     }
+
+    void showView(String view) { showExpert("expert".equals(view)); }
 
     private void showExpert(boolean on) {
         expertShown = on;

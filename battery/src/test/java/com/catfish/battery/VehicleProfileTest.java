@@ -34,10 +34,12 @@ public class VehicleProfileTest {
         VehicleProfile.observeCapacity(133.5);
         assertEquals(116, VehicleProfile.cellCount());
         assertEquals(49.55, VehicleProfile.energyKwh(), .01); // 116 x 133.5 Ah x 3.2 V; published: 49.52
-        assertEquals(49555 * VehicleProfile.USABLE / 100, VehicleProfile.whPerSoc(), 1);
+        assertTrue(Double.isNaN(VehicleProfile.whPerSoc())); // the nominal figure never drives the energy
+        VehicleProfile.observeUsableEnergy(43_200);
+        assertEquals(432, VehicleProfile.whPerSoc(), 0);
         assertEquals("Galaxy E5 · 49.6 kWh", VehicleProfile.title());
         I18n.setZh(true);
-        assertEquals("116 串 · 133.5 Ah · 49.6 kWh", VehicleProfile.packSummary());
+        assertEquals("116 串 · 133.5 Ah · 标称 49.6 kWh", VehicleProfile.packSummary());
         assertTrue(VehicleProfile.json().contains("\"kwh\":49.56"));
     }
 
@@ -80,9 +82,10 @@ public class VehicleProfileTest {
         assertNull(VehicleBatteryReader.packEnergy(0d, 75d));
         assertEquals(0d, VehicleBatteryReader.packEnergy(0d, 0.5d), 0);
         assertEquals(41000d, VehicleBatteryReader.packEnergy(41000d, 75d), 0);
-        assertNull(VehicleBatteryReader.estimatedEnergyWh(75d)); // no pack reported yet
-        VehicleProfile.observeCells(116);
-        VehicleProfile.observeCapacity(133.5);
-        assertEquals(49555 * VehicleProfile.USABLE * .75, VehicleBatteryReader.estimatedEnergyWh(75d), 10);
+        assertNull(VehicleBatteryReader.estimatedEnergyWh(75d)); // no BMS window seen yet
+        VehicleProfile.observeUsableEnergy(43_200);
+        assertEquals(32_400, VehicleBatteryReader.estimatedEnergyWh(75d), 0.5);
+        VehicleProfile.observeUsableEnergy(500); // implausible: ignored
+        assertEquals(432, VehicleProfile.whPerSoc(), 0);
     }
 }

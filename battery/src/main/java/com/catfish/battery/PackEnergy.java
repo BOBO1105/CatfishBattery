@@ -1,0 +1,171 @@
+package com.catfish.battery;
+
+import android.util.Log;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
+/**
+ * The BMS's own energy figures, read from the head unit's canspi CAN snapshot (subscribe-only MQTT, 127.0.0.1:1883)
+ * every 30 s. The Galaxy E5's BECM sends them on PropulsionCAN, but the head unit does not map them to APVP or VHAL
+ * (both read 0): on the car, 2026-12-01, 0x286 HvBattEgyAvlDcha1 = 26,220 Wh and 0x298 HvBattEgyAvlChrg1 = 16,980 Wh
+ * at BMS SOC 60.85 %, so the present window is 43,200 Wh and 26,220 / 43,200 = 60.7 % matches the SOC; 0x293
+ * HvBattEgyCdn (SOH) read 95.5 %.
+ * Energy left = HvBattEgyAvlDcha1; usable window = HvBattEgyAvlDcha1 + HvBattEgyAvlChrg1 (it already includes ageing,
+ * the BMS reserve and temperature). The window is logged once per park to usable.csv (ts,usable_wh,soc) for the
+ * Health page.
+ */
+final class PackEnergy {
+    private static final String TAG = "CatfishEnergy";
+    static final long POLL_S = 30, FRESH_MS = 120_000L;
+    /** At most one history row per 6 h: an app restart in the same park must not add a second point. */
+    static final long MIN_GAP_MS = 6 * 3_600_000L;
+    private static final String HEADER = "ts,usable_wh,soc";
+    /** 13-bit raw x 20 Wh: all ones (8191) is the signal's invalid value. */
+    private static final double INVALID_WH = 8191 * 20d;
+
+    static final class Reading {
+        final double leftWh, roomWh, sohPct;
+        final long atMs;
+
+        Reading(double leftWh, double roomWh, double sohPct, long atMs) {
+            this.leftWh = leftWh; this.roomWh = roomWh; this.sohPct = sohPct; this.atMs = atMs;
+        }
+
+        /** HvBattEgyAvlDcha1 + HvBattEgyAvlChrg1. */
+        double usableWh() { return leftWh + roomWh; }
+
+        boolean fresh(long now) { return now - atMs <= FRESH_MS; }
+    }
+
+    static final class Entry {
+        final long ts;
+        final double usableWh, soc;
+
+        Entry(long ts, double usableWh, double soc) { this.ts = ts; this.usableWh = usableWh; this.soc = soc; }
+    }
+
+    private static volatile Reading latest;
+
+    private final File file;
+    private final Supplier<Integer> gear;
+    private final Supplier<CanSpiDecoder.Snapshot> fetch;
+    private final Supplier<Double> soc;
+    private final List<Entry> entries = new ArrayList<>();
+    private ScheduledExecutorService executor;
+    private boolean recordedThisPark;
+
+    PackEnergy(File dir, Supplier<Integer> gear, Supplier<CanSpiDecoder.Snapshot> fetch, Supplier<Double> soc) {
+        this.file = new File(dir, "usable.csv");
+        this.gear = gear;
+        this.fetch = fetch;
+        this.soc = soc;
+        load();
+    }
+
+    /** The latest BMS reading, null before the first one (or when the car does not forward the frames). */
+    static Reading latest() { return latest; }
+
+    /** Test hook. */
+    static void setLatest(Reading r) { latest = r; }
+
+    /** The three BMS signals from one snapshot; null unless both energies are present and valid. */
+    static Reading decode(CanSpiDecoder.Snapshot snapshot, long now) {
+        if (snapshot == null) return null;
+        double left = CanSpiDecoder.HV_BATT_EGY_AVL_DCHA.value(snapshot);
+        double room = CanSpiDecoder.HV_BATT_EGY_AVL_CHRG.value(snapshot);
+        double soh = CanSpiDecoder.HV_BATT_EGY_CDN.value(snapshot);
+        if (!valid(left) || !valid(room) || left + room < 1000) return null;
+        return new Reading(left, room, soh > 0 && soh <= 100 ? soh : Double.NaN, now);
+    }
+
+    private static boolean valid(double wh) { return Double.isFinite(wh) && wh >= 0 && wh < INVALID_WH; }
+
+    synchronized void start() {
+        if (executor != null) return;
+        executor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "CFPackEnergy"); t.setDaemon(true); return t;
+        });
+        executor.scheduleWithFixedDelay(() -> {
+            try { tick(System.currentTimeMillis()); }
+            catch (RuntimeException e) { Log.w(TAG, "BMS energy poll failed", e); }
+        }, 2, POLL_S, TimeUnit.SECONDS);
+    }
+
+    synchronized void stop() {
+        if (executor != null) executor.shutdownNow();
+        executor = null;
+    }
+
+    void tick(long now) {
+        Reading r = decode(fetch.get(), now);
+        if (r == null) return;
+        latest = r;
+        VehicleProfile.observeUsableEnergy(r.usableWh());
+        Integer g = gear.get();
+        synchronized (this) {
+            if (g == null || g != SohRecorder.GEAR_PARK) { recordedThisPark = false; return; }
+            if (recordedThisPark) return;
+            recordedThisPark = true;
+            if (!shouldRecord(entries.isEmpty() ? null : entries.get(entries.size() - 1), now)) return;
+            Double s = soc.get();
+            append(new Entry(now, r.usableWh(), s == null ? Double.NaN : s));
+        }
+    }
+
+    static boolean shouldRecord(Entry last, long now) { return last == null || now - last.ts >= MIN_GAP_MS; }
+
+    private void append(Entry e) {
+        entries.add(e);
+        try {
+            if (!file.exists()) {
+                File parent = file.getParentFile();
+                if (parent != null) parent.mkdirs();
+                Files.write(file.toPath(), (HEADER + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+            Files.write(file.toPath(), (row(e) + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
+        } catch (IOException ex) {
+            Log.w(TAG, "Usable energy history not saved", ex);
+        }
+    }
+
+    static String row(Entry e) {
+        return String.format(Locale.ROOT, "%d,%.0f,%s", e.ts, e.usableWh, Double.isNaN(e.soc) ? "" : String.format(Locale.ROOT, "%.1f", e.soc));
+    }
+
+    static Entry parse(String line) {
+        String[] parts = line.split(",", -1);
+        if (parts.length < 2) return null;
+        try {
+            double soc = parts.length > 2 && !parts[2].trim().isEmpty() ? Double.parseDouble(parts[2].trim()) : Double.NaN;
+            return new Entry(Long.parseLong(parts[0].trim()), Double.parseDouble(parts[1].trim()), soc);
+        } catch (NumberFormatException header) {
+            return null;
+        }
+    }
+
+    private void load() {
+        if (!file.exists()) return;
+        try {
+            for (String line : Files.readAllLines(file.toPath(), StandardCharsets.UTF_8)) {
+                Entry e = parse(line);
+                if (e != null) entries.add(e);
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "Usable energy history unreadable", e);
+        }
+    }
+
+    synchronized List<Entry> entries() { return Collections.unmodifiableList(new ArrayList<>(entries)); }
+}

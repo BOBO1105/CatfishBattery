@@ -163,7 +163,7 @@ public class BatteryLoggerTest {
 
     /** A live snapshot: SOC, the car's pack energy (Wh), pack current (below 0 into the pack) and motor current. */
     private static VehicleBatteryReader.Snapshot snap(double soc, double wh, double amps, double isgA, Double dcKw, String flow) {
-        return new VehicleBatteryReader.Snapshot(true, soc, "test", null, 0, "test", wh, 30d, 390d, amps, 390d * amps / 1000d,
+        return new VehicleBatteryReader.Snapshot(true, soc, "test", null, 0, "test", wh, "car", 30d, 390d, amps, 390d * amps / 1000d,
                 null, null, Collections.<VehicleBatteryReader.CellSample>emptyList(), false, 0L, 0L, 0, 0, null, null, null,
                 13.5d, null, Collections.<VehicleBatteryReader.CellTemp>emptyList(), null, null, null, null, dcKw, null, null,
                 null, isgA, 390d, null, null, null, flow);

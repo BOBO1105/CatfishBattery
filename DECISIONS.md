@@ -216,7 +216,7 @@ Do not resolve signer mismatches by uninstalling or clearing data.
   night, steel by day), a neon outline and a glass sheen on each module top, a soft day backdrop. Geometry, the 12 sensor
   anchors, the flow paths and the Cells switch are unchanged; modules split the cells 30/30/29/29 (118), 29 x 4 (116),
   34/34/33/33 (134). Positions stay illustrative.
-- `am start ... -e page <status|charging|history|health|settings> -e view <schematic|cells>` opens a tab; the emulator
+- `am start ... -e page <status|charging|history|health|settings> -e view <schematic|cells|simple|expert>` opens a tab; the emulator
   sweep uses it where shell taps do not reach the VM.
 
 ## No in-app update (2026-12-01, 1.7.1)
@@ -266,3 +266,22 @@ Do not resolve signer mismatches by uninstalling or clearing data.
 - Removed: the pack table, the manual pack choice, BatteryLogger.WH_PER_SOC and EXPECTED_CELL_COUNT /
   EXPECTED_CELL_TEMP_COUNT (sensor numbers up to 24 are accepted now).
 
+## Energy from the BMS over CAN (2026-12-01, 1.7.5)
+- The Galaxy E5's BECM does send its energy on PropulsionCAN; the head unit just does not map it to APVP / VHAL
+  (both read 0). From the canspi snapshot (subscribe-only MQTT, as SohRecorder already did for SOH), decoded with the
+  car's own DBC (gee.json, E245 v1.0.3), on the car: 0x286 HvBattEgyAvlDcha1 26,220 Wh, 0x298 HvBattEgyAvlChrg1
+  16,980 Wh, 0x293 HvBattEgyCdn 95.5 % (SOH), HvBattSocLimMax/Min 100 / 3 %, Hi/Lo 95 / 10 %, at BMS SOC 60.85 %.
+  26,220 / (26,220 + 16,980) = 60.7 % matches the SOC: the sum is the BMS's present usable window.
+- PackEnergy polls it every 30 s (own MQTT client id "catfish-battery-egy", so the SOH read's session is never taken
+  over). Energy left = HvBattEgyAvlDcha1 ("BMS 实时值"); else the car's EV_BATTERY_LEVEL (EX5); else the last window
+  seen x SOC ("≈"). Wh per SOC % for charge logs = window / 100. The 0.905 factor is gone.
+- 3.2 V stays, for the "nominal" figure only: the BMS publishes Ah but no nominal voltage, and the window cannot give
+  one (43,200 / (116 x 133.5 x 0.955) = 2.92 V per cell, below any LFP voltage: the window is conservative, with the
+  reserve and the 14 C temperature taken off). 116 x 133.5 x 3.2 = 49.55 kWh against the 49.52 published.
+- Ageing: shown as the BMS reports it, SOH (0x293) and the window, which already includes it. The window is logged
+  once per park (usable.csv) and charted on the Health page: a finer capacity trend than SOH's 0.5 % steps.
+- BECM DID 496D cannot be read on the Galaxy E5 (no com.geely.udsmiddleware.VehicleDiagIF on this firmware); the SOH
+  there is the canspi HvBattEgyCdn, which matched the DID on the EX5 (96.5 % against 96.44 %).
+- usable.csv takes one row per park and at most one per 6 h (an app restart in the same park adds none); the Health
+  chart draws a trend only once the rows span 30 days, like the SOH charts. Checked on the car 2026-12-01: range card
+  "26.1 kWh · BMS 实时值", Settings "可用电量 43.2 kWh · SOH 95.5 %", Health "可用 43.2 kWh（BMS）".

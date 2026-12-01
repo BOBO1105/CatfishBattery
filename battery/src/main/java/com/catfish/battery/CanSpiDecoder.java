@@ -23,6 +23,8 @@ final class CanSpiDecoder {
     static final Signal HV_BATT_EGY_CDN = new Signal("HvBattEgyCdn", 0x293, 63, 8, false, 0.5, 0, "%");
     static final Signal HV_BATT_PWR_CDN = new Signal("HvBattPwrCdn", 0x301, 7, 8, false, 0.5, 0, "%");
     static final Signal HV_BATT_EGY_AVL_DCHA = new Signal("HvBattEgyAvlDcha1", 0x286, 4, 13, false, 20, 0, "Wh");
+    // energy the pack can still take; with HvBattEgyAvlDcha1 it is the BMS's present full window (Galaxy E5 DBC v1.0.3)
+    static final Signal HV_BATT_EGY_AVL_CHRG = new Signal("HvBattEgyAvlChrg1", 0x298, 52, 13, false, 20, 0, "Wh");
     static final Signal HV_BATT_SOC = new Signal("HvBattSoc", 0x178, 47, 11, false, 0.05, 0, "%");
     static final Signal CELL_U_MAX = new Signal("CellUMax", 0x145, 7, 13, false, 0.001, 0, "V");
     static final Signal CELL_U_MIN = new Signal("CellUMin", 0x145, 47, 13, false, 0.001, 0, "V");

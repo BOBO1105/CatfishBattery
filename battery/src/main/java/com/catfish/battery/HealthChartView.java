@@ -26,6 +26,10 @@ final class HealthChartView extends View {
     private double[] x = new double[0], y = new double[0];
     private HealthModel.Fit fit;
     private String xMinText = "", xMaxText = "";
+    private String yUnit = " %";
+
+    /** The y axis unit: " %" (SOH) by default, " kWh" for the usable energy chart. */
+    void setYUnit(String unit) { yUnit = unit; }
 
     HealthChartView(Context context, ChargingUi ui, String title, String unit, double slopeScale, String slopeUnit,
                     String note) {
@@ -74,7 +78,7 @@ final class HealthChartView extends View {
         for (int i = 0; i <= 2; i++) {
             float gy = plot.top + plot.height() * i / 2f;
             c.drawLine(plot.left, gy, plot.right, gy, paint);
-            text(c, UiFormat.fixed(y1 - (y1 - y0) * i / 2, 1, " %"), plot.left - ui.dp(10), gy + ui.dp(7),
+            text(c, UiFormat.fixed(y1 - (y1 - y0) * i / 2, 1, yUnit), plot.left - ui.dp(10), gy + ui.dp(7),
                     18, ui.muted, false, Paint.Align.RIGHT);
         }
         text(c, xMinText, plot.left, plot.bottom + ui.dp(28), 18, ui.muted, false, Paint.Align.LEFT);

@@ -29,6 +29,8 @@ final class SchematicData {
     final boolean sohReading;
     /** energyLeft is the SOC x the detected pack's usable energy: the car does not report it (Galaxy E5). */
     final boolean energyEstimated;
+    /** Under the energy left: where it comes from (BMS live, the car, or an estimate from the SOC). */
+    final String energyNote;
     /** Nominal pack voltage class next to "HV pack": "400 V" (all supported packs run 360-460 V). */
     final String packTag; // BECM DID 496D read in progress: the view shows a spinner in place of the value
 
@@ -124,6 +126,8 @@ final class SchematicData {
         rangeTag = rangeTag(number(flow,"rangeMode",0,10),number(flow,"fullRangeKm",1,2000));
         double reported = number(current,"energyWh",0,200000);
         energyEstimated = Double.isNaN(reported) && Double.isFinite(number(current,"energyEstWh",0,200000));
+        String from = current == null ? "" : current.optString("energySource","");
+        energyNote = I18n.t(energyEstimated ? "Estimated from SOC and the last BMS reading" : "bms".equals(from) ? "Live from the BMS" : "Usable at this SOC");
         double energy = energyEstimated ? number(current,"energyEstWh",0,200000) : reported;
         energyLeft = (energyEstimated ? "≈ " : "") + UiFormat.fixed(energy / 1000,1," kWh");
         energyShare = Double.isFinite(energy) && Double.isFinite(socNow) ? socNow / 100 : Double.NaN;

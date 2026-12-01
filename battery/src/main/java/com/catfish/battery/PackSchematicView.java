@@ -484,7 +484,7 @@ final class PackSchematicView extends View {
         if (Double.isFinite(data.energyShare)) {
             round(c,sx,b-26,sx+(r-16-sx)*(float) Math.min(1,data.energyShare),b-22,2,tone(NIGHT_ACCENT,palette.accent),0);
         }
-        label(c,I18n.t(data.energyEstimated ? "Estimated from SOC and pack" : "Usable at this SOC"),sx,b-8,12,muted(),NORMAL,Paint.Align.LEFT);
+        label(c,data.energyNote,sx,b-8,12,muted(),NORMAL,Paint.Align.LEFT);
     }
 
     private void drawPowerPage(Canvas c) {

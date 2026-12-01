@@ -224,8 +224,12 @@ public final class VehicleBatteryReader {
             // DcDcActvd: 1 = ConversionToLVSide (on); DCChrgSt: 0 = Idle, otherwise charging via DC.
             Double dcdcActive = reading(floats, integers, DCDC_ACTIVE, 0d, 255d);
             Double dcChargeState = reading(floats, integers, DC_CHARGE_STATE, 0d, 255d);
+            // energy left: the BMS's own figure from CAN first, then the car's VHAL value (EX5), else an estimate later
+            PackEnergy.Reading bms = PackEnergy.latest();
+            boolean fromBms = bms != null && bms.fresh(System.currentTimeMillis());
+            Double carWh = packEnergy(reading(floats, integers, ENERGY_WH, 0d, 200000d), soc);
             return new Snapshot(true, soc, source, range, rangeStatus, rangeSource,
-                    packEnergy(reading(floats, integers, ENERGY_WH, 0d, 200000d), soc),
+                    fromBms ? (Double) bms.leftWh : carWh, fromBms ? "bms" : carWh != null ? "car" : "",
                     reading(floats, integers, BATTERY_TEMP, -40d, 120d), battVoltage, battCurrent,
                     powerKw(battVoltage, battCurrent), cellMax, cellMin, cellSnapshot(), analyzing,
                     analysisStartedAtMs, lastCellUpdateAtMs, cellPayloadCount, lastCellPayloadLength,
@@ -250,8 +254,8 @@ public final class VehicleBatteryReader {
     }
 
     /**
-     * Energy left when the car reports none (Galaxy E5): cells x Ah x 3.2 V x SOC x 0.905 (VehicleProfile.USABLE),
-     * shown with "≈"; null without a SOC or before the BMS reported its cells and capacity.
+     * Energy left when neither the BMS (CAN) nor the car (VHAL) gave one: the last BMS window seen x SOC, shown with
+     * "≈"; null without a SOC or before any BMS window was seen.
      */
     static Double estimatedEnergyWh(Double soc) {
         double perSoc = VehicleProfile.whPerSoc();
@@ -506,7 +510,7 @@ public final class VehicleBatteryReader {
     }
 
     private synchronized Snapshot unavailableSnapshot() {
-        return new Snapshot(false, null, "", null, rangeStatus, "", null, null, null, null, null, null, null,
+        return new Snapshot(false, null, "", null, rangeStatus, "", null, "", null, null, null, null, null, null,
                 cellSnapshot(), analyzing, analysisStartedAtMs, lastCellUpdateAtMs,
                 cellPayloadCount, lastCellPayloadLength, null, null, null, null, null, cellTempSnapshot(),
                 null, null, null, null, null, null, null, null, null, null, null, null, null, "{}");
@@ -530,6 +534,8 @@ public final class VehicleBatteryReader {
         public final List<CellTemp> cellTemps;
         public final int cellTempCount;
         public final String socSource, rangeSource;
+        /** "bms" (CAN HvBattEgyAvlDcha1), "car" (VHAL EV_BATTERY_LEVEL) or "" (none: estimated from the SOC). */
+        public final String energySource;
         public final int rangeStatus;
         public final List<CellSample> cells;
         public final boolean analyzing, analysisComplete;
@@ -537,7 +543,7 @@ public final class VehicleBatteryReader {
         public final int cellPayloadCount, lastCellPayloadLength;
 
         Snapshot(boolean streamConnected, Double soc, String socSource, Double rangeKm, int rangeStatus,
-                 String rangeSource, Double energyWh, Double batteryTempC, Double battVoltageV, Double battCurrentA, Double battPowerKw,
+                 String rangeSource, Double energyWh, String energySource, Double batteryTempC, Double battVoltageV, Double battCurrentA, Double battPowerKw,
                  Double cellMaxV, Double cellMinV, List<CellSample> cells, boolean analyzing,
                  long analysisStartedAtMs, long lastCellUpdateAtMs, int cellPayloadCount,
                  int lastCellPayloadLength, Double battTempMaxC, Double battTempMinC, Double battTempAvgC,
@@ -547,6 +553,7 @@ public final class VehicleBatteryReader {
                  Double battCapEstimd, Double hvBattCap, String flowJson) {
             this.streamConnected = streamConnected;
             this.soc = soc; this.socSource = socSource; this.rangeKm = rangeKm; this.energyWh = energyWh;
+            this.energySource = energySource;
             this.rangeStatus = rangeStatus; this.rangeSource = rangeSource;
             this.batteryTempC = batteryTempC; this.battVoltageV = battVoltageV;
             this.battCurrentA = battCurrentA; this.battPowerKw = battPowerKw;
@@ -575,6 +582,7 @@ public final class VehicleBatteryReader {
                     ",\"socSource\":\"" + socSource + "\",\"rangeKm\":" + number(rangeKm) +
                     ",\"rangeStatus\":" + rangeStatus + ",\"rangeSource\":\"" + rangeSource + "\"" +
                     ",\"energyWh\":" + number(energyWh) +
+                    ",\"energySource\":\"" + energySource + "\"" +
                     ",\"energyEstWh\":" + number(energyWh != null ? null : estimatedEnergyWh(soc)) +
                     ",\"batteryTempC\":" + number(batteryTempC) +
                     ",\"battVoltageV\":" + number(battVoltageV) +

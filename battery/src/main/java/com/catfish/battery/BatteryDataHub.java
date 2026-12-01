@@ -12,6 +12,7 @@ final class BatteryDataHub {
     private static VehicleBatteryReader reader;
     private static BatteryLogger logger;
     private static SohRecorder soh;
+    private static PackEnergy energy;
     private static int users;
     private static Context appContext;
 
@@ -43,6 +44,11 @@ final class BatteryDataHub {
             return max == null || min == null ? Double.NaN : (double) (max - min);
         });
         soh.start();
+        // the BMS's energy left and usable window from CAN (canspi, subscribe-only) every 30 s
+        energy = new PackEnergy(new java.io.File(app.getFilesDir(), "battery-history"), SohRecorder.carGear(app),
+                SohRecorder::fetchEnergySnapshot,
+                () -> cellsFrom.read().soc);
+        energy.start();
     }
 
     /** The charge alert: a toast over whatever is on screen, and a notification that stays until read. */
@@ -66,9 +72,11 @@ final class BatteryDataHub {
         if (users == 0 || --users > 0) return;
         logger.stop();
         soh.stop();
+        energy.stop();
         reader.close();
         logger = null;
         soh = null;
+        energy = null;
         reader = null;
     }
 
@@ -89,6 +97,13 @@ final class BatteryDataHub {
     static synchronized VehicleBatteryReader reader() { return reader; }
     static synchronized BatteryLogger logger() { return logger; }
     static synchronized SohRecorder soh() { return soh; }
+    static synchronized PackEnergy energy() { return energy; }
+
+    /** The BMS usable-window history (once per park) for the Health page; empty when nothing holds the hub. */
+    static java.util.List<PackEnergy.Entry> usableEntries() {
+        PackEnergy e = energy();
+        return e == null ? new java.util.ArrayList<>() : e.entries();
+    }
 
     /** SOH history for the Health page, oldest first; empty when nothing holds the hub. */
     static java.util.List<SohRecorder.Entry> sohEntries() {

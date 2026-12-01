@@ -43,6 +43,9 @@ final class SohRecorder {
     // DISCONNECT. Never publish: rule, control and cloud-upload topics share this anonymous broker.
     static final byte[] CONNECT = bytes(0x10, 0x1F, 0, 4, 'M', 'Q', 'T', 'T', 4, 2, 0, 60, 0, 19,
             'c', 'a', 't', 'f', 'i', 's', 'h', '-', 'b', 'a', 't', 't', 'e', 'r', 'y', '-', 's', 'o', 'h');
+    // the energy poll's own client id, so it never takes over the SOH read's session (same length as the one above)
+    static final byte[] CONNECT_ENERGY = bytes(0x10, 0x1F, 0, 4, 'M', 'Q', 'T', 'T', 4, 2, 0, 60, 0, 19,
+            'c', 'a', 't', 'f', 'i', 's', 'h', '-', 'b', 'a', 't', 't', 'e', 'r', 'y', '-', 'e', 'g', 'y');
     static final byte[] SUBSCRIBE = bytes(0x82, 0x0B, 0, 1, 0, 6, 'c', 'a', 'n', 's', 'p', 'i', 0);
     static final byte[] DISCONNECT = bytes(0xE0, 0);
 
@@ -306,18 +309,27 @@ final class SohRecorder {
 
     /** HvBattEgyCdn from one canspi snapshot on 127.0.0.1:{port}; NaN when the broker or the frame is unavailable. */
     static double fetchEgyCdn(int port, int timeoutMs) {
+        CanSpiDecoder.Snapshot snapshot = fetchSnapshot(port, timeoutMs, CONNECT);
+        return snapshot == null ? Double.NaN : CanSpiDecoder.HV_BATT_EGY_CDN.value(snapshot);
+    }
+
+    /**
+     * One canspi snapshot from 127.0.0.1:{port}: CONNECT (the given client id), SUBSCRIBE canspi, read the first
+     * publish, DISCONNECT. Subscribe only, never publish. Null when the broker or a well-formed snapshot is unavailable.
+     */
+    static CanSpiDecoder.Snapshot fetchSnapshot(int port, int timeoutMs, byte[] connect) {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(BROKER_HOST, port), timeoutMs);
             socket.setSoTimeout(timeoutMs);
             OutputStream out = socket.getOutputStream();
-            out.write(CONNECT);
+            out.write(connect);
             out.write(SUBSCRIBE);
             out.flush();
             InputStream in = socket.getInputStream();
             ByteArrayOutputStream stream = new ByteArrayOutputStream();
             byte[] chunk = new byte[16384];
             long deadline = System.currentTimeMillis() + timeoutMs;
-            double result = Double.NaN;
+            CanSpiDecoder.Snapshot result = null;
             while (System.currentTimeMillis() < deadline && stream.size() < 256 * 1024) {
                 int n = in.read(chunk);
                 if (n < 0) break;
@@ -328,7 +340,7 @@ final class SohRecorder {
                 }
                 if (canspi == null) continue;
                 try {
-                    result = CanSpiDecoder.HV_BATT_EGY_CDN.value(CanSpiDecoder.parse(canspi.payload));
+                    result = CanSpiDecoder.parse(canspi.payload);
                 } catch (IllegalArgumentException malformed) {
                     Log.w(TAG, "Malformed canspi snapshot", malformed);
                 }
@@ -338,7 +350,7 @@ final class SohRecorder {
             out.flush();
             return result;
         } catch (IOException e) {
-            return Double.NaN;
+            return null;
         }
     }
 
@@ -393,6 +405,11 @@ final class SohRecorder {
 
     static String rangeText(int status, float km) {
         return "status: " + status + " floatValues: [" + km + "]";
+    }
+
+    /** One canspi snapshot for PackEnergy, under its own client id. */
+    static CanSpiDecoder.Snapshot fetchEnergySnapshot() {
+        return fetchSnapshot(BROKER_PORT, 3000, CONNECT_ENERGY);
     }
 
     static double fetchEgyCdn() {

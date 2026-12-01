@@ -667,8 +667,15 @@ final class SettingsPage extends FrameLayout {
 
         // the pack is read from the BMS, not chosen: cells (cell struct), Ah (HvBattCap), energy = cells x Ah x 3.2 V
         String summary = VehicleProfile.packSummary();
-        prow(vehicle, "Battery pack", "Reported by the BMS; energy = cells × Ah × 3.2 V",
+        prow(vehicle, "Battery pack", "Reported by the BMS; nominal energy = cells × Ah × 3.2 V",
                 readOnly(summary.isEmpty() ? I18n.t("waiting for the BMS") : summary));
+        // the BMS's own usable window (CAN 0x286 + 0x298) and SOH (0x293): ageing, reserve and temperature included
+        PackEnergy.Reading bms = PackEnergy.latest();
+        int usable = VehicleProfile.usableWh();
+        String usableText = usable <= 0 ? UiFormat.MISSING : UiFormat.fixed(usable / 1000d, 1, " kWh")
+                + (bms != null && Double.isFinite(bms.sohPct) ? " · SOH " + UiFormat.fixed(bms.sohPct, 1, " %") : "");
+        prow(vehicle, "Usable energy", "From the BMS: energy left + room to full, ageing and temperature included",
+                readOnly(usableText));
         int rated = VehicleProfile.ratedRangeKm();
         prow(vehicle, "Rated range", rated > 0 ? null : "Shown after the range display is set to rated once",
                 readOnly(rated > 0 ? rated + " km" : UiFormat.MISSING));
