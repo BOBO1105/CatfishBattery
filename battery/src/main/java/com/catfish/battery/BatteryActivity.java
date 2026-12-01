@@ -88,6 +88,7 @@ public final class BatteryActivity extends Activity {
         }
         show(page);
         if (getIntent() != null && getIntent().getStringExtra("view") != null) showView(getIntent().getStringExtra("view"));
+        openRequestedEntry(getIntent());
     }
 
     /** "am start ... -e page settings|energy|…" opens that tab (and "-e view cells" the Cells view); unknown names are ignored. */
@@ -95,9 +96,63 @@ public final class BatteryActivity extends Activity {
      *  "vehicle|region|prefs|chargers|totals|about" for Settings (emulator and car checks; taps do not reach). */
     private void showView(String view) {
         if ("export".equals(view)) dataPage.export();
+        else if ("export-history".equals(view)) dataPage.exportHistory();
         else if ("simple".equals(view) || "expert".equals(view)) health.showView(view);
         else if (java.util.Arrays.asList(SettingsPage.VIEWS).contains(view)) settings.showView(view);
         else status.showView(view);
+    }
+
+    // ---- the charge form: from History, Charging, the charge-end prompt and its notification ----
+
+    /** The charge the charge-end prompt is waiting on, if any, while this window is in front. */
+    void checkChargePrompt() {
+        long start = ChargePrompt.pending(this);
+        if (start > 0 && resumed && !ChargeEntryDialog.showing(this)) openChargeEntry(start, true);
+    }
+
+    /** "-e entry &lt;start ms&gt;" (car and emulator checks) opens that charge's form; the notification's own charge is left to the prompt. */
+    private void openRequestedEntry(android.content.Intent intent) {
+        String entry = intent == null ? null : intent.getStringExtra("entry");
+        if (entry == null) return;
+        try {
+            long start = Long.parseLong(entry.trim());
+            if (start != ChargePrompt.pending(this)) openChargeEntry(start, false);
+        } catch (NumberFormatException ignored) { }
+    }
+
+    /** The form for the charge that started at {@code start}; sessions and prices are read off the UI thread. */
+    void openChargeEntry(long start, boolean prompted) {
+        ChargingUi.background(() -> {
+            HistoryModel m;
+            try {
+                JSONObject data = new JSONObject(BatteryDataHub.sessionsJson());
+                JSONObject settings = new JSONObject(BatteryDataHub.settingsJson()).optJSONObject("settings");
+                java.util.TimeZone tz = java.util.TimeZone.getDefault();
+                m = new HistoryModel(data, new ChargingCost(settings, tz), System.currentTimeMillis(), tz);
+            } catch (Exception e) {
+                Log.e(TAG, "Charge form data unavailable", e);
+                m = null;
+            }
+            final HistoryModel model = m;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || model == null) return;
+                HistoryModel.Row live = model.liveRow();
+                JSONObject s = model.session(start);
+                if (s == null || live != null && live.start == start) {
+                    if (prompted) ChargePrompt.clear(this);
+                    else if (s != null) android.widget.Toast.makeText(this, I18n.t("Fill it in once the charge has ended"),
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                ChargeEntryDialog.show(this, s, model.picker(start), model.cost(), prompted, this::chargeEntryChanged);
+            });
+        });
+    }
+
+    /** A charge's typed values or charger changed: the pages that show them read them again. */
+    private void chargeEntryChanged() {
+        history.reload();
+        charging.reload();
     }
 
     private static String requestedPage(android.content.Intent intent, String fallback) {
@@ -111,6 +166,7 @@ public final class BatteryActivity extends Activity {
         String asked = requestedPage(intent, null);
         if (asked != null) select(asked);
         if (intent != null && intent.getStringExtra("view") != null) showView(intent.getStringExtra("view"));
+        openRequestedEntry(intent);
     }
 
     @Override protected void onResume() {
@@ -121,10 +177,13 @@ public final class BatteryActivity extends Activity {
         setPageVisible(page, true);
         ticks = 0;
         tick = poller.scheduleWithFixedDelay(this::onTick, 0, 1, TimeUnit.SECONDS);
+        ChargePrompt.front = new java.lang.ref.WeakReference<>(this);
+        checkChargePrompt();
     }
 
     @Override protected void onPause() {
         resumed = false;
+        ChargePrompt.front = null;
         if (tick != null) tick.cancel(false);
         if (poller != null) poller.shutdownNow();
         poller = null;

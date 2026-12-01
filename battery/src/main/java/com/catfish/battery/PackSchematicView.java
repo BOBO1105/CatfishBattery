@@ -65,8 +65,40 @@ final class PackSchematicView extends View {
     private static final int REGEN_KW = 140, DRIVE_KW = 180;
     private final SwipePager pager = new SwipePager(PAGES.length,SWIPE_R-SWIPE_L,ValueAnimator.areAnimatorsEnabled());
     private boolean swiping;
-    private final Path busPositive = line(iso(54,87,45),iso(360,87,45));
-    private final Path busNegative = line(iso(54,92,45),iso(360,92,45));
+    // HV bus (2026-12-01, owner: the bars floated and did not come out of the housing): two solid bars, red B+ and dark
+    // B−, tops at z 45 through the B+ / B− anchors as before. They leave the BMS through an orange HV connector on the
+    // lid's back edge, sit in insulating holders across the gap between the back and front modules (the holders rest on
+    // the back modules' rims and stop at y 94, so the front modules' tiles are never painted over), and end under an
+    // orange cover on P4's far rim.
+    private static final float BUS_Z0 = 42.5f, BUS_Z1 = 45, BUS_HALF = 1.7f, BUS_END = 352;
+    private static final float[] HOLDER_X = {116,178,252,312}; // clear of the air sensor at x 208
+    private final Prism busPlus = new Prism(oct(54,87-BUS_HALF,BUS_END-54,2*BUS_HALF,0),BUS_Z0,BUS_Z1);
+    private final Prism busMinus = new Prism(oct(54,92-BUS_HALF,BUS_END-54,2*BUS_HALF,0),BUS_Z0,BUS_Z1);
+    private final Path busPlusLit = line(iso(66,87-BUS_HALF+.5f,BUS_Z1),iso(BUS_END,87-BUS_HALF+.5f,BUS_Z1));
+    private final Path busMinusLit = line(iso(66,92-BUS_HALF+.5f,BUS_Z1),iso(BUS_END,92-BUS_HALF+.5f,BUS_Z1));
+    private final Prism[] holders = new Prism[HOLDER_X.length];
+    private final Path[] holderSlots = new Path[HOLDER_X.length];
+    private final Prism busCover = new Prism(oct(BUS_END-10,82,20,12,1.5f),39,50);
+    // HV connector: the part past the housing's back wall (drawn before the housing, which hides what it should) and the
+    // part on the lid (drawn after it); both share the chamfered plan on the far side, so the top reads as one block.
+    private final Prism hvOut = new Prism(new float[][]{{54,80},{64,80},{66,82},{66,100},{64,102},{54,102}},39,58);
+    private final Prism hvTop = new Prism(oct(42,80,24,22,2),54,58);
+    private final Prism hvLever = new Prism(oct(47,85,14,12,2),58,59.6f);
+    private final Path hvGrip = line(iso(49,91,59.6f),iso(59,91,59.6f)); // the lever's grip line
+    private final Path hvSeam = polyline(new float[]{iso(42,82,55.8f).x(),iso(42,82,55.8f).y(),iso(42,100,55.8f).x(),
+            iso(42,100,55.8f).y(),iso(44,102,55.8f).x(),iso(44,102,55.8f).y(),iso(64,102,55.8f).x(),iso(64,102,55.8f).y()});
+    // ports on the BMS's left wall (owner: the four dots looked flat): each a short cylinder standing out of a raised
+    // connector plate, drawn in the wall's own plane (WALL maps plan y, z on x = -1 to the screen), its face on the anchor
+    private static final Matrix WALL = new Matrix();
+    static { WALL.setValues(new float[]{1.1f,0,0,.62f,-1.25f,0,0,0,1}); }
+    private static final float PORT_R = 6, PORT_LEN = 5;
+    private static final int[] PORTS = {5,6,9,10};
+    private final Point wallOrigin = iso(-1,0,0);
+    private final Sensor[] ports = new Sensor[PORTS.length];
+    private final Shader[] portShades = new Shader[PORTS.length];
+    private int portShadeTheme = -1;
+    private final RectF portPlate = new RectF(58,20,166,44);
+    private final Path bmsBevel = new Path(), bmsFoot = new Path();
     // lit back edges of the BMS lid (its top face corners a, b, c: box(0,0,0,12,54,180,42))
     private final Path bmsGlint = polyline(new float[]{iso(4,0,54).x(),iso(4,0,54).y(),iso(50,0,54).x(),iso(50,0,54).y(),
             iso(54,4,54).x(),iso(54,4,54).y(),iso(54,176,54).x(),iso(54,176,54).y()}); // follows the housing's cut corners
@@ -78,8 +110,8 @@ final class PackSchematicView extends View {
     // BMS block (2026-12): a chamfered housing with a brushed lid, a recessed finned panel, a status light, and a
     // connector plate behind the coolant / DC ports. Plan 0..54 x 0..180, z 12..54, as the box it replaces (anchors unchanged).
     private final Prism bmsBody = new Prism(oct(0,0,54,180,4),12,54);
-    private final Path bmsInset = new Prism(oct(7,9,40,162,3),54,54).top;
-    private final Path bmsFins = new Path(), bmsPlate = new Path();
+    private final Path bmsInset = new Prism(oct(7,9,31,162,3),54,54).top; // ends at x 38, short of the HV connector
+    private final Path bmsFins = new Path();
     private final Point bmsLed = iso(46,170,54);
     private final Shader bmsLidNight = new LinearGradient(iso(0,0,54).x(),iso(0,0,54).y(),iso(54,180,54).x(),iso(54,180,54).y(),
             new int[]{0xff34435a,0xff222c3c,0xff1a2230},new float[]{0,.5f,1},Shader.TileMode.CLAMP);
@@ -114,13 +146,23 @@ final class PackSchematicView extends View {
         floorGlow.setLocalMatrix(glow);
         buildSolids(data.cellCount);
         for (float y = 18; y <= 162; y += 8) { // fins across the BMS lid's inset
-            Point a = iso(11,y,54), b = iso(43,y,54);
+            Point a = iso(11,y,54), b = iso(34,y,54);
             bmsFins.moveTo(a.x(),a.y());
             bmsFins.lineTo(b.x(),b.y());
         }
-        Point p0 = iso(0,56,36), p1 = iso(0,158,36), p2 = iso(0,158,18), p3 = iso(0,56,18); // connector plate on the left wall
-        bmsPlate.moveTo(p0.x(),p0.y()); bmsPlate.lineTo(p1.x(),p1.y()); bmsPlate.lineTo(p2.x(),p2.y()); bmsPlate.lineTo(p3.x(),p3.y());
-        bmsPlate.close();
+        // the lid's rounded front edges catch the light just under the top; the housing's foot gets a contact shadow
+        float[][] front = {{54,176},{50,180},{4,180},{0,176},{0,4}};
+        for (int i = 0; i < front.length; i++) {
+            Point b = iso(front[i][0],front[i][1],52.9f), f = iso(front[i][0],front[i][1],12);
+            if (i == 0) { bmsBevel.moveTo(b.x(),b.y()); bmsFoot.moveTo(f.x(),f.y()); }
+            else { bmsBevel.lineTo(b.x(),b.y()); bmsFoot.lineTo(f.x(),f.y()); }
+        }
+        for (int h = 0; h < HOLDER_X.length; h++) {
+            float x = HOLDER_X[h];
+            holders[h] = new Prism(oct(x-4,81,8,13,1.2f),39,48);
+            Point a = iso(x-2.2f,83,48), b = iso(x-2.2f,93,48); // the clamp's split line across its top
+            holderSlots[h] = line(a,b);
+        }
         for (int m = 0; m < MODULE_AT.length; m++) {
             casings[m] = new Prism(oct(MODULE_AT[m][0],MODULE_AT[m][1],MODULE_W,MODULE_H,6),12,CASE_TOP);
             caseRims[m] = casings[m].top;
@@ -131,7 +173,10 @@ final class PackSchematicView extends View {
         this.glow.setStyle(Paint.Style.STROKE);
         this.glow.setStrokeJoin(Paint.Join.ROUND);
         this.glow.setMaskFilter(new BlurMaskFilter(7,BlurMaskFilter.Blur.NORMAL));
-        for (Sensor sensor : sensors()) sensors.add(new DrawableSensor(sensor));
+        for (Sensor sensor : sensors()) {
+            sensors.add(new DrawableSensor(sensor));
+            for (int k = 0; k < PORTS.length; k++) if (PORTS[k] == sensor.number()) ports[k] = sensor;
+        }
         for (int i = 0; i < flows.length; i++) {
             flowPaths[i] = flowPath(FLOW_KEYS[i]);
             flows[i] = polyline(flowPaths[i]);
@@ -198,14 +243,7 @@ final class PackSchematicView extends View {
         pager.step(now);
         drawSystem(canvas);
         drawSwipeCard(canvas);
-        drawPack(canvas,now);
-        for (DrawableSensor drawable : sensors) {
-            Sensor sensor = drawable.sensor;
-            int n = sensor.number();
-            if (n == 5 || n == 6 || n == 9 || n == 10) {
-                circle(canvas,sensor.anchor(),8,sensor.color(),sensor.outline(),1.5f);
-            }
-        }
+        drawPack(canvas,now); // the coolant and DC ports are part of the BMS housing (drawPorts)
         drawLegendGroups(canvas);
         for (DrawableSensor sensor : sensors) drawSensor(canvas,sensor);
         drawSelection(canvas,now);
@@ -250,7 +288,11 @@ final class PackSchematicView extends View {
         for (SchematicReadings.Band band : data.cellBands) any |= band != SchematicReadings.Band.WAIT;
         int lit = any ? tone(0xff3ee07f,0xffffffff) : tone(0xff4a5a6e,0xffffffff);
         for (int m : MODULE_ORDER) {
+            glow.setColor(tone(0x99000000,0x2e203a55)); // contact shadow where the casing meets the well
+            glow.setStrokeWidth(5);
+            canvas.drawPath(casings[m].foot,glow);
             casings[m].draw(canvas,tone(0xff0f1c17,0xffd2e6dd),tone(0xff030907,any ? 0xff7fa898 : 0xffaebccb),0,0);
+            casings[m].shadeWalls(canvas,tone(0x00000000,0x00ffffff),tone(0x47000000,0x1f203a55));
             if (palette.night && any) {
                 glow.setColor((lit & 0xffffff) | 0x66000000);
                 glow.setStrokeWidth(4);
@@ -260,25 +302,137 @@ final class PackSchematicView extends View {
             for (int i : tileOrder) if (tileModule[i] == m) drawTile(canvas,i,now);
         }
 
+        // after every module (the bus parts stop at y 94, short of the front modules' tiles) and before the housing,
+        // which then hides the bars' start and the connector's lower part where they pass behind it
+        drawBus(canvas);
         if (bms != null) drawBms(canvas,edge,glint,any);
-        stroke(canvas,busPositive,edge,7);
-        if (palette.night) {
-            glow.setColor(0x80f2616b);
-            glow.setStrokeWidth(6);
-            canvas.drawPath(busPositive,glow);
-        }
-        stroke(canvas,busPositive,0xfff2616b,4);
-        stroke(canvas,busNegative,edge,7);
-        stroke(canvas,busNegative,tone(0xff2a3142,0xff3e5062),4);
     }
 
-    /** The BMS housing: walls, brushed lid, finned inset, connector plate under the ports, a status light. */
+    private int hvTopColor() { return tone(0xff3d2714,0xfff5a24c); }
+    private int hvWallColor() { return tone(0xff2e1c0d,0xffe98a30); }
+    private int hvEdgeColor() { return tone(0xccf59a42,0xffbc671e); }
+
+    /** The bars with their lit top edges, the insulating holders and the far cover over them, the connector's outer part. */
+    private void drawBus(Canvas c) {
+        bar(c,busPlus,tone(0xffd8505b,0xfff2616b),tone(0xff7c2a33,0xffbf3f4b),busPlusLit,tone(0x99ffb3b8,0xccffd6d9));
+        if (palette.night) {
+            glow.setColor(0x73f2616b);
+            glow.setStrokeWidth(5);
+            c.drawPath(busPlusLit,glow);
+        }
+        bar(c,busMinus,tone(0xff354152,0xff3e5062),tone(0xff161c26,0xff222c38),busMinusLit,tone(0x738fa6c0,0x99ffffff));
+        int holderEdge = tone(0x734cc9f0,0xff35414e);
+        for (int h = 0; h < holders.length; h++) {
+            holders[h].draw(c,tone(0xff19212c,0xff526273),tone(0xff222c39,0xff667789),holderEdge,.7f);
+            stroke(c,holderSlots[h],tone(0xff070b10,0xff3a4654),.9f);
+        }
+        hvPart(c,busCover);
+        hvPart(c,hvOut);
+    }
+
+    private void bar(Canvas c,Prism p,int top,int side,Path lit,int litColor) {
+        fill(side);
+        for (Path w : p.walls) c.drawPath(w,paint);
+        fill(top);
+        c.drawPath(p.top,paint);
+        for (Path w : p.walls) stroke(c,w,mix(side,0xff000000,.35f),.5f);
+        stroke(c,lit,litColor,.9f);
+    }
+
+    /** An orange high-voltage part: shaded walls, a lit edge (neon at night). */
+    private void hvPart(Canvas c,Prism p) {
+        p.draw(c,hvWallColor(),hvTopColor(),hvEdgeColor(),.8f);
+        if (palette.night) {
+            glow.setColor(0x47f59a42);
+            glow.setStrokeWidth(4);
+            c.drawPath(p.top,glow);
+        }
+    }
+
+    /** The connector's part on the lid: its top covers the whole block; a seam round it and a locking lever on top. */
+    private void drawHvConnector(Canvas c) {
+        hvPart(c,hvTop);
+        stroke(c,hvSeam,tone(0xff140b04,0xffb35d17),.8f);
+        hvLever.draw(c,tone(0xff24170b,0xffd0761f),tone(0xff2e1d0e,0xffe58a35),tone(0x99f59a42,0xffa95715),.6f);
+        stroke(c,hvGrip,tone(0x80f5b070,0xccffffff),.8f);
+    }
+
+    /**
+     * The connector plate on the housing's left wall and the four ports on it, drawn in the wall's plane: a raised plate
+     * with screws, and per port a flange, a shaded cylinder out to the face on the anchor, a dark bore, a glint.
+     */
+    private void drawPorts(Canvas c) {
+        int theme = palette.night ? 1 : 0;
+        if (portShadeTheme != theme) {
+            portShadeTheme = theme;
+            float nx = -.705f * PORT_R, ny = .709f * PORT_R; // across the barrel, towards the light (upper left)
+            for (int k = 0; k < PORTS.length; k++) {
+                int color = ports[k].color();
+                portShades[k] = new LinearGradient(-nx,-ny,nx,ny,new int[]{mix(color,0xff000000,.55f),mix(color,0xff000000,.18f),
+                        mix(color,0xffffffff,.38f),mix(color,0xff000000,.1f)},new float[]{0,.42f,.8f,1},Shader.TileMode.CLAMP);
+            }
+        }
+        c.save();
+        c.translate(wallOrigin.x(),wallOrigin.y());
+        c.concat(WALL);
+        RectF p = portPlate;
+        c.save();
+        c.translate(1,.992f); // the plate's edge, one unit towards the wall: its top and far end show
+        fill(tone(0xff2b3849,0xfff7f9fb));
+        c.drawRoundRect(p,3,3,paint);
+        c.restore();
+        fill(tone(0xff0b1119,0xffc5d1dd));
+        c.drawRoundRect(p,3,3,paint);
+        outline(tone(0x594cc9f0,0xff8fa3b7),.6f);
+        c.drawRoundRect(p,3,3,paint);
+        for (int i = 0; i < 4; i++) {
+            float u = i % 2 == 0 ? p.left + 3.6f : p.right - 3.6f, v = i < 2 ? p.top + 3.6f : p.bottom - 3.6f;
+            circle(c,new Point(u,v),1.4f,tone(0xff3c4c60,0xffa3b4c5),tone(0xff070b10,0xff7c90a5),.4f);
+        }
+        for (int k = 0; k < PORTS.length; k++) {
+            Sensor s = ports[k];
+            float u = (s.anchor().x() - wallOrigin.x()) / 1.1f, v = (.62f * u - (s.anchor().y() - wallOrigin.y())) / 1.25f;
+            drawPort(c,u,v,s.color(),k);
+        }
+        c.restore();
+    }
+
+    /** One port in the wall's plane (canvas already mapped): face centred on (u, v), its base PORT_LEN into the wall. */
+    private void drawPort(Canvas c,float u,float v,int color,int k) {
+        float r = PORT_R, bu = PORT_LEN, bv = .992f * PORT_LEN; // one unit into the wall is (+1, +0.992) here
+        c.save();
+        c.translate(u,v);
+        fill(tone(0xff05080d,0xff98aabb)); // flange
+        c.drawCircle(bu,bv,r+1.8f,paint);
+        outline(tone(0x664cc9f0,0xff74889d),.5f);
+        c.drawCircle(bu,bv,r+1.8f,paint);
+        outline(color,2*r); // the barrel: a round-capped stroke is the cylinder's outline in this plane
+        paint.setShader(portShades[k]);
+        c.drawLine(bu,bv,0,0,paint);
+        paint.setShader(null);
+        fill(mix(color,0xffffffff,.24f));
+        c.drawCircle(0,0,r,paint);
+        outline(mix(color,0xff000000,.45f),.6f);
+        c.drawCircle(0,0,r,paint);
+        float bore = r * .56f;
+        fill(tone(0xff04070b,0xff1c242e));
+        c.drawCircle(0,0,bore,paint);
+        outline(0x73ffffff,.6f); // the bore's far wall catches the light
+        c.drawArc(-bore+.5f,-bore+.5f,bore-.5f,bore-.5f,-85,70,false,paint);
+        outline(0xd9ffffff,.9f); // glint on the rim, towards the light
+        c.drawArc(-r+.9f,-r+.9f,r-.9f,r-.9f,100,70,false,paint);
+        c.restore();
+    }
+
+    /** The BMS housing: walls, brushed lid, finned inset, connector plate with the ports, a status light, the HV connector. */
     private void drawBms(Canvas c,int edge,int glint,boolean live) {
+        glow.setColor(tone(0x99000000,0x38203a55)); // contact shadow on the tray
+        glow.setStrokeWidth(6);
+        c.drawPath(bmsFoot,glow);
         bmsBody.drawWalls(c,tone(0xff1e2736,0xffd0dbe6));
+        bmsBody.shadeWalls(c,tone(0x0fffffff,0x4dffffff),tone(0x59000000,0x2b203a55));
         for (Path wall : bmsBody.walls) stroke(c,wall,edge,.8f);
-        fill(tone(0xff0a0f17,0xffb4c3d2));
-        c.drawPath(bmsPlate,paint);
-        stroke(c,bmsPlate,tone(0x5c4cc9f0,0xff8fa3b7),.9f);
+        drawPorts(c);
         paint.setShader(palette.night ? bmsLidNight : bmsLidDay);
         paint.setStyle(Paint.Style.FILL);
         c.drawPath(bmsBody.top,paint);
@@ -293,6 +447,7 @@ final class PackSchematicView extends View {
         c.restore();
         stroke(c,bmsInset,tone(0x40a8c4dc,0xffa9bccd),.8f);
         stroke(c,bmsGlint,(glint & 0xffffff) | tone(0x99000000,0xe6000000),1.1f);
+        stroke(c,bmsBevel,tone(0x2effffff,0xe6ffffff),1f);
         int led = live ? palette.good : tone(0xff4a5a6e,0xff9fb2c6);
         if (live && palette.night) {
             glow.setColor((led & 0xffffff) | 0x99000000);
@@ -300,6 +455,7 @@ final class PackSchematicView extends View {
             c.drawCircle(bmsLed.x(),bmsLed.y(),2.2f,glow);
         }
         circle(c,bmsLed,2.6f,led,tone(0xff0a0f17,0xffffffff),.8f);
+        drawHvConnector(c);
     }
 
     /**
@@ -478,7 +634,7 @@ final class PackSchematicView extends View {
         // voltage and SOC with where each comes from, and a battery filled to the SOC
         figure(canvas,LV_L+16,I18n.t("Voltage"),data.lvVoltage,data.lvVoltNote,bandInk(data.lvBand,ink()));
         figure(canvas,LV_L+146,"SOC",data.lvSoc,I18n.t("battery sensor"),ink());
-        drawLvBattery(canvas,RIGHT-16,LOW_T+66,data.lvSocShare,lvCharging);
+        drawLvBattery(canvas,LV_GLYPH_RIGHT,LV_GLYPH_CY,data.lvSocShare,lvCharging);
     }
 
     /** A small label, a figure under it and a note under that: one column of the DC-DC and 12 V cards. */
@@ -488,10 +644,28 @@ final class PackSchematicView extends View {
         label(c,sub,x,LOW_T+93,12,muted(),NORMAL,Paint.Align.LEFT);
     }
 
-    /** A 12 V battery glyph (body 46 x 22 and a terminal) ending at {@code right}, centred on {@code cy}, filled to {@code share}. */
+    static final float LV_GLYPH_W = 46, LV_GLYPH_H = 22, LV_GLYPH_RIGHT = RIGHT - 16, LV_GLYPH_CY = LOW_T + 66;
+
+    /**
+     * The 12 V battery glyph's body in this view's pixels, so the capacity battery under the drawing can line up with it
+     * (owner, 2026-12-01); empty before the first layout.
+     */
+    RectF lvGlyphBounds() {
+        RectF r = new RectF();
+        if (getWidth() == 0) return r;
+        Fit fit = fit(getWidth(),getHeight());
+        float l = LV_GLYPH_RIGHT - LV_GLYPH_W - 4, t = LV_GLYPH_CY - LV_GLYPH_H / 2;
+        r.set(fit.x(l),fit.y(t),fit.x(l + LV_GLYPH_W),fit.y(t + LV_GLYPH_H));
+        return r;
+    }
+
+    /**
+     * A 12 V battery glyph (body 46 x 22 and a terminal) ending at {@code right}, centred on {@code cy}, filled to
+     * {@code share}; always green, so it stays apart from the blue capacity battery under the drawing.
+     */
     private void drawLvBattery(Canvas c,float right,float cy,double share,boolean charging) {
-        float w = 46, h = 22, l = right - w - 4, t = cy - h / 2;
-        int edge = tone(0x8c9aa7bd,palette.muted), fill = charging ? palette.good : tone(NIGHT_ACCENT,palette.accent);
+        float w = LV_GLYPH_W, h = LV_GLYPH_H, l = right - w - 4, t = cy - h / 2;
+        int edge = tone(0x8c9aa7bd,palette.muted), fill = palette.good;
         round(c,l,t,l + w,t + h,5,0,edge);
         round(c,l + w,cy - 5,l + w + 4,cy + 5,1.5f,edge,0);
         if (Double.isFinite(share) && share > 0) round(c,l + 3,t + 3,l + 3 + (w - 6) * (float) Math.min(1,share),t + h - 3,3,fill,0);
@@ -1035,12 +1209,16 @@ final class PackSchematicView extends View {
         final Path top, foot;
         final Path[] walls;
         final float[] shades;
+        private final float[][] fall; // per wall: a point on its top edge and the point straight down its face
+        private Shader[] fallShades;
+        private int fallTop, fallBottom;
 
         Prism(float[][] plan,float z0,float z1) {
             top = ring(plan,z1);
             foot = ring(plan,z0);
             List<Path> w = new ArrayList<>();
             List<Float> k = new ArrayList<>();
+            List<float[]> g = new ArrayList<>();
             for (int i = 0; i < plan.length && z1 > z0; i++) {
                 float[] p = plan[i], q = plan[(i + 1) % plan.length];
                 float nx = q[1] - p[1], ny = p[0] - q[0], len = (float) Math.hypot(nx,ny);
@@ -1052,10 +1230,36 @@ final class PackSchematicView extends View {
                 path.close();
                 w.add(path);
                 k.add(.63f + .09f * (-nx - ny));
+                // height runs straight down the screen; the gradient must be level along the wall's top edge, so it
+                // runs across that edge: the drop with its part along the edge taken out
+                float ex = b.x() - a.x(), ey = b.y() - a.y(), el = (float) Math.hypot(ex,ey), drop = 1.25f * (z1 - z0);
+                float along = el < 1e-3f ? 0 : drop * ey / el;
+                g.add(new float[]{a.x(),a.y(),a.x() - (el < 1e-3f ? 0 : along * ex / el),a.y() + drop - (el < 1e-3f ? 0 : along * ey / el)});
             }
             walls = w.toArray(new Path[0]);
+            fall = g.toArray(new float[0][]);
             shades = new float[k.size()];
             for (int i = 0; i < shades.length; i++) shades[i] = k.get(i);
+        }
+
+        /** Light falling off down the walls: {@code top} at the top edge to {@code bottom} at the foot, over the fills. */
+        void shadeWalls(Canvas c,int top,int bottom) {
+            if (fallShades == null || top != fallTop || bottom != fallBottom) {
+                fallTop = top;
+                fallBottom = bottom;
+                fallShades = new Shader[walls.length];
+                for (int i = 0; i < walls.length; i++) {
+                    float[] f = fall[i];
+                    fallShades[i] = new LinearGradient(f[0],f[1],f[2],f[3],top,bottom,Shader.TileMode.CLAMP);
+                }
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xff000000);
+            for (int i = 0; i < walls.length; i++) {
+                paint.setShader(fallShades[i]);
+                c.drawPath(walls[i],paint);
+            }
+            paint.setShader(null);
         }
 
         void drawWalls(Canvas c,int color) {

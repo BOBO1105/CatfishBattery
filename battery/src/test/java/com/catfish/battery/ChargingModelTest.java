@@ -40,7 +40,7 @@ public class ChargingModelTest {
         assertEquals("pack → loads", t.get(0).sub);
         assertEquals("5.3 kWh", t.get(1).value);
         assertEquals("good", t.get(2).tone);
-        assertEquals("฿50.0", t.get(3).value); // (20-2)/0.9*2.5
+        assertEquals("≈ ฿50.0", t.get(3).value); // (20-2)/0.9*2.5, an estimate at the home rate
         assertEquals("2.50 ฿/kWh · used − regen", t.get(3).sub);
         assertEquals("42–80%", t.get(4).value);
         assertEquals("12 mV", t.get(5).value);

@@ -177,6 +177,12 @@ final class ChargingPage extends FrameLayout {
         if (System.currentTimeMillis() - loadedAt >= RELOAD_MS) load();
     }
 
+    /** At once, after a charge's form was saved. */
+    void reload() {
+        loadedAt = 0;
+        if (visible) load();
+    }
+
     void setVisibleNow(boolean visible) {
         this.visible = visible;
         removeCallbacks(tick);
@@ -275,9 +281,17 @@ final class ChargingPage extends FrameLayout {
         }
     }
 
+    /** One recent charge; a tap opens its form (amount paid, charger kWh), as on the History tab. */
     private View sessionRow(ChargingModel.Row r) {
         LinearLayout box = ui.column();
         box.setPadding(0, ui.dp(20), 0, ui.dp(20));
+        if (r.start > 0) {
+            box.setClickable(true);
+            box.setFocusable(true);
+            box.setOnClickListener(v -> {
+                if (getContext() instanceof BatteryActivity) ((BatteryActivity) getContext()).openChargeEntry(r.start, false);
+            });
+        }
         LinearLayout top = ui.row();
         top.addView(ui.tag(r.tag, r.ac, r.dc), new LinearLayout.LayoutParams(ui.dp(60), ui.dp(42)));
         LinearLayout when = ui.column();
@@ -289,7 +303,7 @@ final class ChargingPage extends FrameLayout {
         when.addView(b);
         when.addView(small);
         top.addView(when, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView c = ui.text(26, ui.text, 700);
+        TextView c = ui.text(26, r.paid ? ui.text : ui.muted, 700);
         ChargingUi.set(c, r.cost);
         top.addView(c);
         box.addView(top, ChargingUi.fillWidth());

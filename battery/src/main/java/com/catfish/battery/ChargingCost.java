@@ -24,6 +24,8 @@ final class ChargingCost {
 
     private final JSONObject settings;
     private final TimeZone tz;
+    /** Average losses (percent) from the charges with a typed charger kWh (ChargeStats); null = use the Settings value. */
+    private Double measuredAc, measuredDc;
 
     ChargingCost(JSONObject settings, TimeZone tz) {
         this.settings = settings;
@@ -31,6 +33,42 @@ final class ChargingCost {
     }
 
     boolean hasSettings() { return settings != null; }
+
+    /** Estimates use these measured losses instead of the Settings ones; null keeps the Settings value. */
+    ChargingCost withMeasuredLoss(Double ac, Double dc) {
+        measuredAc = ac;
+        measuredDc = dc;
+        return this;
+    }
+
+    /** The loss (percent) an estimate grosses up by: measured from typed kWh when there is one, else Settings. */
+    double lossFor(boolean dc) {
+        Double m = dc ? measuredDc : measuredAc;
+        if (m != null) return m;
+        return settings == null ? 0 : settings.optDouble(dc ? "lossDc" : "lossAc", 0);
+    }
+
+    /** Whether the loss for this kind comes from typed charger kWh. */
+    boolean lossMeasured(boolean dc) { return (dc ? measuredDc : measuredAc) != null; }
+
+    /** A charge's cost: the paid amount the driver typed, else the estimate from the Settings prices; null if neither. */
+    static final class Cost {
+        final Double value;
+        final boolean paid;
+        Cost(Double value, boolean paid) { this.value = value; this.paid = paid; }
+    }
+
+    Cost costOf(JSONObject session) {
+        Double p = num(session, "paid");
+        if (p != null) return new Cost(p, true);
+        return new Cost(chargeCost(session, kwhOf(session)), false);
+    }
+
+    /** Paid amounts as they are; estimates with "≈"; "--" when unknown. */
+    String costText(Cost c) {
+        if (c == null || !finite(c.value)) return UiFormat.MISSING;
+        return c.paid ? money(c.value) : "\u2248 " + money(c.value);
+    }
 
     /** A number from the settings, 0 when missing. */
     double settingsNumber(String key) { return settings == null ? 0 : settings.optDouble(key, 0); }
@@ -88,11 +126,11 @@ final class ChargingCost {
         return charger.optDouble(off ? "offPeak" : "peak", 0);
     }
 
-    /** What a charge cost: the kWh the pack took, grossed up by the charging loss, at its charger's rate. */
+    /** An estimate of what a charge cost: the kWh the pack took, grossed up by the charging loss, at its charger's rate. */
     Double chargeCost(JSONObject session, Double kwh) {
         Double r = rateOf(chargerOf(session), session);
         if (!finite(kwh) || r == null || !(r > 0)) return null;
-        double loss = settings.optDouble("dc".equals(str(session, "type")) ? "lossDc" : "lossAc", 0);
+        double loss = lossFor("dc".equals(str(session, "type")));
         return kwh / (1 - loss / 100) * r;
     }
 
@@ -106,7 +144,7 @@ final class ChargingCost {
     Double driveCost(Double kwh) {
         Double r = homeRate();
         if (!finite(kwh) || r == null || !(r > 0)) return null;
-        return kwh / (1 - settings.optDouble("lossAc", 0) / 100) * r;
+        return kwh / (1 - lossFor(false) / 100) * r;
     }
 
     /** What a charge put in: the car's own pack energy figure, else the pack power the app added up. */

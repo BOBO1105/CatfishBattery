@@ -130,6 +130,12 @@ public final class BatteryLogger {
     File settingsFile() { return new File(dir, "battery-settings.json"); }
     /** Which charger the driver picked for a charge, by its start: start_ts,charger (empty = back to the default). */
     File chargerFile() { return new File(dir, "charge-chargers.csv"); }
+    /** What the driver typed for a charge: paid amount and the charger's kWh (ChargeEntries). */
+    File entriesFile() { return new File(dir, "charge-entries.csv"); }
+    File dir() { return dir; }
+
+    /** A charge was written to the history: its start. The hub asks the driver for the price and kWh then (if on). */
+    volatile java.util.function.LongConsumer onSessionClosed;
 
     /** The saved settings, or the defaults when nothing was saved yet. */
     synchronized String settingsJson() {
@@ -179,6 +185,26 @@ public final class BatteryLogger {
         try { append(chargerFile(), "start_ts,charger", start + "," + id, SESSION_ROTATE_BYTES); }
         catch (IOException e) { Log.w(TAG, "Charger pick write failed", e); }
     }
+
+    /**
+     * The amount paid and the kWh the charger showed for the charge that started at {@code start}; NaN leaves one
+     * empty. Throws when the values are out of bounds or the file cannot be written, so the page can say so.
+     */
+    synchronized void setEntry(long start, double paid, double meterKwh, long now) {
+        if (start <= 0 || !ChargeEntries.valid(paid, meterKwh)) throw new IllegalArgumentException("bad charge entry");
+        try { append(entriesFile(), ChargeEntries.HEADER, ChargeEntries.row(start, now, paid, meterKwh), ROTATE_BYTES); }
+        catch (IOException e) { throw new IllegalStateException("charge entry not saved", e); }
+    }
+
+    /** Removes what the driver typed for a charge (the row stays in the file's trail). */
+    synchronized void clearEntry(long start, long now) {
+        if (start <= 0) throw new IllegalArgumentException("bad charge");
+        try { append(entriesFile(), ChargeEntries.HEADER, ChargeEntries.row(start, now, Double.NaN, Double.NaN), ROTATE_BYTES); }
+        catch (IOException e) { throw new IllegalStateException("charge entry not removed", e); }
+    }
+
+    /** Whether the driver asked to be prompted for the price and kWh when a charge ends (Settings, off by default). */
+    synchronized boolean askAfterCharge() { return BatterySettings.askAfterCharge(settings); }
 
     /** start_ts -> charger id; the last pick of a charge wins, an empty one drops it. */
     private java.util.Map<Long, String> chargerPicks() {
@@ -248,8 +274,14 @@ public final class BatteryLogger {
         // a charge ends when the plug is out and nothing goes in; one that finished stays open until then
         if (session != null && idleRun >= CLOSE_SAMPLES) {
             if (session.confirmed) {
-                try { append(sessionFile(), SESSION_HEADER, session.csv(), SESSION_ROTATE_BYTES); }
+                boolean written = false;
+                try { append(sessionFile(), SESSION_HEADER, session.csv(), SESSION_ROTATE_BYTES); written = true; }
                 catch (Throwable t) { Log.w(TAG, "Charge session write failed", t); }
+                java.util.function.LongConsumer closed = onSessionClosed;
+                if (written && closed != null) {
+                    try { closed.accept(session.startTs); }
+                    catch (RuntimeException e) { Log.w(TAG, "Charge end prompt failed", e); }
+                }
             }
             session = null;
             openFile().delete();
@@ -417,13 +449,19 @@ public final class BatteryLogger {
     private StringBuilder appendSessions(StringBuilder out, List<double[]> rows) {
         java.util.Map<Long, String> picks = chargerPicks();
         out.append("\"sessions\":[");
-        List<String> sessions = readSessions(picks);
+        List<String> sessions = readSessions(picks, ChargeEntries.read(entriesFile()));
         for (int i = 0; i < sessions.size(); i++) { if (i > 0) out.append(','); out.append(sessions.get(i)); }
         out.append("],\"live\":");
         Session live = liveSession();
         if (live == null) return out.append("null");
         double[] eta = eta(rows, live.socEnd);
         return out.append(live.json(eta[0], eta[1], picks.get(live.startTs)));
+    }
+
+    /** ,"paid":..,"meterKwh":..,"entryAt":.. of a charge; nulls when the driver typed nothing for it. */
+    static String entryJson(ChargeEntries.Entry e) {
+        if (e == null) return ",\"paid\":null,\"meterKwh\":null,\"entryAt\":null";
+        return ",\"paid\":" + num(e.paid) + ",\"meterKwh\":" + num(e.meterKwh) + ",\"entryAt\":" + e.savedAt;
     }
 
     /** JSON for a charger id, which chargerPicks() and setCharger() keep to [a-z0-9]. */
@@ -503,8 +541,11 @@ public final class BatteryLogger {
         } catch (Exception e) { Log.w(TAG, "Battery log read failed", e); }
     }
 
-    /** Oldest first, each with the charger the driver picked for it. The file's 256 KiB rotation (about 2000 charges) bounds the list. */
-    private List<String> readSessions(java.util.Map<Long, String> picks) {
+    /**
+     * Oldest first, each with the charger the driver picked for it and what the driver typed (paid, meterKwh, entryAt;
+     * null when not typed). The file's 256 KiB rotation (about 2000 charges) bounds the list.
+     */
+    private List<String> readSessions(java.util.Map<Long, String> picks, java.util.Map<Long, ChargeEntries.Entry> entries) {
         List<String> out = new ArrayList<>();
         if (!sessionFile().isFile()) return out;
         try {
@@ -525,7 +566,8 @@ public final class BatteryLogger {
                             ",\"kwhAdded\":" + num(old ? Double.NaN : parse(f[8])) +
                             ",\"type\":" + ("ac".equals(type) || "dc".equals(type) ? "\"" + type + "\"" : "null") +
                             ",\"parked\":" + (!old && "1".equals(f[10])) +
-                            ",\"charger\":" + chargerJson(picks.get((long) parse(f[0]))) + "}");
+                            ",\"charger\":" + chargerJson(picks.get((long) parse(f[0]))) +
+                            entryJson(entries.get((long) parse(f[0]))) + "}");
                 }
             } finally { in.close(); }
         } catch (Exception e) { Log.w(TAG, "Charge session read failed", e); }
@@ -704,7 +746,7 @@ public final class BatteryLogger {
                     ",\"maxTempC\":" + num(maxTempC) + ",\"samples\":" + samples + ",\"kwNow\":" + num(unbox(kwNow)) +
                     ",\"etaTo80Min\":" + num(eta80) + ",\"etaTo100Min\":" + num(eta100) +
                     ",\"kwhAdded\":" + num(kwhAdded()) + ",\"type\":" + (type == null ? "null" : "\"" + type + "\"") + ",\"parked\":" + parked +
-                    ",\"charger\":" + chargerJson(charger) + "}";
+                    ",\"charger\":" + chargerJson(charger) + entryJson(null) + "}";
         }
     }
 }

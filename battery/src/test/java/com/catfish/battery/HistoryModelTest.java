@@ -39,19 +39,19 @@ public class HistoryModelTest {
         assertEquals(3, k.size());
         // this month: dc 20/0.95*7.5 = 157.89 + parked ac on volta 20/0.9*7.5 = 166.67 -> 324.56
         assertEquals("This month · November", k.get(0).label);
-        assertEquals("฿325", k.get(0).value);
+        assertEquals("≈ ฿325", k.get(0).value); // nothing typed: an estimate from the Settings prices
         assertEquals("of ฿1,500", k.get(0).unit);
         assertEquals(22, k.get(0).barPercent);
         assertEquals("", k.get(0).barTone);
         assertEquals("2 charges · 40.0 kWh · 22 % of budget", k.get(0).sub);
         // october ac on home, Fri 9 Oct 12:00 on-peak 20/0.9*6 = 133.33; all = 457.89 over 60 kWh
         assertEquals("Average price", k.get(1).label);
-        assertEquals("฿7.6", k.get(1).value);
+        assertEquals("≈ ฿7.6", k.get(1).value); // nothing typed: the Settings estimate
         assertEquals("/kWh", k.get(1).unit);
-        assertEquals("with charging losses, all charges", k.get(1).sub);
+        assertEquals("estimate from the Settings prices, losses included", k.get(1).sub);
         assertEquals("60.0 kWh", k.get(2).value);
         assertEquals("3 charges", k.get(2).unit);
-        assertEquals("฿458 · since Fri 9 Oct", k.get(2).sub);
+        assertEquals("≈ ฿458 · since Fri 9 Oct", k.get(2).sub);
     }
 
     @Test
@@ -75,7 +75,7 @@ public class HistoryModelTest {
         List<HistoryModel.Month> months = model("null").months();
         assertEquals(2, months.size());
         assertEquals("November 2026", months.get(0).label);
-        assertEquals("2 charges · 40.0 kWh · ฿325", months.get(0).summary);
+        assertEquals("2 charges · 40.0 kWh · ≈ ฿325", months.get(0).summary);
         assertEquals(2, months.get(0).rows.size());
         assertEquals(WED - DAY, months.get(0).rows.get(0).start);
         assertEquals("October 2026", months.get(1).label);
@@ -91,7 +91,7 @@ public class HistoryModelTest {
         assertEquals("7 kW peak", parked.peak);
         assertEquals("PEA VOLTA", parked.charger);
         assertFalse(parked.chargerDefault);
-        assertEquals("฿167", parked.cost);
+        assertEquals("≈ ฿167", parked.cost);
         HistoryModel.Row dc = model("null").months().get(0).rows.get(1);
         assertEquals("DC", dc.tag);
         assertEquals("1 h 5 min", dc.sub);

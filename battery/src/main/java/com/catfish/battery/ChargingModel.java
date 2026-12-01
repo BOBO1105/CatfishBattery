@@ -86,8 +86,12 @@ final class ChargingModel {
         t.add(new Tile(I18n.t("Used"), kwh(out), I18n.t("pack → loads"), ""));
         t.add(new Tile(I18n.t("Charged"), kwh(in), I18n.t("charger → pack"), ""));
         t.add(new Tile(I18n.t("Regen"), kwh(regen), I18n.t("braking energy"), "good"));
-        t.add(new Tile(I18n.t("Cost"), cost.money(cost.driveCost(net)),
-                price != null && price > 0 ? cost.rateText(price) + " · " + I18n.t("used − regen") : I18n.t("set prices in Settings"), ""));
+        Double drive = cost.driveCost(net);
+        // an estimate: the energy driven at the home rate; the loss is the measured AC one once charger kWh were typed
+        t.add(new Tile(I18n.t("Cost"), drive == null ? UiFormat.MISSING : "\u2248 " + cost.money(drive),
+                price != null && price > 0 ? cost.rateText(price) + " · " + I18n.t("used − regen")
+                        + (cost.lossMeasured(false) ? " · " + I18n.f("measured loss %s", UiFormat.fixed(cost.lossFor(false), 1, " %")) : "")
+                        : I18n.t("set prices in Settings"), ""));
         t.add(new Tile("SOC", lo != null && hi != null ? fixed(lo, 0, "") + "–" + fixed(hi, 0, "%") : UiFormat.MISSING,
                 I18n.t("lowest – highest"), ""));
         t.add(new Tile(I18n.t("Cell diff"), fixed(ChargingCost.num(st, "cellDiffMax"), 0, " mV"), I18n.t("widest spread"), ""));
@@ -123,10 +127,15 @@ final class ChargingModel {
                 eta100 == null ? UiFormat.MISSING : UiFormat.duration(eta100));
     }
 
-    /** One recent charge: kind tag, start, duration (or the wake time for a parked one), cost, SOC track, facts. */
+    /**
+     * One recent charge: kind tag, start, duration (or the wake time for a parked one), cost, SOC track, facts. The
+     * cost is the typed amount ({@code paid}) or an estimate with "≈"; a tap opens the charge's form for {@code start}.
+     */
     static final class Row {
         final String tag, when, sub, cost;
         final boolean dc, ac;
+        long start;
+        boolean paid;
         final double trackFrom, trackTo;
         final List<String> meta;
         Row(String tag, boolean ac, boolean dc, String when, String sub, String cost, double trackFrom, double trackTo,
@@ -159,7 +168,8 @@ final class ChargingModel {
     static Row row(JSONObject s, ChargingCost cost, TimeZone tz) {
         String type = ChargingCost.str(s, "type");
         Double a0 = ChargingCost.num(s, "socStart"), z0 = ChargingCost.num(s, "socEnd"), kwh = ChargingCost.kwhOf(s),
-                peak = ChargingCost.num(s, "peakKw"), c = cost.chargeCost(s, kwh);
+                peak = ChargingCost.num(s, "peakKw");
+        ChargingCost.Cost c = cost.costOf(s);
         double a = a0 == null ? 0 : a0, z = z0 == null ? a : z0;
         long start = s.optLong("start"), end = s.optLong("end");
         String sub = s.optBoolean("parked") ? I18n.t("parked · until") + " " + hm(cal(end, tz)) : UiFormat.duration((end - start) / 60000d);
@@ -167,9 +177,13 @@ final class ChargingModel {
         meta.add(fixed(a0, 0, "") + " → " + fixed(z0, 0, " %"));
         meta.add("+" + fixed(kwh, 1, " kWh"));
         if (peak != null) meta.add(fixed(peak, 0, " kW " + I18n.t("peak")));
-        return new Row(type == null || type.isEmpty() ? "–" : type.toUpperCase(Locale.ROOT), "ac".equals(type),
-                "dc".equals(type), when(start, false, tz), sub, c == null ? UiFormat.MISSING : cost.money(c),
-                Math.min(a, z), Math.max(a, z), meta);
+        Double meter = ChargeStats.meter(s), loss = ChargeStats.loss(s);
+        if (meter != null) meta.add(I18n.t("charger") + " " + fixed(meter, 2, " kWh") + (loss != null ? " · " + I18n.t("loss") + " " + fixed(loss, 1, " %") : ""));
+        Row r = new Row(type == null || type.isEmpty() ? "–" : type.toUpperCase(Locale.ROOT), "ac".equals(type),
+                "dc".equals(type), when(start, false, tz), sub, cost.costText(c), Math.min(a, z), Math.max(a, z), meta);
+        r.start = start;
+        r.paid = c.paid;
+        return r;
     }
 
     static String kwh(Double v) { return fixed(v, 1, " kWh"); }

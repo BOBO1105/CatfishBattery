@@ -13,7 +13,7 @@ import java.util.TimeZone;
 
 /**
  * The Battery tab's settings: the currency, the chargers with their prices, which one AC and DC charges
- * default to, charging losses, a monthly budget and the charge alert. Whatever a page sends is rebuilt
+ * default to, charging losses, a monthly budget, the charge alert and the prompt when a charge ends. Whatever a page sends is rebuilt
  * from these keys only, with every number clamped, so the saved file never holds anything else.
  */
 final class BatterySettings {
@@ -68,6 +68,8 @@ final class BatterySettings {
             out.put("lossDc", clamp(in.optDouble("lossDc", 0), 0, 50));
             out.put("budget", clamp(in.optDouble("budget", 0), 0, PRICE_MAX));
             out.put("alertSoc", (int) Math.round(clamp(in.optDouble("alertSoc", 0), 0, 100)));
+            // ask for the paid amount and the charger's kWh when a charge ends (owner, 2026-12-01: off by default)
+            out.put("askAfterCharge", in.optBoolean("askAfterCharge", false));
             String mode = in.optString("resetMode", "off");
             out.put("resetMode", RESET_MODES.contains(mode) ? mode : "off");
             out.put("resetDay", (int) Math.round(clamp(in.optDouble("resetDay", 1), 1, 31)));
@@ -79,6 +81,12 @@ final class BatterySettings {
             // put() only throws on NaN or infinity, which clamp() rules out
             throw new IllegalStateException(e);
         }
+    }
+
+    /** Whether to ask for the paid amount and the charger's kWh when a charge ends; from a clean() result. */
+    static boolean askAfterCharge(String clean) {
+        try { return new JSONObject(clean).optBoolean("askAfterCharge", false); }
+        catch (JSONException e) { return false; }
     }
 
     /** The SOC to announce while charging, 0 when off; from a clean() result. */

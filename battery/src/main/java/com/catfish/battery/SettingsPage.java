@@ -63,7 +63,7 @@ final class SettingsPage extends FrameLayout {
     private Long nextReset;
     private boolean dirty, loading, saving, binding;
     private TextView nextResetLine;
-    private Spinner monthsSpinner, daySpinner;
+    private Spinner daySpinner;
     private ChargerPrices prices;
     private boolean pricesOnline, fetchStarted;
     private JSONObject live; // the dataJson() poll read when the page was shown, for the cost to 80 %
@@ -749,9 +749,9 @@ final class SettingsPage extends FrameLayout {
 
 
         LinearLayout pair = ui.row();
-        pair.addView(numberField("lossAc", form.lossAc, "% AC", "AC charging loss", s -> form.lossAc = s));
-        pair.addView(ui.space(12, 1));
-        pair.addView(numberField("lossDc", form.lossDc, "% DC", "DC charging loss", s -> form.lossDc = s));
+        pair.setGravity(Gravity.TOP);
+        pair.addView(numberField("lossAc", form.lossAc, "% AC", "AC charging loss", s -> form.lossAc = s), half(0));
+        pair.addView(numberField("lossDc", form.lossDc, "% DC", "DC charging loss", s -> form.lossDc = s), half(12));
         prow(prefs, "Charging loss", "what the pack does not keep; every cost grows by it", pair);
         prow(prefs, "Monthly budget", "History shows the month against it; 0 = none",
                 numberField("budget", form.budget, null, "Monthly budget", s -> form.budget = s));
@@ -765,29 +765,36 @@ final class SettingsPage extends FrameLayout {
         }
         prow(prefs, "Charge alert", "a message on screen once per charge",
                 spinner(alerts, alertAt, i -> { form.alertSoc = SettingsForm.ALERT_STEPS[i]; changed(); }));
+        prow(prefs, "Ask after each charge", "a form to type the amount paid and the kWh the charger showed",
+                spinner(new String[] { "Off", "On" }, form.askAfterCharge ? 1 : 0, i -> { form.askAfterCharge = i == 1; changed(); }));
 
         Button reset = ui.button("Reset now", 22, false);
         reset.setOnClickListener(v -> resetNow(reset));
         prow(totals, "Reset now", "asks for a second tap", reset);
+        Button current = ui.button("Export current data", 22, false);
+        current.setOnClickListener(v -> Exports.current(getContext()));
+        prow(totals, "Export current data", "every reading and how it is worked out, as a table (CSV)", current);
+        Button history = ui.button("Export all history", 22, false);
+        history.setOnClickListener(v -> Exports.history(getContext()));
+        prow(totals, "Export all history", "every stored record in one file (JSON), to hand to an AI", history);
 
-        String[] modes = { "off", "monthly", "months" };
-        int modeAt = Math.max(0, java.util.Arrays.asList(modes).indexOf(form.resetMode));
+        // Off, Every month, Every 2 .. 12 months in one menu, then the day
+        String[] intervals = new String[13];
+        intervals[0] = I18n.t("Off");
+        intervals[1] = I18n.t("Every month");
+        for (int m = 2; m <= 12; m++) intervals[m] = I18n.f("Every %d months", m);
+        int intervalAt = "off".equals(form.resetMode) ? 0 : "months".equals(form.resetMode) ? Math.max(2, Math.min(12, form.resetMonths)) : 1;
         LinearLayout auto = ui.row();
-        auto.addView(spinner(new String[] { "Off", "Every month", "Every N months" }, modeAt, i -> {
-            form.resetMode = modes[i];
+        auto.addView(spinner(intervals, intervalAt, i -> {
+            form.resetMode = i == 0 ? "off" : i == 1 ? "monthly" : "months";
+            if (i >= 2) form.resetMonths = i;
             resetShown();
             changed();
-        }));
-        String[] months = new String[11];
-        for (int m = 2; m <= 12; m++) months[m - 2] = I18n.f("Every %d months", m);
-        monthsSpinner = spinner(months, form.resetMonths - 2, i -> { form.resetMonths = i + 2; resetShown(); changed(); });
+        }), half(0));
         String[] days = new String[31];
         for (int d = 1; d <= 31; d++) days[d - 1] = d == 31 ? I18n.t("Last day") : I18n.f("Day %d", d);
         daySpinner = spinner(days, form.resetDay - 1, i -> { form.resetDay = i + 1; resetShown(); changed(); });
-        auto.addView(ui.space(12, 1));
-        auto.addView(monthsSpinner);
-        auto.addView(ui.space(12, 1));
-        auto.addView(daySpinner);
+        auto.addView(daySpinner, half(12));
         LinearLayout autoRow = prow(totals, "Auto reset", "", auto);
         nextResetLine = (TextView) ((LinearLayout) autoRow.getChildAt(0)).getChildAt(1);
         nextResetLine.setVisibility(VISIBLE);
@@ -797,7 +804,6 @@ final class SettingsPage extends FrameLayout {
     private void resetShown() {
         if (form == null || nextResetLine == null) return;
         daySpinner.setVisibility("off".equals(form.resetMode) ? GONE : VISIBLE);
-        monthsSpinner.setVisibility("months".equals(form.resetMode) ? VISIBLE : GONE);
         ChargingUi.set(nextResetLine, "off".equals(form.resetMode) ? "totals keep counting"
                 : form.nextResetText(saved, nextReset, TimeZone.getDefault()));
         summaries();
@@ -924,6 +930,9 @@ final class SettingsPage extends FrameLayout {
     }
 
     /** A preference row: bold label and helper on the left, the control on the right. */
+    /** Every control in a row (box, menu, button, pair) takes this width, so their edges line up down the page. */
+    private static final int CONTROL_W = 440;
+
     private LinearLayout prow(LinearLayout into, String label, String small, View control) {
         LinearLayout row = ui.row();
         row.setPadding(0, ui.dp(16), 0, ui.dp(16));
@@ -938,7 +947,10 @@ final class SettingsPage extends FrameLayout {
         s.setVisibility(small == null ? GONE : VISIBLE);
         text.addView(s);
         row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        LinearLayout.LayoutParams lp = ChargingUi.wrap();
+        // a read-only value stays as wide as its text (right-aligned); everything else fills the control column
+        boolean readOnly = control instanceof TextView && !(control instanceof Button) && !(control instanceof EditText);
+        LinearLayout.LayoutParams lp = readOnly ? ChargingUi.wrap()
+                : new LinearLayout.LayoutParams(ui.dp(CONTROL_W), ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = ui.dp(20);
         row.addView(control, lp);
         if (into.getChildCount() > 1) into.addView(ui.divider(false));
@@ -955,7 +967,7 @@ final class SettingsPage extends FrameLayout {
         boolean budget = suffix == null;
         e.setPadding(ui.dp(budget ? 52 : 18), 0, ui.dp(budget ? 18 : 70), 0);
         e.addTextChangedListener(watch(s -> { set.accept(s); changed(); }));
-        field.addView(e, new FrameLayout.LayoutParams(ui.dp(budget ? 220 : 160), ui.dp(76)));
+        field.addView(e, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(76)));
         TextView unit = ui.text(budget ? 24 : 18, ui.muted, 600);
         if (budget) {
             unit.setPadding(ui.dp(18), 0, 0, 0);
@@ -967,9 +979,16 @@ final class SettingsPage extends FrameLayout {
         }
         field.addView(unit, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 (budget ? Gravity.START : Gravity.END) | Gravity.CENTER_VERTICAL));
-        col.addView(field, ChargingUi.wrap());
+        col.addView(field, ChargingUi.fillWidth());
         col.addView(error(key));
         return col;
+    }
+
+    /** Half of the control column; {@code left} dp from the item before it. */
+    private LinearLayout.LayoutParams half(int left) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.leftMargin = ui.dp(left);
+        return lp;
     }
 
     private TextView error(String key) {

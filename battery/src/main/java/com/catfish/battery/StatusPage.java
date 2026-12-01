@@ -51,7 +51,7 @@ final class StatusPage extends FrameLayout {
     private final TextView liveBadge, tabSchematic, tabCells, cellCount, sensorCount;
     private final TextView cellMax, cellMin, cellDelta, tMax, tMin, tSpread;
     private final TextView capNominal, capUsable, capRemaining, capNominalNote, capUsableNote, capRemainingNote;
-    private final CapacityBar capacityBar;
+    private final CapacityBattery capacityBattery;
     private final TextView cellMaxNote, cellMinNote, cellDeltaNote, tMaxNote, tMinNote, tSpreadNote;
     private final TextView legendCells, legendSensors;
     private final View packWrap, legend, schematicPanel;
@@ -170,19 +170,24 @@ final class StatusPage extends FrameLayout {
         tMax = fact(context, tempGroup, I18n.t("T max"), tMaxNote);
         tMin = fact(context, tempGroup, I18n.t("T min"), tMinNote);
         tSpread = fact(context, tempGroup, I18n.t("Spread"), tSpreadNote);
-        // capacity: nominal, usable today, remaining, over one bar (replaces the used / charged / regen / cost totals)
+        // capacity: nominal, usable today, remaining, and a battery filled with them (replaces the used / charged / regen / cost totals)
         capNominalNote = note(context, UiFormat.MISSING);
         capUsableNote = note(context, UiFormat.MISSING);
         capRemainingNote = note(context, UiFormat.MISSING);
         capNominal = fact(context, capGroup, dotted(I18n.t("Nominal capacity"), lossColor()), capNominalNote);
         capUsable = fact(context, capGroup, dotted(I18n.t("Usable capacity"), usedColor()), capUsableNote);
         capRemaining = fact(context, capGroup, dotted(I18n.t("Remaining capacity"), s.accent), capRemainingNote);
-        capacityBar = new CapacityBar(context, s.accent, usedColor(), lossColor(), StatusStyle.alpha(s.muted, 0.12f));
+        // a blue battery over the remaining cell, under the 12 V card's green one and the same size (owner, 2026-12-01:
+        // nicer than the bar that ran along the bottom); the remaining cell is a little wider to hold it
+        ((LinearLayout.LayoutParams) ((View) capRemaining.getParent()).getLayoutParams()).weight = 1.3f;
+        capacityBattery = new CapacityBattery(context, s.accent, usedColor(), lossColor(), s.night ? 0x8C9AA7BD : s.muted,
+                s.px(37), s.px(28));
         FrameLayout capBox = new FrameLayout(context);
-        capBox.addView(capGroup, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, s.px(6), Gravity.BOTTOM);
-        barLp.setMargins(s.px(20), 0, s.px(20), s.px(9));
-        capBox.addView(capacityBar, barLp);
+        capBox.addView(capGroup, match());
+        capBox.addView(capacityBattery, match());
+        View.OnLayoutChangeListener align = (v, l, t, r, b, ol, ot, or, ob) -> main.post(this::alignCapacityBattery);
+        schematic.addOnLayoutChangeListener(align);
+        capacityBattery.addOnLayoutChangeListener(align);
         facts.addView(cellGroup, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 3));
         facts.addView(tempGroup, margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 3), s.px(18), 0, 0, 0));
         facts.addView(capBox, margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 4.5f), s.px(18), 0, 0, 0));
@@ -252,7 +257,7 @@ final class StatusPage extends FrameLayout {
         set(capNominalNote, x.nominalNote);
         set(capUsableNote, x.usableNote);
         set(capRemainingNote, x.remainingNote);
-        capacityBar.set(x.remainingShare, x.usedShare, x.lossShare);
+        capacityBattery.set(x.remainingShare, x.usedShare, x.lossShare);
         legendCells.setText(scaleText(I18n.t("Cells"), x.legendVmin, x.legendVmax));
         legendSensors.setText(scaleText(I18n.t("Sensors"), x.legendTmin, x.legendTmax));
 
@@ -264,6 +269,24 @@ final class StatusPage extends FrameLayout {
             schematic.setData(data);
             flow.setData(data);
         }
+    }
+
+    /**
+     * Puts the capacity battery right under the 12 V battery of the drawing (same left edge and size, from the laid-out
+     * schematic) and keeps the remaining cell's text clear of it. With the Cells view up it keeps the last place.
+     */
+    private void alignCapacityBattery() {
+        if (schematic.getWidth() > 0 && schematic.isShown()) {
+            android.graphics.RectF glyph = schematic.lvGlyphBounds();
+            int[] a = new int[2], b = new int[2];
+            schematic.getLocationInWindow(a);
+            capacityBattery.getLocationInWindow(b);
+            capacityBattery.place(a[0] + glyph.left - b[0], glyph.height());
+        }
+        if (capacityBattery.getWidth() == 0) return;
+        View cell = (View) capRemaining.getParent();
+        int pad = Math.max(s.px(20), Math.round(capacityBattery.getWidth() - capacityBattery.bodyLeft()) + s.px(16));
+        if (cell.getPaddingRight() != pad) cell.setPadding(cell.getPaddingLeft(), cell.getPaddingTop(), pad, cell.getPaddingBottom());
     }
 
     /** Band colour of a reading; a missing one ("--") stays in the plain text colour, not green. */
@@ -405,7 +428,7 @@ final class StatusPage extends FrameLayout {
         return t;
     }
 
-    /** Over the capacity group, like the scales over the cells and sensors: what the bar's three parts are. */
+    /** Over the capacity group, like the scales over the cells and sensors: what the battery's three fills are. */
     private View capacityLegend(Context c) {
         TextView t = s.text(c, 20, 600, s.muted);
         android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder(I18n.t("Capacity") + "  ");

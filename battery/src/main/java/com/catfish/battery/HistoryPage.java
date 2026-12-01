@@ -13,12 +13,10 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -28,8 +26,10 @@ import java.util.TimeZone;
 
 /**
  * Charge history page, native port of the WebView History page: this month against the budget, the average price
- * and all-time totals, then every charge newest first in month blocks. A tap on a charge opens the charger picker,
- * which saves through BatteryDataHub.setCharger(start, charger). Data: sessionsJson() and settingsJson().
+ * and all-time totals (and the charging loss once charger kWh were typed), then every charge newest first in month
+ * blocks. A tap on a charge opens its form (ChargeEntryDialog through BatteryActivity): the amount paid, the kWh the
+ * charger showed and which charger it was. Typed values show plainly; estimates carry "≈" and stay quieter. Data:
+ * sessionsJson() and settingsJson().
  */
 final class HistoryPage extends FrameLayout {
     private static final String TAG = "CatfishBattery";
@@ -38,9 +38,6 @@ final class HistoryPage extends FrameLayout {
     private final ChargingUi ui;
     private final TextView badge;
     private final LinearLayout kpis, list;
-    private final FrameLayout picker;
-    private final TextView pickerTitle;
-    private final LinearLayout pickerList;
     private HistoryModel model;
     private boolean visible, loading;
     private long loadedAt;
@@ -82,43 +79,15 @@ final class HistoryPage extends FrameLayout {
 
         TextView hint = ui.text(20, ui.muted2, 400);
         hint.setPadding(ui.dp(2), ui.dp(18), 0, 0);
-        ChargingUi.set(hint, "Tap a charge to pick which charger it was; a dashed chip is the default for its kind.");
+        ChargingUi.set(hint, "Tap a charge to fill in the amount paid and the kWh the charger showed, or to pick its charger.");
         card.addView(hint, ChargingUi.fillWidth());
         TextView caption = ui.text(20, ui.muted2, 400);
         caption.setLineSpacing(0, 1.4f);
         caption.setPadding(ui.dp(2), ui.dp(8), 0, 0);
         ChargingUi.set(caption, "A charge is a charger plugged in with energy going into the pack. One made while the head "
-                + "unit slept shows the sleep and wake times, not the charge itself. Cost adds the charging loss at the "
-                + "charger's price from Settings.");
+                + "unit slept shows the sleep and wake times, not the charge itself. Only typed amounts and charger kWh "
+                + "count as paid and give the charging loss; \u2248 marks an estimate from the Settings prices.");
         card.addView(caption, ChargingUi.fillWidth());
-
-        // the charger picker, over the card
-        picker = new FrameLayout(context);
-        picker.setBackgroundColor(0x99000000);
-        picker.setVisibility(GONE);
-        picker.setClickable(true);
-        picker.setOnClickListener(v -> closePicker());
-        LinearLayout pickCard = ui.column();
-        pickCard.setClickable(true);
-        pickCard.setBackground(ui.box(ui.night ? 0xFF141418 : ui.surface, ui.cardEdge, 24));
-        pickCard.setPadding(ui.dp(32), ui.dp(32), ui.dp(32), ui.dp(32));
-        LinearLayout pickHead = ui.row();
-        pickerTitle = ui.oneLine(ui.text(32, ui.text, 700));
-        pickHead.addView(pickerTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button close = ui.button("Close", 22, false);
-        close.setOnClickListener(v -> closePicker());
-        pickHead.addView(close);
-        pickCard.addView(pickHead, ChargingUi.fillWidth());
-        ScrollView pickScroll = new ScrollView(context);
-        pickerList = ui.column();
-        pickScroll.addView(pickerList, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams psl = ChargingUi.fillWidth();
-        psl.topMargin = ui.dp(23);
-        pickCard.addView(pickScroll, psl);
-        FrameLayout.LayoutParams pcl = new FrameLayout.LayoutParams(ui.dp(1000), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-        pcl.topMargin = pcl.bottomMargin = ui.dp(48);
-        picker.addView(pickCard, pcl);
-        addView(picker, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         render(null, null);
     }
@@ -128,11 +97,16 @@ final class HistoryPage extends FrameLayout {
         if (System.currentTimeMillis() - loadedAt >= RELOAD_MS) load();
     }
 
+    /** At once, after a charge's form was saved. */
+    void reload() {
+        loadedAt = 0;
+        if (visible) load();
+    }
+
     void setVisibleNow(boolean visible) {
         this.visible = visible;
         removeCallbacks(tick);
         if (visible) { load(); postDelayed(tick, RELOAD_MS); }
-        else closePicker();
     }
 
     private void tick() {
@@ -176,10 +150,10 @@ final class HistoryPage extends FrameLayout {
 
         kpis.removeAllViews();
         List<HistoryModel.Kpi> k = model.kpis();
-        float[] weights = { 1.3f, 1f, 1f };
+        // the month tile is a little wider; the charging-loss tile only exists once charger kWh were typed
         for (int i = 0; i < k.size(); i++) {
             if (i > 0) kpis.addView(ui.space(24, 1));
-            kpis.addView(kpi(k.get(i)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weights[i]));
+            kpis.addView(kpi(k.get(i)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, i == 0 ? 1.3f : 1f));
         }
 
         list.removeAllViews();
@@ -215,6 +189,7 @@ final class HistoryPage extends FrameLayout {
         box.addView(small);
         TextView strong = ui.big(48, 54);
         strong.setPadding(0, ui.dp(8), 0, 0);
+        if (k.estimate) strong.setTextColor(ui.muted);
         SpannableStringBuilder v = new SpannableStringBuilder(k.value);
         if (!k.unit.isEmpty()) {
             int at = v.length();
@@ -249,7 +224,9 @@ final class HistoryPage extends FrameLayout {
         row.setClickable(true);
         row.setFocusable(true);
         row.setBackground(rowBackground(r.live));
-        row.setOnClickListener(v -> openPicker(r.start));
+        row.setOnClickListener(v -> {
+            if (getContext() instanceof BatteryActivity) ((BatteryActivity) getContext()).openChargeEntry(r.start, false);
+        });
         int gap = ui.dp(20);
 
         row.addView(ui.tag(r.tag, r.ac, r.dc), new LinearLayout.LayoutParams(ui.dp(70), ui.dp(42)));
@@ -295,10 +272,21 @@ final class HistoryPage extends FrameLayout {
         }
         row.addView(chipCell, cell(1f, gap));
 
-        TextView cost = ui.oneLine(ui.text(28, ui.text, 700));
+        // cost: plain when typed, quieter with "≈" when estimated; under it what was typed, or the way to type it
+        LinearLayout costCell = ui.column();
+        costCell.setGravity(Gravity.END);
+        TextView cost = ui.oneLine(ui.text(28, r.paid ? ui.text : ui.muted, 700));
         cost.setGravity(Gravity.END);
         ChargingUi.set(cost, r.cost);
-        row.addView(cost, cell(0.7f, gap));
+        costCell.addView(cost, ChargingUi.fillWidth());
+        TextView typed = ui.oneLine(ui.text(20, r.entered ? (r.odd ? ui.warn : ui.muted2) : ui.accent, r.entered ? 500 : 650));
+        typed.setGravity(Gravity.END);
+        typed.setPadding(0, ui.dp(4), 0, 0);
+        if (r.live) typed.setText("");
+        else if (!r.entered) ChargingUi.set(typed, "+ Fill in");
+        else ChargingUi.set(typed, I18n.t("Typed") + (r.meter.isEmpty() ? "" : " · " + r.meter) + (r.loss.isEmpty() ? "" : " · " + r.loss));
+        costCell.addView(typed, ChargingUi.fillWidth());
+        row.addView(costCell, cell(1.1f, gap));
         return row;
     }
 
@@ -336,49 +324,5 @@ final class HistoryPage extends FrameLayout {
         box.addView(b);
         box.addView(s);
         return box;
-    }
-
-    private void openPicker(long start) {
-        HistoryModel.Picker p = model == null ? null : model.picker(start);
-        if (p == null) return;
-        ChargingUi.set(pickerTitle, p.title);
-        pickerList.removeAllViews();
-        for (HistoryModel.Option o : p.options) {
-            LinearLayout b = ui.row();
-            b.setMinimumHeight(ui.dp(90));
-            b.setPadding(ui.dp(28), ui.dp(20), ui.dp(28), ui.dp(20));
-            b.setBackground(o.on ? ui.box(ui.night ? 0x244CC9F0 : 0x1A2368C5, ui.accent, 16)
-                    : ui.box(0, ui.night ? 0x2E4CC9F0 : ui.panelEdge, 16));
-            b.setClickable(true);
-            b.setFocusable(true);
-            TextView name = ui.oneLine(ui.text(28, o.on ? ui.accent2 : ui.text, 700));
-            ChargingUi.set(name, o.name);
-            b.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView detail = ui.text(24, ui.muted, 500);
-            ChargingUi.set(detail, o.detail);
-            b.addView(detail);
-            b.setOnClickListener(v -> pick(p.start, o.id));
-            LinearLayout.LayoutParams lp = ChargingUi.fillWidth();
-            if (pickerList.getChildCount() > 0) lp.topMargin = ui.dp(23);
-            pickerList.addView(b, lp);
-        }
-        picker.setVisibility(VISIBLE);
-    }
-
-    private void closePicker() { picker.setVisibility(GONE); }
-
-    private void pick(long start, String charger) {
-        closePicker();
-        ChargingUi.background(() -> {
-            boolean ok = true;
-            try { BatteryDataHub.setCharger(String.valueOf(start), charger); }
-            catch (RuntimeException e) { Log.e(TAG, "Charger pick failed", e); ok = false; }
-            final boolean saved = ok;
-            post(() -> {
-                if (!saved) Toast.makeText(getContext(), I18n.t("Charger not saved, try again"), Toast.LENGTH_SHORT).show();
-                loading = false;
-                load();
-            });
-        });
     }
 }

@@ -33,6 +33,9 @@ final class BatteryDataHub {
         ledger = new EnergyLedger(new java.io.File(app.getFilesDir(), "battery-history"));
         logger.ledger = ledger;
         logger.onAlert = soc -> announce(app, soc);
+        // a finished charge: ask for the amount paid and the charger's kWh, when the driver turned that on
+        BatteryLogger asking = logger;
+        logger.onSessionClosed = start -> { if (asking.askAfterCharge()) ChargePrompt.closed(app, start); };
         logger.start();
         soh = new SohRecorder(new java.io.File(app.getFilesDir(), "battery-history"), SohRecorder.carGear(app),
                 SohRecorder::fetchEgyCdn);
@@ -175,6 +178,49 @@ final class BatteryDataHub {
         BatteryLogger l = logger();
         if (l == null) throw new IllegalStateException("The battery logger is not running.");
         return l.saveSettings(raw);
+    }
+
+    /** What the driver typed for a charge: the amount paid and the kWh the charger showed (NaN = left empty). */
+    static void setEntry(long start, double paid, double meterKwh) {
+        BatteryLogger l = logger();
+        if (l == null) throw new IllegalStateException("The battery logger is not running.");
+        l.setEntry(start, paid, meterKwh, System.currentTimeMillis());
+    }
+
+    static void clearEntry(long start) {
+        BatteryLogger l = logger();
+        if (l == null) throw new IllegalStateException("The battery logger is not running.");
+        l.clearEntry(start, System.currentTimeMillis());
+    }
+
+    /**
+     * Writes the full history export (HistoryExport): every stored table, the charges joined with what was typed, the
+     * settings, the vehicle and the current readings.
+     */
+    static void writeHistory(java.io.Writer out) throws java.io.IOException {
+        BatteryLogger l = logger();
+        if (l == null) throw new java.io.IOException("The battery logger is not running.");
+        java.util.TimeZone tz = java.util.TimeZone.getDefault();
+        try {
+            org.json.JSONObject sessions = new org.json.JSONObject(l.sessionsJson());
+            org.json.JSONObject settings = new org.json.JSONObject(l.settingsJson()).optJSONObject("settings");
+            org.json.JSONArray list = sessions.optJSONArray("sessions");
+            ChargingCost cost = ChargeStats.measured(new ChargingCost(settings, tz), ChargeStats.list(list));
+            long now = System.currentTimeMillis();
+            org.json.JSONObject meta = new org.json.JSONObject()
+                    .put("app", "Catfish Battery " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
+                    .put("exportedAt", now).put("exportedAtLocal", HistoryExport.stamp(now, tz)).put("timeZone", tz.getID())
+                    .put("language", I18n.zh() ? "zh" : "en")
+                    .put("vehicle", new org.json.JSONObject().put("model", VehicleProfile.title())
+                            .put("pack", VehicleProfile.packSummary()).put("usableWh", VehicleProfile.usableWh())
+                            .put("socWindowMin", Double.isFinite(VehicleProfile.socWindowMin()) ? VehicleProfile.socWindowMin() : null)
+                            .put("socWindowMax", Double.isFinite(VehicleProfile.socWindowMax()) ? VehicleProfile.socWindowMax() : null))
+                    .put("current", new org.json.JSONObject(dataJson()))
+                    .put("chargingNow", sessions.opt("live"));
+            HistoryExport.write(out, l.dir(), meta, settings, list, cost, tz);
+        } catch (org.json.JSONException e) {
+            throw new java.io.IOException(e);
+        }
     }
 
     /** The driver's pick of charger for the charge that started at {@code start}; empty goes back to the default. */

@@ -186,7 +186,7 @@ public class BatteryLoggerTest {
         for (int i = 0; i < 6; i++) log.sample(snap(53d, 29450d, 2d, 0d, 0d, UNPLUGGED), t += 10000L);
         String json = log.sessionsJson();
         assertTrue(json, json.contains("{\"start\":1050000,\"end\":1080000,\"socStart\":50.000,\"socEnd\":53.000"));
-        assertTrue(json, json.contains("\"kwhAdded\":1.650,\"type\":\"dc\",\"parked\":false,\"charger\":null}"));
+        assertTrue(json, json.contains("\"kwhAdded\":1.650,\"type\":\"dc\",\"parked\":false,\"charger\":null,"));
     }
 
     @Test
@@ -197,7 +197,7 @@ public class BatteryLoggerTest {
         for (int i = 0; i < 6; i++) log.sample(snap(96d, 52980d, 2d, 0d, 0d, UNPLUGGED), 65000000L + i * 10000L);
         String json = log.sessionsJson();
         assertTrue(json, json.contains("{\"start\":1000000,\"end\":65000000,\"socStart\":40.000,\"socEnd\":96.000"));
-        assertTrue(json, json.contains("\"kwhAdded\":30.380,\"type\":null,\"parked\":true,\"charger\":null}"));
+        assertTrue(json, json.contains("\"kwhAdded\":30.380,\"type\":null,\"parked\":true,\"charger\":null,"));
     }
 
     @Test
@@ -222,7 +222,7 @@ public class BatteryLoggerTest {
         for (int i = 1; i <= 6; i++) after.sample(snap(78d, 43420d, 2d, 0d, 0d, UNPLUGGED), 48000000L + i * 10000L);
         String json = after.sessionsJson();
         assertTrue(json, json.contains("{\"start\":1000000,\"end\":48000000,\"socStart\":29.000,\"socEnd\":78.000"));
-        assertTrue(json, json.contains("\"kwhAdded\":27.180,\"type\":\"ac\",\"parked\":true,\"charger\":null}"));
+        assertTrue(json, json.contains("\"kwhAdded\":27.180,\"type\":\"ac\",\"parked\":true,\"charger\":null,"));
     }
 
     @Test
@@ -239,7 +239,7 @@ public class BatteryLoggerTest {
         for (int i = 0; i < 6; i++) after.sample(snap(42d, 23120d, 2d, 0d, 0d, UNPLUGGED), t += 10000L);
         String json = after.sessionsJson();
         assertTrue(json, json.contains("{\"start\":1010000,\"end\":1148000,\"socStart\":23.000,\"socEnd\":42.000"));
-        assertTrue(json, json.contains("\"kwhAdded\":10.200,\"type\":\"dc\",\"parked\":false,\"charger\":null}"));
+        assertTrue(json, json.contains("\"kwhAdded\":10.200,\"type\":\"dc\",\"parked\":false,\"charger\":null,"));
         assertFalse(new File(dir, "charge-open.csv").exists());
     }
 
@@ -254,6 +254,28 @@ public class BatteryLoggerTest {
     }
 
     @Test
+    public void typedValuesJoinTheirChargeAndCanBeEditedOrRemoved() throws Exception {
+        File dir = tmp.getRoot();
+        Files.write(new File(dir, "charge-sessions.csv").toPath(), (BatteryLogger.SESSION_HEADER + "\n"
+                + "5000,6000,40.000,80.000,22.000,80.000,30.000,60,22.000,dc,0\n"
+                + "7000,8000,50.000,60.000,5.500,7.000,30.000,60,5.500,ac,0\n").getBytes(StandardCharsets.UTF_8));
+        BatteryLogger log = new BatteryLogger(dir, null);
+        log.setEntry(5000L, 30, 23.5, 9000L);
+        log.setEntry(7000L, Double.NaN, 6.2, 9100L);
+        log.setEntry(5000L, 32.4, 23.5, 9200L); // an edit: the last row wins
+        String json = new BatteryLogger(dir, null).sessionsJson(); // kept in charge-entries.csv across a restart
+        assertTrue(json, json.contains("\"paid\":32.400,\"meterKwh\":23.500"));
+        assertTrue(json, json.contains("\"paid\":null,\"meterKwh\":6.200"));
+        log.clearEntry(7000L, 9300L);
+        json = log.sessionsJson();
+        assertTrue(json, json.contains("\"type\":\"ac\",\"parked\":false,\"charger\":null,\"paid\":null,\"meterKwh\":null"));
+        try {
+            log.setEntry(5000L, Double.NaN, Double.NaN, 9400L);
+            assertTrue("an entry with nothing typed must be refused", false);
+        } catch (IllegalArgumentException expected) { }
+    }
+
+    @Test
     public void aPickedChargerSticksToItsChargeUntilPutBack() throws Exception {
         File dir = tmp.getRoot();
         Files.write(new File(dir, "charge-sessions.csv").toPath(), (BatteryLogger.SESSION_HEADER + "\n"
@@ -264,8 +286,8 @@ public class BatteryLoggerTest {
         log.setCharger(7000L, "home");
         log.setCharger(7000L, "");
         String json = log.sessionsJson();
-        assertTrue(json, json.contains("\"start\":5000,") && json.contains("\"parked\":false,\"charger\":\"c1\"}"));
-        assertTrue(json, json.contains("\"type\":\"ac\",\"parked\":false,\"charger\":null}"));
+        assertTrue(json, json.contains("\"start\":5000,") && json.contains("\"parked\":false,\"charger\":\"c1\","));
+        assertTrue(json, json.contains("\"type\":\"ac\",\"parked\":false,\"charger\":null,"));
         try {
             log.setCharger(5000L, "c1\",\"x");
             assertTrue("a charger id outside [a-z0-9] must be refused", false);

@@ -22,7 +22,6 @@ final class HistoryModel {
     private final TimeZone tz;
 
     HistoryModel(JSONObject data, ChargingCost cost, long now, TimeZone tz) {
-        this.cost = cost;
         this.now = now;
         this.tz = tz;
         JSONArray list = data == null ? null : data.optJSONArray("sessions");
@@ -32,51 +31,133 @@ final class HistoryModel {
         }
         JSONObject l = data == null ? null : data.optJSONObject("live");
         live = l != null && ChargingCost.num(l, "start") != null ? l : null;
+        // estimates gross up by the losses measured from typed charger kWh where there are any
+        this.cost = ChargeStats.measured(cost, all);
     }
+
+    /** The recorded charge (or the live one) that started at {@code start}, or null. */
+    JSONObject session(long start) {
+        for (JSONObject s : all) if (s.optLong("start") == start) return s;
+        return live != null && live.optLong("start") == start ? live : null;
+    }
+
+    List<JSONObject> sessions() { return all; }
+
+    ChargingCost cost() { return cost; }
 
     boolean charging() { return live != null; }
 
     /** No charge recorded and none going on. */
     boolean isEmpty() { return all.isEmpty() && live == null; }
 
-    /** A KPI tile: label, value, a smaller unit after it, the budget bar (-1 = none) and the line under it. */
+    /**
+     * A KPI tile: label, value, a smaller unit after it, the budget bar (-1 = none) and the line under it; an estimate
+     * (nothing typed behind it) shows its value quieter than a typed one.
+     */
     static final class Kpi {
         final String label, value, unit, sub, barTone;
         final int barPercent;
+        final boolean estimate;
         Kpi(String label, String value, String unit, int barPercent, String barTone, String sub) {
+            this(label, value, unit, barPercent, barTone, sub, false);
+        }
+        Kpi(String label, String value, String unit, int barPercent, String barTone, String sub, boolean estimate) {
             this.label = label;
             this.value = value;
             this.unit = unit;
             this.barPercent = barPercent;
             this.barTone = barTone;
             this.sub = sub;
+            this.estimate = estimate;
         }
     }
 
+    /**
+     * This month against the budget, the average price, all time, and the charging loss when some charger kWh were
+     * typed (owner, 2026-12-01: no typed kWh, no loss tile). Money adds typed amounts and estimates, and says which.
+     */
     List<Kpi> kpis() {
         Calendar today = ChargingModel.cal(now, tz);
         List<JSONObject> month = new ArrayList<>();
         for (JSONObject s : all) if (monthKey(s.optLong("start")) == monthKey(now)) month.add(s);
         double total = sum(all), mk = sum(month);
-        Double allCost = sumCost(all), mc = sumCost(month);
+        Money allCost = money(all), mc = money(month);
         double budget = cost.hasSettings() ? budgetOf() : 0;
-        Double share = budget > 0 && mc != null ? mc / budget : null;
-        Double avg = allCost != null && total > 0 ? allCost / total : null;
+        Double share = budget > 0 && mc.total() != null ? mc.total() / budget : null;
         List<Kpi> k = new ArrayList<>();
+        String split = mc.split(cost);
         k.add(new Kpi(I18n.t("This month") + " · " + (I18n.zh() ? (today.get(Calendar.MONTH) + 1) + "月"
-                : ChargingModel.MONTHS[today.get(Calendar.MONTH)]), cost.money(mc),
+                : ChargingModel.MONTHS[today.get(Calendar.MONTH)]), mc.text(cost),
                 budget > 0 ? I18n.t("of") + " " + cost.money(budget) : "",
                 budget > 0 ? (share == null ? 0 : (int) Math.min(100, Math.round(share * 100))) : -1,
                 share == null ? "" : budgetTone(share),
                 plural(month.size()) + " · " + kwhText(month.isEmpty() ? null : mk)
-                        + (share != null ? " · " + I18n.f("%d %% of budget", Math.round(share * 100)) : "")));
-        k.add(new Kpi(I18n.t("Average price"), avg != null ? cost.money(avg) : UiFormat.MISSING, avg != null ? "/kWh" : "", -1, "",
-                I18n.t(avg != null ? "with charging losses, all charges" : all.isEmpty() ? "" : "set prices in Settings")));
+                        + (split.isEmpty() ? "" : " · " + split)
+                        + (share != null ? " · " + I18n.f("%d %% of budget", Math.round(share * 100)) : ""), mc.estimateOnly()));
+        k.add(priceKpi(allCost, total));
         JSONObject first = all.isEmpty() ? null : all.get(0);
         k.add(new Kpi(I18n.t("All time"), kwhText(all.isEmpty() ? null : total), plural(all.size()), -1, "",
-                (allCost != null ? cost.money(allCost) + " · " : "")
+                (allCost.total() != null ? allCost.text(cost) + " · " : "")
                         + (first != null ? I18n.t("since") + " " + ChargingModel.day(ChargingModel.cal(first.optLong("start"), tz)) : I18n.t("none yet"))));
+        Kpi loss = lossKpi();
+        if (loss != null) k.add(loss);
         return k;
+    }
+
+    /** Typed amounts per kWh when there are some (high confidence); else the Settings estimate, marked so. */
+    private Kpi priceKpi(Money allCost, double total) {
+        ChargeStats.Price p = ChargeStats.averagePrice(all);
+        if (p.any()) {
+            boolean meter = p.meterCharges > 0;
+            String sub = meter ? I18n.f("paid ÷ charger kWh, %d typed", p.meterCharges)
+                    : I18n.f("paid ÷ kWh into the pack, %d typed", p.paidCharges);
+            if (meter && Double.isFinite(p.perPackKwh)) sub += " · " + I18n.f("%s per kWh stored", cost.money(p.perPackKwh));
+            return new Kpi(I18n.t("Average price"), cost.money(meter ? p.perMeterKwh : p.perPackKwh), "/kWh", -1, "", sub);
+        }
+        Double avg = allCost.total() != null && total > 0 ? allCost.total() / total : null;
+        return new Kpi(I18n.t("Average price"), avg != null ? "\u2248 " + cost.money(avg) : UiFormat.MISSING, avg != null ? "/kWh" : "", -1, "",
+                I18n.t(avg != null ? "estimate from the Settings prices, losses included" : all.isEmpty() ? "" : "set prices in Settings"),
+                avg != null);
+    }
+
+    /** "AC 9.2 % · DC 3.1 %" from typed charger kWh; null when none was typed. */
+    private Kpi lossKpi() {
+        ChargeStats.Loss ac = ChargeStats.averageLoss(all, "ac"), dc = ChargeStats.averageLoss(all, "dc");
+        if (ac == null && dc == null) return null;
+        StringBuilder v = new StringBuilder();
+        if (ac != null) v.append("AC ").append(UiFormat.fixed(ac.pct, 1, " %"));
+        if (dc != null) v.append(v.length() > 0 ? " · " : "").append("DC ").append(UiFormat.fixed(dc.pct, 1, " %"));
+        int n = (ac == null ? 0 : ac.charges) + (dc == null ? 0 : dc.charges);
+        return new Kpi(I18n.t("Charging loss"), v.toString(), "", -1, "", I18n.f("1 − pack kWh ÷ charger kWh, %d typed", n));
+    }
+
+    /** Money over some charges: typed amounts and estimates kept apart. */
+    static final class Money {
+        double paid, estimate;
+        int paidCount, estimateCount;
+        Double total() { return paidCount + estimateCount == 0 ? null : paid + estimate; }
+        boolean estimateOnly() { return paidCount == 0 && estimateCount > 0; }
+        /** The total; "≈" when any of it is an estimate. */
+        String text(ChargingCost cost) {
+            Double t = total();
+            if (t == null) return UiFormat.MISSING;
+            return estimateCount > 0 ? "\u2248 " + cost.money(t) : cost.money(t);
+        }
+        /** "paid ¥80 + est. ¥43" when both kinds are in; "" otherwise. */
+        String split(ChargingCost cost) {
+            if (paidCount == 0 || estimateCount == 0) return paidCount > 0 && estimateCount == 0 ? I18n.t("all paid as typed") : "";
+            return I18n.f("paid %s", cost.money(paid)) + " + " + I18n.f("est. %s", cost.money(estimate));
+        }
+    }
+
+    private Money money(List<JSONObject> list) {
+        Money m = new Money();
+        for (JSONObject s : list) {
+            ChargingCost.Cost c = cost.costOf(s);
+            if (!ChargingCost.finite(c.value)) continue;
+            if (c.paid) { m.paid += c.value; m.paidCount++; } else { m.estimate += c.value; m.estimateCount++; }
+        }
+        return m;
     }
 
     /** The month against the budget: amber from 80 %, red past it. */
@@ -109,19 +190,26 @@ final class HistoryModel {
 
     private Month month(List<JSONObject> rows) {
         Calendar c = ChargingModel.cal(rows.get(0).optLong("start"), tz);
-        Double money = sumCost(rows);
-        Month m = new Month(ChargingModel.MONTHS[c.get(Calendar.MONTH)] + " " + c.get(Calendar.YEAR),
-                plural(rows.size()) + " · " + kwhText(sum(rows)) + (money != null ? " · " + cost.money(money) : ""));
+        Money money = money(rows);
+        Month m = new Month(I18n.zh() ? c.get(Calendar.YEAR) + "年" + (c.get(Calendar.MONTH) + 1) + "月"
+                : ChargingModel.MONTHS[c.get(Calendar.MONTH)] + " " + c.get(Calendar.YEAR),
+                plural(rows.size()) + " · " + kwhText(sum(rows)) + (money.total() != null ? " · " + money.text(cost) : ""));
         for (JSONObject s : rows) m.rows.add(row(s, false));
         return m;
     }
 
-    /** One charge row; tapping it opens the charger picker for {@link #start}. */
+    /**
+     * One charge row; tapping it opens the charge's form (charger, paid amount, charger kWh) for {@link #start}.
+     * {@code paid}: the cost is what the driver typed; else it is an estimate. {@code meter} is the typed charger kWh
+     * ("" when none), {@code loss} its loss line ("" when none, a warning when it does not fit the car).
+     */
     static final class Row {
         final long start;
         final boolean live, ac, dc, chargerDefault;
         final String tag, when, sub, soc, kwh, peak, charger, cost;
         final double trackFrom, trackTo;
+        boolean paid, entered, odd;
+        String meter = "", loss = "";
         Row(long start, boolean live, String type, String when, String sub, String soc, double trackFrom, double trackTo,
             String kwh, String peak, String charger, boolean chargerDefault, String cost) {
             this.start = start;
@@ -149,11 +237,18 @@ final class HistoryModel {
         double a = a0 == null ? 0 : a0, z = z0 == null ? a : z0;
         JSONObject ch = cost.chargerOf(s);
         String pick = ChargingCost.str(s, "charger");
-        return new Row(s.optLong("start"), isLive, ChargingCost.str(s, "type"), when(s), sub(s, isLive),
+        ChargingCost.Cost c = cost.costOf(s);
+        Row r = new Row(s.optLong("start"), isLive, ChargingCost.str(s, "type"), when(s), sub(s, isLive),
                 ChargingModel.fixed(a0, 0, "") + " → " + ChargingModel.fixed(z0, 0, " %"), Math.min(a, z), Math.max(a, z),
                 "+" + kwhText(ChargingCost.kwhOf(s)), peak == null ? "" : UiFormat.fixed(peak, 0, " kW " + I18n.t("peak")),
-                ch == null ? null : ch.optString("name"), pick == null || pick.isEmpty(),
-                cost.money(cost.chargeCost(s, ChargingCost.kwhOf(s))));
+                ch == null ? null : ch.optString("name"), pick == null || pick.isEmpty(), cost.costText(c));
+        r.paid = c.paid;
+        r.entered = ChargeStats.entered(s);
+        Double meter = ChargeStats.meter(s), loss = ChargeStats.loss(s);
+        r.meter = meter == null ? "" : UiFormat.fixed(meter, 2, " kWh");
+        r.odd = ChargeStats.meterOdd(s);
+        r.loss = loss != null ? I18n.t("loss") + " " + UiFormat.fixed(loss, 1, " %") : r.odd ? I18n.t("does not match the car") : "";
+        return r;
     }
 
     private String when(JSONObject s) { return ChargingModel.when(s.optLong("start"), false, tz); }
@@ -233,16 +328,6 @@ final class HistoryModel {
     private static double sum(List<JSONObject> list) {
         double t = 0;
         for (JSONObject s : list) { Double k = ChargingCost.kwhOf(s); if (k != null) t += k; }
-        return t;
-    }
-
-    /** A total cost only when at least one charge had a price. */
-    private Double sumCost(List<JSONObject> list) {
-        Double t = null;
-        for (JSONObject s : list) {
-            Double c = cost.chargeCost(s, ChargingCost.kwhOf(s));
-            if (c != null) t = (t == null ? 0 : t) + c;
-        }
         return t;
     }
 }

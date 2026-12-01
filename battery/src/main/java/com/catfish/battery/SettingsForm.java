@@ -42,6 +42,7 @@ final class SettingsForm {
     String ac = "", dc = "";
     String lossAc = "", lossDc = "", budget = "";
     int alertSoc;
+    boolean askAfterCharge;
     String resetMode = "off";
     int resetDay = 1, resetMonths = 2;
 
@@ -64,6 +65,7 @@ final class SettingsForm {
         f.budget = shown(s.optDouble("budget", 0));
         int alert = s.optInt("alertSoc", 0);
         f.alertSoc = alert >= 50 && alert <= 100 && alert % 5 == 0 ? alert : 0;
+        f.askAfterCharge = s.optBoolean("askAfterCharge", false);
         f.resetMode = s.optString("resetMode", "off");
         f.resetDay = Math.max(1, Math.min(31, s.optInt("resetDay", 1)));
         f.resetMonths = Math.max(2, Math.min(12, s.optInt("resetMonths", 2)));
@@ -80,7 +82,7 @@ final class SettingsForm {
             }
             return new JSONObject().put("currency", currency).put("chargers", list).put("ac", ac).put("dc", dc)
                     .put("lossAc", priceOf(lossAc)).put("lossDc", priceOf(lossDc)).put("budget", priceOf(budget))
-                    .put("alertSoc", alertSoc).put("resetMode", resetMode).put("resetDay", resetDay)
+                    .put("alertSoc", alertSoc).put("askAfterCharge", askAfterCharge).put("resetMode", resetMode).put("resetDay", resetDay)
                     .put("resetMonths", "months".equals(resetMode) ? resetMonths : 1);
         } catch (JSONException e) {
             throw new IllegalStateException(e); // priceOf never returns NaN or infinity
@@ -163,7 +165,7 @@ final class SettingsForm {
 
     String prefsSummary() {
         return currency + " · " + I18n.t("loss") + " " + orZero(lossAc) + " / " + orZero(lossDc) + " % · " + I18n.t("alert") + " "
-                + (alertSoc == 0 ? I18n.t("off") : alertSoc + " %");
+                + (alertSoc == 0 ? I18n.t("off") : alertSoc + " %") + (askAfterCharge ? " · " + I18n.t("ask after charging") : "");
     }
 
     String totalsSummary() {

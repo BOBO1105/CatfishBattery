@@ -35,10 +35,46 @@ final class DataSheet {
         rows.add(new Row(group, t(en, zh), value == null || value.isEmpty() ? UiFormat.MISSING : value, source, t(howEn, howZh)));
     }
 
-    static List<Row> rows(JSONObject data, boolean withCells) {
+    static List<Row> rows(JSONObject data, boolean withCells) { return rows(data, null, withCells); }
+
+    /** With the recorded charges (sessionsJson "sessions"), also the figures from what the driver typed for them. */
+    static List<Row> rows(JSONObject data, JSONArray sessions, boolean withCells) {
         DataSheet s = new DataSheet();
+        s.sessions = sessions;
         s.build(data == null ? new JSONObject() : data, withCells);
         return s.rows;
+    }
+
+    private JSONArray sessions;
+
+    /**
+     * Typed paid amounts and charger kWh (owner, 2026-12-01): the only high-confidence money and loss figures. With
+     * nothing typed only the count shows; a loss or price is never filled in from estimates.
+     */
+    private void typed() {
+        if (sessions == null) return;
+        List<JSONObject> list = ChargeStats.list(sessions);
+        int typed = 0;
+        for (JSONObject x : list) if (ChargeStats.entered(x)) typed++;
+        group("Typed for charges", "充电填写");
+        row("Charges with typed values", "已填写的充电", typed + " / " + list.size(), t("You", "你填写的"),
+                "Paid amount and the kWh the charger showed, typed after a charge (History)", "充电后在历史页填写的实付金额与充电桩度数");
+        for (String type : new String[] { "ac", "dc" }) {
+            ChargeStats.Loss l = ChargeStats.averageLoss(list, type);
+            if (l == null) continue;
+            boolean ac = "ac".equals(type);
+            row(ac ? "Charging loss, AC" : "Charging loss, DC", ac ? "充电损耗（交流）" : "充电损耗（直流）", f(l.pct, 1, " %"),
+                    t("Typed charger kWh, " + l.charges + (l.charges == 1 ? " charge" : " charges"), "充电桩度数 " + l.charges + " 次"),
+                    "1 − Σ kWh into the pack ÷ Σ charger kWh; a typed kWh that does not fit the car is left out",
+                    "1 − Σ入电池电量 ÷ Σ充电桩度数；与车辆记录明显不符的填写不参与计算");
+        }
+        ChargeStats.Price p = ChargeStats.averagePrice(list);
+        if (Double.isFinite(p.perMeterKwh)) row("Paid per charger kWh", "实付单价（按充电桩度数）", f(p.perMeterKwh, 2, " /kWh"),
+                t("Typed, " + p.meterCharges + (p.meterCharges == 1 ? " charge" : " charges"), "填写 " + p.meterCharges + " 次"),
+                "Σ paid ÷ Σ charger kWh", "Σ实付金额 ÷ Σ充电桩度数");
+        if (Double.isFinite(p.perPackKwh)) row("Paid per kWh stored", "实付单价（按入电池电量）", f(p.perPackKwh, 2, " /kWh"),
+                t("Typed, " + p.paidCharges + (p.paidCharges == 1 ? " charge" : " charges"), "填写 " + p.paidCharges + " 次"),
+                "Σ paid ÷ Σ kWh into the pack: losses included", "Σ实付金额 ÷ Σ入电池电量，已含充电损耗");
     }
 
     private void build(JSONObject d, boolean withCells) {
@@ -143,6 +179,8 @@ final class DataSheet {
         row("Charge target", "充电目标 SOC", f(n(flow, "targetSoc"), 0, " %"), "PrpsnHvBattUsgOfChrgTarSOC", "Reported", "车辆上报");
         row("DC charge power", "直流充电功率", f(n(d, "dcChargeKw"), 1, " kW"), "DCChaPwrAct", "Reported", "车辆上报");
         row("AC charger", "交流充电机", join(" · ", f(n(flow, "obcV"), 0, " V"), f(n(flow, "obcA"), 1, " A")), "OnBdChrgrUAct / IAct", "Reported", "车辆上报");
+
+        typed();
 
         group("Totals since reset", "清零后累计");
         row("Used", "用电", f(n(totals, "usedWh") / 1000, 2, " kWh"), "App", "Pack power out, integrated every 10 s", "电池输出功率，每 10 秒积分");
