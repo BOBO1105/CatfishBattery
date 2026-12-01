@@ -76,4 +76,18 @@ public class DataSheetTest {
         frames.set(0, new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x160, frame)); // another bus: not it
         assertTrue(Double.isNaN(CanSpiDecoder.ODOMETER.value(new CanSpiDecoder.Snapshot(0, frames))));
     }
+
+    @Test public void theRangeCardShowsEachViewsFullRangeNotTheEnergyLeft() {
+        String[] values = {"269", "231", "Collecting"}, full = new String[3], notes = new String[3];
+        double[] share = new double[3];
+        SchematicData.rangeFulls(values, full, notes, share, 440, 391, 100, Double.NaN);
+        assertEquals("440 km", full[SchematicData.RANGE_RATED_VIEW]);
+        assertEquals(269 / 440d, share[SchematicData.RANGE_RATED_VIEW], 1e-9);
+        assertEquals("391 km", full[SchematicData.RANGE_DYNAMIC_VIEW]);
+        assertEquals("The car's figure, charged to 100 %", notes[SchematicData.RANGE_DYNAMIC_VIEW]);
+        assertEquals(UiFormat.MISSING, full[SchematicData.RANGE_REAL_VIEW]);
+        assertEquals("Needs 50 km of driving", notes[SchematicData.RANGE_REAL_VIEW]);
+        assertTrue(Double.isNaN(share[SchematicData.RANGE_REAL_VIEW]));
+        assertEquals(267, SchematicData.rangeNumber("\u2248 267"), 0);
+    }
 }

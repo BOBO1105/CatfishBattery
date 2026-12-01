@@ -1,6 +1,7 @@
 package com.catfish.battery;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 import java.util.TimeZone;
 
@@ -12,7 +13,7 @@ public class StatusFactsTest {
     private static final TimeZone UTC = TimeZone.getTimeZone("UTC");
 
     private static StatusFacts facts(String data, String settings) throws Exception {
-        return StatusFacts.from(new JSONObject(data), settings == null ? null : new JSONObject(settings), UTC);
+        return StatusFacts.from(new JSONObject(data));
     }
 
     @Test
@@ -27,13 +28,11 @@ public class StatusFactsTest {
         assertEquals("--", f.tempSpread);
         assertEquals("--", f.cellMaxNote); // a note line even without data, so the row keeps its height
         assertEquals("--", f.tempSpreadNote);
-        assertEquals("--", f.used);
-        assertEquals("--", f.charged);
-        assertEquals("--", f.regen);
-        assertEquals(false, f.regenReal); // a missing total is never green
-        assertEquals("--", f.cost);
-        assertEquals("no price set", f.costNote);
-        assertEquals("from boot", f.since);
+        assertEquals("--", f.nominal);
+        assertEquals("--", f.usable);
+        assertEquals("--", f.remaining);
+        assertEquals("--", f.usableNote); // a note line even without data
+        assertTrue(Double.isNaN(f.remainingShare));
         assertEquals("0/118 cells", f.cellCount);
         assertEquals("0/12 sensors", f.sensorCount);
         assertEquals("--", f.legendVmin);
@@ -87,44 +86,27 @@ public class StatusFactsTest {
         assertEquals("0/12 sensors", f.sensorCount);
     }
 
-    @Test
-    public void totalsAndCostAtTheHomeRate() throws Exception {
-        String data = "{\"streamConnected\":true,\"cells\":[],\"totals\":{\"since\":0,\"usedWh\":12345,"
-                + "\"chargedWh\":10000,\"regenWh\":2345}}";
-        String settings = "{\"saved\":true,\"settings\":{\"currency\":\"USD\",\"ac\":\"home\",\"lossAc\":10,"
-                + "\"chargers\":[{\"id\":\"fast\",\"price\":9,\"tou\":false},{\"id\":\"home\",\"price\":0.3,\"tou\":false}]}}";
-        StatusFacts f = facts(data, settings);
-        assertEquals("12.35 kWh", f.used);
-        assertEquals("10.00 kWh", f.charged);
-        assertEquals("2.35 kWh", f.regen);
-        assertEquals(true, f.regenReal);
-        // (12.345 - 2.345) kWh / 0.9 * 0.3 = 3.33
-        assertEquals("$3.3", f.cost);
-        assertEquals("0.30 $/kWh", f.costNote);
-        assertEquals("from boot", f.since);
-    }
+
+
 
     @Test
-    public void touChargerUsesItsOffPeakRate() throws Exception {
-        String data = "{\"streamConnected\":true,\"cells\":[],\"totals\":{\"since\":1,\"usedWh\":1000,"
-                + "\"chargedWh\":null,\"regenWh\":0}}";
-        String settings = "{\"settings\":{\"currency\":\"THB\",\"ac\":\"home\",\"lossAc\":0,"
-                + "\"chargers\":[{\"id\":\"home\",\"price\":9,\"tou\":true,\"peak\":5,\"offPeak\":2.5}]}}";
-        StatusFacts f = facts(data, settings);
-        assertEquals("--", f.charged);
-        assertEquals(false, f.regenReal); // 0 Wh of regen stays plain
-        assertEquals("\u0e3f2.5", f.cost);
-        assertEquals("2.50 \u0e3f/kWh", f.costNote);
-        assertEquals("since 1 Jan 00:00", f.since);
-    }
-
-    @Test
-    public void zeroPriceMeansNoCost() throws Exception {
-        String data = "{\"streamConnected\":true,\"cells\":[],\"totals\":{\"since\":0,\"usedWh\":1000,\"regenWh\":0}}";
-        String settings = "{\"settings\":{\"currency\":\"THB\",\"ac\":\"home\",\"lossAc\":0,"
-                + "\"chargers\":[{\"id\":\"home\",\"price\":0,\"tou\":false}]}}";
-        StatusFacts f = facts(data, settings);
-        assertEquals("--", f.cost);
-        assertEquals("no price set", f.costNote);
+    public void capacityComesFromTheBmsWindowAndThePack() throws Exception {
+        // the Galaxy E5 on 2026-12-01: 49.56 kWh nominal, window 26,220 + 16,980 Wh, SOH 95.5 %
+        String data = "{\"streamConnected\":true,\"cells\":[],\"energyWh\":26220,\"vehicle\":{\"kwh\":49.56,\"ah\":133.5,\"seenCells\":116},"
+                + "\"bms\":{\"leftWh\":26220,\"roomWh\":16980,\"sohPct\":95.5}}";
+        StatusFacts f = facts(data, null);
+        assertEquals("49.6 kWh", f.nominal);
+        assertEquals("116 cells × 133.5 Ah", f.nominalNote);
+        assertEquals("43.2 kWh", f.usable);
+        assertEquals("87 % of nominal · SOH 95.5 %", f.usableNote);
+        assertEquals("26.2 kWh", f.remaining);
+        assertEquals("61 % of usable", f.remainingNote);
+        assertEquals(26.22 / 49.56, f.remainingShare, 1e-4);
+        assertEquals(16.98 / 49.56, f.usedShare, 1e-4);
+        assertEquals((49.56 - 43.2) / 49.56, f.lossShare, 1e-4);
+        // no BMS frames: the window saved before and the estimate, marked
+        StatusFacts g = facts("{\"streamConnected\":true,\"cells\":[],\"energyEstWh\":10100,\"vehicle\":{\"kwh\":49.56,\"usableWh\":43200}}", null);
+        assertEquals("\u2248 10.1 kWh", g.remaining);
+        assertEquals("23 % of usable · estimate", g.remainingNote);
     }
 }

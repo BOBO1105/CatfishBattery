@@ -323,3 +323,16 @@ Do not resolve signer mismatches by uninstalling or clearing data.
   (m/s; equal to PERF_VEHICLE_SPEED in the fleet logs) and CAN 0x160 BkpOfDstTrvld on ZCU_CANFD1 (canspi bus 0,
   49316 km = PERF_ODOMETER). The canspi poll runs every 15 s while moving, every 60 s parked.
 
+## Capacity strip, compact DC-DC / 12 V, range card without the energy left (2026-12-01, 1.8.3)
+- Owner: show nominal, usable and remaining capacity together, compress DC-DC and 12 V, no repeated figures.
+- The facts strip's third group is now Capacity (it was used / charged / regen / cost since reset, which the Charging
+  page's range tiles, the Data page and Settings > Totals & reset keep; the Status header's Reset totals button went
+  with it): nominal (cells x Ah x 3.2 V), usable (BMS window: energy left + room to full), remaining (BMS energy left,
+  else window x SOC "≈"), over one bar on the nominal: left / used / ageing + reserve + cold.
+- The range card's right half no longer repeats the energy left: it shows the selected view's full-charge range and
+  how far the range now goes into it (rated: the fitted rated range; dynamic: the car's range at its charge target;
+  real: usable energy / measured use).
+- DC-DC and 12 V cards: 68 units tall (358..426, centred on the wires at 392, flow paths unchanged). DC-DC reads
+  "HV 489 W -> 12 V 405 W, 83 % efficient" (currents are on the Data page); 12 V reads voltage, SOC and a small
+  battery filled to the SOC.
+

@@ -11,7 +11,8 @@ final class SchematicData {
     final SchematicReadings.Band[] cellBands, sensorBands;
     final SchematicReadings.Cells extremes;
     final boolean hvOn, dcOn, plugged, dcPlug, charging;
-    final String soc, soh, packPower, range, packVA, loadsTitle, dcState, dcHigh, dcLow,
+    final String soc, soh, packPower, range, packVA, loadsTitle, dcState, dcHigh, dcLow, dcInPower, dcOutPower, dcEfficiency,
+            dcInVA, dcOutVA, lvVoltNote,
             lvSoc, lvVoltage, lvState, chargePower, chargeNote,
             kicker, powerLine, chargeTitle, chargeEta, socTarget, chargeAdded, inletName, inletValue;
     final int inlet;
@@ -22,6 +23,9 @@ final class SchematicData {
     final String rangeKm, energyLeft, packKwText, powerState, highCellV;
     /** The range card's three views (RANGE_RATED_VIEW, RANGE_DYNAMIC_VIEW, RANGE_REAL_VIEW): value, the note under it. */
     final String[] rangeValues = new String[3], rangeNotes = new String[3];
+    /** Per view, the right half of the range card: the full-charge range, its note, and range now / full (NaN: no bar). */
+    final String[] rangeFull = new String[3], rangeFullNotes = new String[3];
+    final double[] rangeShare = new double[3];
     /** The view the car's own display mode matches, shown until the driver picks one. */
     final int rangeAuto;
     static final int RANGE_RATED_VIEW = 0, RANGE_DYNAMIC_VIEW = 1, RANGE_REAL_VIEW = 2;
@@ -37,6 +41,8 @@ final class SchematicData {
     /** Nominal pack voltage class next to "HV pack": "400 V" (all supported packs run 360-460 V). */
     final String packTag; // BECM DID 496D read in progress: the view shows a spinner in place of the value
     final boolean namedSensors;
+    /** The 12 V battery's SOC as 0..1 for its glyph; NaN when unknown. */
+    final double lvSocShare;
 
     SchematicData(JSONObject data) {
         boolean live = data != null && Boolean.TRUE.equals(data.opt("streamConnected"));
@@ -95,7 +101,8 @@ final class SchematicData {
         JSONObject signals = current == null ? null : current.optJSONObject("signals");
         double shown = signalValue(signals,"SOC_DISPLAY",0,100), bmsSoc = signalValue(signals,"SOC_BMS",0,100);
         soc = UiFormat.fixed(Double.isFinite(shown) ? shown : number(current,"soc",0,100),1,"%");
-        lvSoc = UiFormat.fixed(number(current,"socRaw",0,100),1," %");
+        lvSoc = UiFormat.fixed(number(current,"socRaw",0,100),0," %");
+        lvSocShare = number(current,"socRaw",0,100) / 100;
         packPower = SchematicReadings.packPower(watts);
         powerIn = watts < 0;
         range = Double.isFinite(km) ? "≈ " + UiFormat.fixed(km,0," km") : "";
@@ -113,6 +120,13 @@ final class SchematicData {
         double high = number(current,"dcdcHiA",0,50);
         dcHigh = UiFormat.fixed(high,1," A") + (Double.isFinite(volts * high) ? " · " + UiFormat.power(volts * high) : "");
         dcLow = UiFormat.fixed(low,1," A") + (Double.isFinite(derived) ? " · " + UiFormat.power(derived) : "");
+        double in = volts * high;
+        dcInPower = Double.isFinite(in) ? UiFormat.power(in) : UiFormat.MISSING;
+        dcOutPower = Double.isFinite(derived) ? UiFormat.power(derived) : UiFormat.MISSING;
+        dcEfficiency = in > 50 && Double.isFinite(derived) ? I18n.f("%d %% efficient",(int) Math.round(100 * Math.min(1,derived / in))) : "";
+        dcInVA = UiFormat.fixed(volts,0," V") + " \u00b7 " + UiFormat.fixed(high,1," A");
+        dcOutVA = UiFormat.fixed(lv,1," V") + " \u00b7 " + UiFormat.fixed(low,1," A");
+        lvVoltNote = !(dcdcOn instanceof Boolean) ? UiFormat.MISSING : I18n.t(dcOn ? "held by the DC-DC" : "from the 12 V battery");
         lvVoltage = UiFormat.fixed(lv,1," V");
         lvBand = lv < 11.5 ? SchematicReadings.Band.DANGER : lv < 12 ? SchematicReadings.Band.WARN
                 : dcOn && Double.isFinite(lv) ? SchematicReadings.Band.GOOD : SchematicReadings.Band.WAIT;
@@ -148,6 +162,10 @@ final class SchematicData {
                 number(use,"whPerKm",1,1000),number(use,"km",0,1e7));
         // the real range rests on the energy left: an estimated energy left makes it an estimate too
         if (energyEstimated && rangeValues[RANGE_REAL_VIEW].matches("[0-9]+")) rangeValues[RANGE_REAL_VIEW] = "\u2248 " + rangeValues[RANGE_REAL_VIEW];
+        double usable = number(vehicle,"usableWh",1000,300000), whPerKm = number(use,"whPerKm",1,1000);
+        rangeFulls(rangeValues,rangeFull,rangeFullNotes,rangeShare,number(vehicle,"ratedKm",1,2000),
+                signalValue(current == null ? null : current.optJSONObject("signals"),"FULL_RANGE",1,2000),number(flow,"targetSoc",1,100),
+                number(use,"km",0,1e7) >= EnergyModel.REAL_MIN_KM && Double.isFinite(usable) && Double.isFinite(whPerKm) ? usable / whPerKm : Double.NaN);
         packKw = watts / 1000;
         packKwText = Double.isNaN(packKw) ? UiFormat.MISSING
                 : (packKw >= .05 ? "+" : packKw <= -.05 ? "\u2212" : "") + String.format(java.util.Locale.US,"%.1f",Math.abs(packKw));
@@ -203,6 +221,33 @@ final class SchematicData {
             notes[RANGE_REAL_VIEW] = enough ? I18n.t("Energy left unknown")
                     : I18n.f("Driven %d / %d km",(int) Math.floor(Double.isFinite(realKm) ? realKm : 0),(int) EnergyModel.REAL_MIN_KM);
         }
+    }
+
+    /**
+     * The range card's right half, so it does not repeat the energy left (the capacity strip shows that): each view's
+     * full-charge range and how far the range now goes into it. Rated: the rated range (fitted from the car's
+     * rated-condition range against SOC). Dynamic: the car's range at its charge target (DstEstimdToEmptyForTarSoc1).
+     * Real: usable energy / measured driving use.
+     */
+    static void rangeFulls(String[] values,String[] full,String[] notes,double[] share,double ratedKm,double targetKm,
+                           double targetSoc,double realFullKm) {
+        double[] km = {ratedKm,targetKm,realFullKm};
+        String[] how = {I18n.t("Rated range, fitted from the car's data"),
+                Double.isFinite(targetSoc) ? I18n.f("The car's figure, charged to %d %%",(int) Math.round(targetSoc)) : I18n.t("The car's figure at its charge target"),
+                I18n.t("Usable energy ÷ measured use")};
+        for (int i = 0; i < 3; i++) {
+            boolean known = Double.isFinite(km[i]) && km[i] > 0;
+            full[i] = known ? (i == RANGE_REAL_VIEW ? "\u2248 " : "") + UiFormat.fixed(km[i],0," km") : UiFormat.MISSING;
+            notes[i] = known ? how[i] : I18n.t(i == RANGE_REAL_VIEW ? "Needs 50 km of driving" : "The car does not report it yet");
+            double now = rangeNumber(values[i]);
+            share[i] = known && Double.isFinite(now) ? Math.max(0,Math.min(1,now / km[i])) : Double.NaN;
+        }
+    }
+
+    /** The km in a range value ("231", "≈ 267"); NaN for a word or "—". */
+    static double rangeNumber(String value) {
+        String digits = value == null ? "" : value.replace("\u2248","").trim();
+        return digits.matches("[0-9]+") ? Double.parseDouble(digits) : Double.NaN;
     }
 
     /** A CarSignals value from the page JSON ({"SOC_BMS":{"v":..,"src":..}}), NaN when missing or out of range. */

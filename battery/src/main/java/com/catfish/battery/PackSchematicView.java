@@ -391,10 +391,13 @@ final class PackSchematicView extends View {
     // Layout 2026-11-19 (design units, wires in SchematicGeometry.flowPath): HV pack card + SOC graph top-left with the
     // sensor legend under it; swipe card, Loads, and 12 V on the right sharing one left edge; DC-DC under the pack.
     private static final float HERO_L = -92, HERO_T = 6, HERO_R = 390, HERO_B = 127, RIGHT = 1278;
-    private static final float SWIPE_L = 884, SWIPE_T = 8, SWIPE_R = RIGHT, SWIPE_B = 100, DOTS_Y = 108;
-    private static final float LOADS_L = 884, LOADS_T = 120, LOADS_B = 340;
+    // right column (2026-12-01, owner: more room for the range card): swipe card 8..128, Loads 148..340 (rows 36
+    // apart; still crossing the pack wire at 192 and the inlet wire at 298), DC-DC and 12 V 352..452 around the wires at 392
+    private static final float SWIPE_L = 884, SWIPE_T = 8, SWIPE_R = RIGHT, SWIPE_B = 128, DOTS_Y = 136;
+    private static final float LOADS_L = 884, LOADS_T = 148, LOADS_B = 340, LOAD_ROW = 36, LOAD_FIRST = 58;
     private static final float INLET_L = 696, INLET_R = 856, INLET_T = 274, INLET_B = 322;
-    private static final float LOW_T = 351, LOW_B = 452, DC_L = 574, DC_R = 856, LV_L = 884;
+    // DC-DC and 12 V (2026-12-01, owner: too tall, the 12 V card too loose): two compact rows, centred on the wires at 392
+    private static final float LOW_T = 352, LOW_B = 452, DC_L = 574, DC_R = 856, LV_L = 884;
     private static final float SPARK_L = HERO_L + 277, SPARK_R = HERO_R - 16, SPARK_T = HERO_T + 46, SPARK_B = HERO_B - 26;
 
     void setTrend(SocTrend trend) {
@@ -442,10 +445,10 @@ final class PackSchematicView extends View {
         if (data.charging) {
             label(canvas,data.chargeTitle,lx,LOADS_T+27,18,palette.good,BOLD,Paint.Align.LEFT);
             if (!data.chargeEta.isEmpty()) pill(canvas,data.chargeEta,rx,LOADS_T+26,palette.good,true);
-            row(canvas,"SOC",data.socTarget,LOADS_T+62,data.socProgress,palette.good);
-            row(canvas,I18n.t("Added"),data.chargeAdded,LOADS_T+103,-1,0);
-            row(canvas,I18n.t(LOAD_NAMES[1]),data.loadPower[1],LOADS_T+144,data.shares[1],active);
-            row(canvas,I18n.t(LOAD_NAMES[2]),data.loadPower[2],LOADS_T+185,data.shares[2],active);
+            row(canvas,"SOC",data.socTarget,LOADS_T+LOAD_FIRST,data.socProgress,palette.good);
+            row(canvas,I18n.t("Added"),data.chargeAdded,LOADS_T+LOAD_FIRST+LOAD_ROW,-1,0);
+            row(canvas,I18n.t(LOAD_NAMES[1]),data.loadPower[1],LOADS_T+LOAD_FIRST+2*LOAD_ROW,data.shares[1],active);
+            row(canvas,I18n.t(LOAD_NAMES[2]),data.loadPower[2],LOADS_T+LOAD_FIRST+3*LOAD_ROW,data.shares[2],active);
         } else {
             if (v2l) label(canvas,data.loadsTitle,lx,LOADS_T+27,18,inletColor,BOLD,Paint.Align.LEFT);
             else {
@@ -453,27 +456,45 @@ final class PackSchematicView extends View {
                 pill(canvas,data.loadsTitle,rx,LOADS_T+26,data.hvOn ? active : muted(),data.hvOn);
             }
             for (int i = 0; i < LOAD_NAMES.length; i++) {
-                row(canvas,I18n.t(LOAD_NAMES[i]),data.loadPower[i],LOADS_T+62+i*41,data.shares[i],active);
+                row(canvas,I18n.t(LOAD_NAMES[i]),data.loadPower[i],LOADS_T+LOAD_FIRST+i*LOAD_ROW,data.shares[i],active);
             }
         }
         if (inletOn) drawInlet(canvas,inletColor,data.inlet == SchematicReadings.INLET_DC);
 
         // DC-DC and the 12 V battery
         node(canvas,DC_L,LOW_T,DC_R,LOW_B);
-        title(canvas,"DC-DC",DC_L+16,LOW_T+27);
-        pill(canvas,I18n.t(data.dcState),DC_R-16,LOW_T+26,data.dcOn ? palette.good : muted(),data.dcOn);
-        readLabel(canvas,I18n.t("HV side"),DC_L+16,LOW_T+58,muted());
-        value(canvas,data.dcHigh,DC_R-16,LOW_T+58);
-        readLabel(canvas,"12 V",DC_L+16,LOW_T+84,muted());
-        value(canvas,data.dcLow,DC_R-16,LOW_T+84);
+        title(canvas,"DC-DC",DC_L+16,LOW_T+26);
+        label(canvas,data.dcEfficiency,DC_L+28+measure("DC-DC",18,BOLD),LOW_T+26,13,muted(),NORMAL,Paint.Align.LEFT);
+        pill(canvas,I18n.t(data.dcState),DC_R-16,LOW_T+25,data.dcOn ? palette.good : muted(),data.dcOn);
+        // two columns, HV in -> 12 V out: power (volts x amps) over the volts and amps it comes from
+        float colA = DC_L + 16, colB = DC_L + 162, mid = (DC_L + 16 + colB) / 2f + 58;
+        figure(canvas,colA,I18n.t("HV in"),data.dcInPower,data.dcInVA,ink());
+        label(canvas,"\u2192",mid,LOW_T+73,16,muted(),NORMAL,Paint.Align.CENTER);
+        figure(canvas,colB,I18n.t("12 V out"),data.dcOutPower,data.dcOutVA,ink());
         node(canvas,LV_L,LOW_T,RIGHT,LOW_B);
-        title(canvas,I18n.t("12 V battery"),LV_L+16,LOW_T+27);
+        title(canvas,I18n.t("12 V battery"),LV_L+16,LOW_T+26);
         boolean lvCharging = "charging".equals(data.lvState);
-        if (!UiFormat.MISSING.equals(data.lvState)) pill(canvas,I18n.t(data.lvState),RIGHT-16,LOW_T+26,lvCharging ? palette.good : muted(),lvCharging);
-        readLabel(canvas,I18n.t("Voltage"),LV_L+16,LOW_T+58,muted());
-        label(canvas,data.lvVoltage,RIGHT-16,LOW_T+58,18,bandInk(data.lvBand,ink()),BOLD,Paint.Align.RIGHT);
-        readLabel(canvas,"SOC",LV_L+16,LOW_T+84,muted());
-        value(canvas,data.lvSoc,RIGHT-16,LOW_T+84);
+        if (!UiFormat.MISSING.equals(data.lvState)) pill(canvas,I18n.t(data.lvState),RIGHT-16,LOW_T+25,lvCharging ? palette.good : muted(),lvCharging);
+        // voltage and SOC with where each comes from, and a battery filled to the SOC
+        figure(canvas,LV_L+16,I18n.t("Voltage"),data.lvVoltage,data.lvVoltNote,bandInk(data.lvBand,ink()));
+        figure(canvas,LV_L+146,"SOC",data.lvSoc,I18n.t("battery sensor"),ink());
+        drawLvBattery(canvas,RIGHT-16,LOW_T+66,data.lvSocShare,lvCharging);
+    }
+
+    /** A small label, a figure under it and a note under that: one column of the DC-DC and 12 V cards. */
+    private void figure(Canvas c,float x,String head,String main,String sub,int color) {
+        label(c,head,x,LOW_T+50,12,muted(),NORMAL,Paint.Align.LEFT);
+        label(c,main,x,LOW_T+75,20,color,BOLD,Paint.Align.LEFT);
+        label(c,sub,x,LOW_T+93,12,muted(),NORMAL,Paint.Align.LEFT);
+    }
+
+    /** A 12 V battery glyph (body 46 x 22 and a terminal) ending at {@code right}, centred on {@code cy}, filled to {@code share}. */
+    private void drawLvBattery(Canvas c,float right,float cy,double share,boolean charging) {
+        float w = 46, h = 22, l = right - w - 4, t = cy - h / 2;
+        int edge = tone(0x8c9aa7bd,palette.muted), fill = charging ? palette.good : tone(NIGHT_ACCENT,palette.accent);
+        round(c,l,t,l + w,t + h,5,0,edge);
+        round(c,l + w,cy - 5,l + w + 4,cy + 5,1.5f,edge,0);
+        if (Double.isFinite(share) && share > 0) round(c,l + 3,t + 3,l + 3 + (w - 6) * (float) Math.min(1,share),t + h - 3,3,fill,0);
     }
 
     /** A state pill ending at {@code right}, text baseline {@code y}; filled tints it with {@code color}. */
@@ -552,22 +573,32 @@ final class PackSchematicView extends View {
             }
             x = seg.left - 4;
         }
-        label(c,data.rangeNotes[view],l + 16,t + 46,11,muted(),NORMAL,Paint.Align.LEFT);
+        label(c,data.rangeNotes[view],l + 16,t + 48,11,muted(),NORMAL,Paint.Align.LEFT);
         Typeface big = palette.night ? LIGHT : BOLD;
         String value = data.rangeValues[view];
         boolean number = value.matches("[\u2248 0-9]+");
-        float size = number ? 38 : 26;
-        label(c,value,l+16,b-14,size,ink(),big,Paint.Align.LEFT);
-        if (number) label(c,"km",l+22+measure(value,size,big),b-15,16,muted(),NORMAL,Paint.Align.LEFT);
+        float size = number ? 40 : 28;
+        label(c,value,l+16,t+88,size,ink(),big,Paint.Align.LEFT);
+        if (number) label(c,"km",l+22+measure(value,size,big),t+87,16,muted(),NORMAL,Paint.Align.LEFT);
+        // right half: this view's full-charge range and how far the range now goes into it
         float sx = l + 190;
-        round(c,sx-14,t+44,sx-12.5f,b-10,0,tone(0x214cc9f0,palette.line),0);
-        label(c,I18n.t("Energy left"),sx,t+56,13,muted(),NORMAL,Paint.Align.LEFT);
-        value(c,data.energyLeft,r-16,t+56);
-        round(c,sx,b-26,r-16,b-22,2,track(),0);
-        if (Double.isFinite(data.energyShare)) {
-            round(c,sx,b-26,sx+(r-16-sx)*(float) Math.min(1,data.energyShare),b-22,2,accent,0);
+        round(c,sx-14,t+42,sx-12.5f,t+92,0,tone(0x214cc9f0,palette.line),0);
+        label(c,I18n.t("Full-charge range"),sx,t+54,13,muted(),NORMAL,Paint.Align.LEFT);
+        value(c,data.rangeFull[view],r-16,t+54);
+        round(c,sx,t+64,r-16,t+68,2,track(),0);
+        double share = data.rangeShare[view];
+        if (Double.isFinite(share)) round(c,sx,t+64,sx+(r-16-sx)*(float) share,t+68,2,accent,0);
+        label(c,data.rangeFullNotes[view],sx,t+86,12,muted(),NORMAL,Paint.Align.LEFT);
+        // the three views side by side, so a glance compares them without switching
+        round(c,l+16,b-27,r-16,b-26,0,tone(0x1a4cc9f0,palette.line),0);
+        float cw = (r - l - 32) / 3f;
+        for (int i = 0; i < 3; i++) {
+            float cx = l + 16 + i * cw;
+            label(c,I18n.t(RANGE_VIEW_NAMES[i]),cx,b-9,12,i == view ? accent : muted(),i == view ? BOLD : NORMAL,Paint.Align.LEFT);
+            String v = data.rangeValues[i];
+            label(c,v.matches("[\u2248 0-9]+") ? v + " km" : v,cx + measure(I18n.t(RANGE_VIEW_NAMES[i]),12,BOLD) + 8,b-9,13,
+                    i == view ? ink() : muted(),BOLD,Paint.Align.LEFT);
         }
-        label(c,data.energyNote,sx,b-8,12,muted(),NORMAL,Paint.Align.LEFT);
     }
 
     private void drawPowerPage(Canvas c) {
@@ -578,10 +609,11 @@ final class PackSchematicView extends View {
         pill(c,I18n.t(state),r-16,t+26,green ? palette.good : "In use".equals(state) ? accent : muted(),green || "In use".equals(state));
         Typeface big = palette.night ? LIGHT : BOLD;
         boolean in = data.packKw <= -.05;
-        label(c,data.packKwText,l+16,b-14,30,in ? palette.good : ink(),big,Paint.Align.LEFT);
-        label(c,"kW",l+22+measure(data.packKwText,30,big),b-15,15,muted(),NORMAL,Paint.Align.LEFT);
+        label(c,data.packVA,l+16,t+50,13,muted(),NORMAL,Paint.Align.LEFT);
+        label(c,data.packKwText,l+16,b-22,34,in ? palette.good : ink(),big,Paint.Align.LEFT);
+        label(c,"kW",l+22+measure(data.packKwText,34,big),b-23,15,muted(),NORMAL,Paint.Align.LEFT);
         // one bar on one kW scale: up to REGEN_KW back into the pack on the left, DRIVE_KW out on the right
-        float bl = l + 150, br = r - 16, zero = bl + (br - bl) * REGEN_KW / (REGEN_KW + DRIVE_KW), y = b - 26;
+        float bl = l + 150, br = r - 16, zero = bl + (br - bl) * REGEN_KW / (REGEN_KW + DRIVE_KW), y = b - 34;
         round(c,bl,y-3,br,y+3,3,track(),0);
         if (Double.isFinite(data.packKw) && Math.abs(data.packKw) >= .05) {
             float x = data.packKw > 0 ? zero + (br - zero) * (float) Math.min(1,data.packKw / DRIVE_KW)
@@ -607,9 +639,9 @@ final class PackSchematicView extends View {
     }
 
     private void extreme(Canvas c,float x,String head,String main,String sub,int color) {
-        label(c,head,x,SWIPE_T+47,12,muted(),NORMAL,Paint.Align.LEFT);
-        label(c,main,x,SWIPE_T+68,18,color,BOLD,Paint.Align.LEFT);
-        label(c,sub,x,SWIPE_T+85,12,muted(),NORMAL,Paint.Align.LEFT);
+        label(c,head,x,SWIPE_T+52,12,muted(),NORMAL,Paint.Align.LEFT);
+        label(c,main,x,SWIPE_T+82,22,color,BOLD,Paint.Align.LEFT);
+        label(c,sub,x,SWIPE_T+104,12,muted(),NORMAL,Paint.Align.LEFT);
     }
 
     private String sensorName(int number) {

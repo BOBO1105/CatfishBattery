@@ -7,7 +7,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
@@ -38,8 +37,8 @@ final class StatusPage extends FrameLayout {
     /** The WebView's caption (hidden on the car window: BatteryWindowStyle set .packCaption display:none); kept for a11y. */
     static final String CAPTION = "Positions are illustrative: the vehicle does not report where a cell or sensor sits. "
             + "Colours are the distance from the pack median. Loads are HvCabinThermPwrCns, HvBattThermPwrCns and "
-            + "HvConvPwrAct; Motor is IsgUDc \u00d7 IsgIDc; Other is the balance. Used, charged and regen are totals the app "
-            + "integrates from the pack power every 10 s while the head unit is on, from boot, until Reset totals. Health is "
+            + "HvConvPwrAct; Motor is IsgUDc \u00d7 IsgIDc; Other is the balance. Capacity: nominal is cells \u00d7 Ah \u00d7 3.2 V, "
+            + "usable is the BMS's energy left plus room to full, remaining is the BMS's energy left. Health is "
             + "the BMS state of health (HvBattEgyCdn, 0.5 % steps; it matched the BECM's dealer SOH), saved once each time "
             + "the car is parked, and shown in the HV PACK block.";
 
@@ -47,11 +46,12 @@ final class StatusPage extends FrameLayout {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final StatusFreshness freshness = new StatusFreshness();
-    private final StatusResetArming arming = new StatusResetArming();
     private final SharedPreferences prefs;
 
-    private final TextView liveBadge, resetButton, tabSchematic, tabCells, cellCount, sensorCount;
-    private final TextView cellMax, cellMin, cellDelta, tMax, tMin, tSpread, used, charged, regen, cost, since, costNote;
+    private final TextView liveBadge, tabSchematic, tabCells, cellCount, sensorCount;
+    private final TextView cellMax, cellMin, cellDelta, tMax, tMin, tSpread;
+    private final TextView capNominal, capUsable, capRemaining, capNominalNote, capUsableNote, capRemainingNote;
+    private final CapacityBar capacityBar;
     private final TextView cellMaxNote, cellMinNote, cellDeltaNote, tMaxNote, tMinNote, tSpreadNote;
     private final TextView legendCells, legendSensors;
     private final View packWrap, legend, schematicPanel;
@@ -61,7 +61,7 @@ final class StatusPage extends FrameLayout {
 
     private boolean visible, cellsShown;
     private int liveColor;
-    private JSONObject lastData, settings, history;
+    private JSONObject lastData, history;
     private long historyAt;
 
     StatusPage(Context context) {
@@ -86,14 +86,7 @@ final class StatusPage extends FrameLayout {
         titles.addView(title);
         head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        resetButton = s.text(context, 22, 700, s.muted);
-        resetButton.setText(I18n.t(StatusResetArming.IDLE));
-        resetButton.setGravity(Gravity.CENTER);
-        resetButton.setMinHeight(s.px(76));
-        resetButton.setPadding(s.px(24), s.px(10), s.px(24), s.px(10));
-        resetButton.setBackground(pressable(s.round(0, 16, s.line, 1)));
-        resetButton.setClickable(true);
-        resetButton.setOnClickListener(v -> onReset());
+        // no "Reset totals" here any more: the totals left this page (2026-12-01); Settings > Totals & reset keeps it
         liveBadge = badge(context, s.good);
         LinearLayout tabs = new LinearLayout(context);
         tabs.setPadding(s.px(6), s.px(6), s.px(6), s.px(6));
@@ -118,7 +111,7 @@ final class StatusPage extends FrameLayout {
         }
         counts.addView(cellCount, wrap());
         counts.addView(sensorCount, margins(wrap(), 0, s.px(6), 0, 0));
-        View[] actions = { resetButton, liveBadge, tabs, counts };
+        View[] actions = { liveBadge, tabs, counts };
         for (int i = 0; i < actions.length; i++) head.addView(actions[i], margins(wrap(), i == 0 ? 0 : s.px(18), 0, 0, 0));
         card.addView(head, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, 0, 0, s.px(20)));
@@ -149,7 +142,7 @@ final class StatusPage extends FrameLayout {
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3));
         leg.addView(scale(context, legendSensors, new String[] { "<35 \u00b0C", "35\u201342 \u00b0C", ">42 \u00b0C" }),
                 margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3), s.px(18), 0, 0, 0));
-        leg.addView(new View(context), margins(new LinearLayout.LayoutParams(0, 0, 4.5f), s.px(18), 0, 0, 0));
+        leg.addView(capacityLegend(context), margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 4.5f), s.px(18), 0, 0, 0));
         schem.addView(leg, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(14), 0, 0));
         cells = new CellsView(context);
@@ -163,7 +156,7 @@ final class StatusPage extends FrameLayout {
         // facts: cells, sensors, energy totals (3 : 3 : 4.5 like the window CSS)
         LinearLayout facts = new LinearLayout(context);
         facts.setBaselineAligned(false);
-        LinearLayout cellGroup = group(context), tempGroup = group(context), energyGroup = group(context);
+        LinearLayout cellGroup = group(context), tempGroup = group(context), capGroup = group(context);
         // every cell has a note line, so the six on the left line up with the four energy figures
         cellMaxNote = note(context, UiFormat.MISSING);
         cellMinNote = note(context, UiFormat.MISSING);
@@ -177,16 +170,22 @@ final class StatusPage extends FrameLayout {
         tMax = fact(context, tempGroup, I18n.t("T max"), tMaxNote);
         tMin = fact(context, tempGroup, I18n.t("T min"), tMinNote);
         tSpread = fact(context, tempGroup, I18n.t("Spread"), tSpreadNote);
-        since = note(context, I18n.t("from boot"));
-        used = fact(context, energyGroup, I18n.t("Used"), since);
-        charged = fact(context, energyGroup, I18n.t("Charged"), note(context, I18n.t("charger \u2192 pack")));
-        regen = fact(context, energyGroup, I18n.t("Regen"), note(context, I18n.t("braking energy")));
-        regen.setTextColor(s.text); // green only once real regen is recorded (draw)
-        costNote = note(context, I18n.t("set prices in Settings"));
-        cost = fact(context, energyGroup, I18n.t("Cost"), costNote);
+        // capacity: nominal, usable today, remaining, over one bar (replaces the used / charged / regen / cost totals)
+        capNominalNote = note(context, UiFormat.MISSING);
+        capUsableNote = note(context, UiFormat.MISSING);
+        capRemainingNote = note(context, UiFormat.MISSING);
+        capNominal = fact(context, capGroup, dotted(I18n.t("Nominal capacity"), lossColor()), capNominalNote);
+        capUsable = fact(context, capGroup, dotted(I18n.t("Usable capacity"), usedColor()), capUsableNote);
+        capRemaining = fact(context, capGroup, dotted(I18n.t("Remaining capacity"), s.accent), capRemainingNote);
+        capacityBar = new CapacityBar(context, s.accent, usedColor(), lossColor(), StatusStyle.alpha(s.muted, 0.12f));
+        FrameLayout capBox = new FrameLayout(context);
+        capBox.addView(capGroup, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, s.px(6), Gravity.BOTTOM);
+        barLp.setMargins(s.px(20), 0, s.px(20), s.px(9));
+        capBox.addView(capacityBar, barLp);
         facts.addView(cellGroup, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 3));
         facts.addView(tempGroup, margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 3), s.px(18), 0, 0, 0));
-        facts.addView(energyGroup, margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 4.5f), s.px(18), 0, 0, 0));
+        facts.addView(capBox, margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 4.5f), s.px(18), 0, 0, 0));
         card.addView(facts, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(18), 0, 0));
 
@@ -204,7 +203,6 @@ final class StatusPage extends FrameLayout {
     void setVisibleNow(boolean visible) {
         this.visible = visible;
         flow.setRunning(visible && !cellsShown);
-        if (visible) loadSettings();
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -230,7 +228,7 @@ final class StatusPage extends FrameLayout {
         legend.setAlpha(alpha);
         cells.setAlpha(alpha);
 
-        StatusFacts x = StatusFacts.from(data, settings, TimeZone.getDefault());
+        StatusFacts x = StatusFacts.from(data);
         set(cellCount, x.cellCount);
         set(sensorCount, x.sensorCount);
         set(cellMax, x.cellMax);
@@ -248,13 +246,13 @@ final class StatusPage extends FrameLayout {
         set(tMaxNote, x.tempMaxNote);
         set(tMinNote, x.tempMinNote);
         set(tSpreadNote, x.tempSpreadNote);
-        set(used, x.used);
-        set(charged, x.charged);
-        set(regen, x.regen);
-        regen.setTextColor(x.regenReal ? s.good : s.text);
-        set(cost, x.cost);
-        set(costNote, x.costNote);
-        set(since, x.since);
+        set(capNominal, x.nominal);
+        set(capUsable, x.usable);
+        set(capRemaining, x.remaining);
+        set(capNominalNote, x.nominalNote);
+        set(capUsableNote, x.usableNote);
+        set(capRemainingNote, x.remainingNote);
+        capacityBar.set(x.remainingShare, x.usedShare, x.lossShare);
         legendCells.setText(scaleText(I18n.t("Cells"), x.legendVmin, x.legendVmax));
         legendSensors.setText(scaleText(I18n.t("Sensors"), x.legendTmin, x.legendTmax));
 
@@ -286,39 +284,6 @@ final class StatusPage extends FrameLayout {
         flow.setRunning(visible && !on);
         if (save) prefs.edit().putString(PREF_VIEW, on ? "cells" : "schematic").apply();
         if (lastData != null) draw(lastData);
-    }
-
-    private void onReset() {
-        long now = SystemClock.elapsedRealtime();
-        boolean confirmed = arming.tap(now);
-        resetButton.setText(arming.label(now));
-        main.removeCallbacks(resetLabel);
-        if (!confirmed) {
-            main.postDelayed(resetLabel, StatusResetArming.ARM_MS);
-            return;
-        }
-        submit(() -> {
-            BatteryDataHub.resetTotals();
-            JSONObject fresh = new JSONObject(BatteryDataHub.dataJson());
-            main.post(() -> refresh(fresh));
-        });
-    }
-
-    private final Runnable resetLabel = this::updateResetLabel;
-
-    private void updateResetLabel() {
-        resetButton.setText(arming.label(SystemClock.elapsedRealtime()));
-    }
-
-    /** The prices for the Cost fact: loaded each time the page is shown, so a save on Settings shows up here. */
-    private void loadSettings() {
-        submit(() -> {
-            JSONObject loaded = new JSONObject(BatteryDataHub.settingsJson());
-            main.post(() -> {
-                settings = loaded;
-                if (lastData != null) draw(lastData);
-            });
-        });
     }
 
     private void loadHistory(long now) {
@@ -429,8 +394,36 @@ final class StatusPage extends FrameLayout {
         return g;
     }
 
+    private int usedColor() { return StatusStyle.alpha(s.accent, 0.38f); }
+
+    private int lossColor() { return s.night ? 0x40FFFFFF : StatusStyle.alpha(s.muted, 0.45f); }
+
+    /** "● label" with the dot in the bar colour it stands for. */
+    private static CharSequence dotted(String label, int color) {
+        android.text.SpannableString t = new android.text.SpannableString("\u25cf " + label);
+        t.setSpan(new android.text.style.ForegroundColorSpan(color), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return t;
+    }
+
+    /** Over the capacity group, like the scales over the cells and sensors: what the bar's three parts are. */
+    private View capacityLegend(Context c) {
+        TextView t = s.text(c, 20, 600, s.muted);
+        android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder(I18n.t("Capacity") + "  ");
+        Object[][] parts = { { I18n.t("left"), s.accent }, { I18n.t("used"), usedColor() }, { I18n.t("ageing, reserve, cold"), lossColor() } };
+        for (Object[] p : parts) {
+            int at = b.length();
+            b.append("\u25a0");
+            b.setSpan(new android.text.style.ForegroundColorSpan((Integer) p[1]), at, at + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            b.append(" ").append((String) p[0]).append("   ");
+        }
+        t.setText(b);
+        t.setMaxLines(1);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        return t;
+    }
+
     /** One facts cell: label, value, optional note; cells after the first get a soft divider on the left. */
-    private TextView fact(Context c, LinearLayout group, String label, TextView note) {
+    private TextView fact(Context c, LinearLayout group, CharSequence label, TextView note) {
         LinearLayout cell = new LinearLayout(c);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setPadding(s.px(20), s.px(16), s.px(20), s.px(16));
