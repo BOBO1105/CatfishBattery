@@ -650,7 +650,7 @@ final class SettingsPage extends FrameLayout {
     /** Model and pack (auto-detected, or pinned by the driver) and the app language. */
     private void buildVehicle() {
         vehicle.removeAllViews();
-        vehicle.addView(h3("Vehicle & language", "The car and its battery pack are detected automatically. Pick one only when the detection is wrong."));
+        vehicle.addView(h3("Vehicle & language", "The car is detected automatically; pick it only when the detection is wrong. The battery pack is read live from the BMS."));
 
         VehicleProfile.Model[] models = VehicleProfile.Model.values();
         String[] modelLabels = new String[models.length + 1];
@@ -660,28 +660,20 @@ final class SettingsPage extends FrameLayout {
             modelLabels[i + 1] = models[i].title();
             if (VehicleProfile.modelManual() && VehicleProfile.model() == models[i]) modelAt = i + 1;
         }
-        VehicleProfile.Pack pinned = VehicleProfile.packManual() ? VehicleProfile.pack() : null;
         prow(vehicle, "Vehicle model", "Galaxy E5 is code E245; the overseas EX5 shares its platform", spinner(modelLabels, modelAt, i -> {
-            VehicleProfile.save(getContext(), i == 0 ? VehicleProfile.AUTO : models[i - 1].name(),
-                    pinned == null ? VehicleProfile.AUTO : pinned.name());
+            VehicleProfile.save(getContext(), i == 0 ? VehicleProfile.AUTO : models[i - 1].name());
             vehicleChanged();
         }));
 
-        VehicleProfile.Pack[] packs = VehicleProfile.Pack.values();
-        VehicleProfile.Pack detected = VehicleProfile.detectedPack();
-        String[] packLabels = new String[packs.length + 1];
-        packLabels[0] = I18n.t("Automatic") + " · " + (detected != null ? detected.summary()
-                : VehicleProfile.seenCells() > 0 ? VehicleProfile.seenCells() + " " + I18n.t("cells") : I18n.t("waiting for the BMS"));
-        int packAt = 0;
-        for (int i = 0; i < packs.length; i++) {
-            packLabels[i + 1] = packs[i].model.title() + " · " + packs[i].summary();
-            if (pinned == packs[i]) packAt = i + 1;
-        }
-        prow(vehicle, "Battery pack", "From the BMS cell count and capacity (Galaxy E5: 440 / 530 / 610 km)", spinner(packLabels, packAt, i -> {
-            VehicleProfile.save(getContext(), VehicleProfile.modelManual() ? VehicleProfile.model().name() : VehicleProfile.AUTO,
-                    i == 0 ? VehicleProfile.AUTO : packs[i - 1].name());
-            vehicleChanged();
-        }));
+        // the pack is read from the BMS, not chosen: cells (cell struct), Ah (HvBattCap), energy = cells x Ah x 3.2 V
+        VehicleProfile.Pack known = VehicleProfile.pack();
+        String summary = VehicleProfile.packSummary();
+        TextView packValue = ui.text(24, ui.text, 600);
+        packValue.setGravity(Gravity.END);
+        ChargingUi.set(packValue, summary.isEmpty() ? I18n.t("waiting for the BMS")
+                : summary + (known != null && known.model == VehicleProfile.model() ? " · " + known.version : ""));
+        prow(vehicle, "Battery pack", VehicleProfile.energyPublished() ? "Reported by the BMS; energy is the published figure"
+                : "Reported by the BMS; energy = cells × Ah × 3.2 V", packValue);
 
         String[] languages = { "中文", "English" };
         prow(vehicle, "Language", "中文 / English", spinner(languages, I18n.zh() ? 0 : 1, i -> {
@@ -697,9 +689,7 @@ final class SettingsPage extends FrameLayout {
     }
 
     private void vehicleSummary() {
-        VehicleProfile.Pack p = VehicleProfile.pack();
-        ChargingUi.set(summaries[S_VEHICLE], VehicleProfile.model().title() + (p == null ? "" : " · " + p.version)
-                + " · " + (I18n.zh() ? "中文" : "English"));
+        ChargingUi.set(summaries[S_VEHICLE], VehicleProfile.title() + " · " + (I18n.zh() ? "中文" : "English"));
     }
 
     private void buildPrefs() {

@@ -3,17 +3,18 @@ package com.catfish.battery;
 import java.util.Locale;
 
 /**
- * Which car and which battery pack the app runs on. Both are detected automatically (the driver can pin either one in
- * Settings > Vehicle when detection is wrong or not yet possible); add a model or pack here to support another car.
+ * Which car and which battery pack the app runs on.
  *
- * Model: Build.MODEL first, then the VHAL INFO_MODEL. The Galaxy E5 and the overseas EX5 share the e245 platform and
- * Build.PRODUCT (antora1000_e245); only the model tells them apart: "E245" (INFO_MODEL 999722) is the Galaxy E5,
- * "Geely EX5" the EX5. "E245-A1" and other suffixed builds are not the Galaxy E5 and stay generic.
+ * Model: Build.MODEL first, then the VHAL INFO_MODEL; the driver can pin it in Settings > Vehicle. The Galaxy E5 and
+ * the overseas EX5 share the e245 platform and Build.PRODUCT (antora1000_e245); only the model tells them apart: "E245"
+ * (INFO_MODEL 999722) is the Galaxy E5, "Geely EX5" the EX5. "E245-A1" and other suffixed builds stay generic.
  *
- * Pack: the BMS cell struct (PA_HvBattCellUIInfo_Res) carries the number of frames (cells + 3) in every record and the
- * cell count itself in frame 0, so the pack is known from the first struct; HvBattCap (Ah) and the temperature sensor
- * count (HvBattCellTNr) only confirm it. Specs from the EVCC fleet logs (2026-09..11, read only): Galaxy E5 116 cells
- * 133.5 Ah, 118 cells 162.5 Ah, 134 cells 162.5 Ah, 12 sensors each; EX5 118 / 162.5 / 12; EX5 EM-i 112 / 52.5 / 8.
+ * Pack: read live, never chosen. The BMS cell struct (PA_HvBattCellUIInfo_Res) carries the cell count in frame 0,
+ * HvBattCap the capacity (Ah) and the temperature multiplex the sensor numbers, so any pack on any model adapts by
+ * itself; the energy is cells x Ah x 3.2 V (LFP nominal). {@link Pack} only names packs already seen in the EVCC fleet
+ * logs (2026-09..11, read only) and carries their published kWh. No property reports the rated range (440 / 530 /
+ * 610 km) or, on the Galaxy E5, the energy left (HvBattEgyAvlDcha1 and EV_BATTERY_LEVEL stay 0 there; on the EX5
+ * both report it), so that range name comes from this table and the energy left is estimated from the SOC.
  */
 final class VehicleProfile {
     enum Model {
@@ -30,45 +31,34 @@ final class VehicleProfile {
         String title() { return I18n.zh() ? zh : en; }
     }
 
-    /** One battery pack. Module split P1 P2 P3 P4 follows {@link #modules(int)}; usable Wh per SOC % drives charge estimates. */
+    /** A pack seen in the fleet logs: its name and published energy (NaN: none published, computed instead). */
     enum Pack {
-        // Galaxy E5: three ranges (CLTC), named by the owner; the 610 km pack's kWh is scaled from the 118-cell pack
-        E5_440(Model.GALAXY_E5, 116, 133.5, 12, 49.52, false, "440 km"),
-        E5_530(Model.GALAXY_E5, 118, 162.5, 12, 60.22, false, "530 km"),
-        E5_610(Model.GALAXY_E5, 134, 162.5, 12, 68.39, true, "610 km"),
-        EX5_60(Model.EX5, 118, 162.5, 12, 60.22, false, "60.22 kWh"),
-        EMI_18(Model.EX5_EMI, 112, 52.5, 8, 18.4, false, "18.4 kWh");
+        E5_440(Model.GALAXY_E5, 116, 133.5, 12, 49.52, "440 km"),
+        E5_530(Model.GALAXY_E5, 118, 162.5, 12, 60.22, "530 km"),
+        E5_610(Model.GALAXY_E5, 134, 162.5, 12, Double.NaN, "610 km"),
+        EX5_60(Model.EX5, 118, 162.5, 12, 60.22, "60.22 kWh"),
+        EMI_18(Model.EX5_EMI, 112, 52.5, 8, 18.4, "18.4 kWh");
 
         final Model model;
         final int cells, sensors;
         final double ah, kwh;
-        /** kWh is derived (cell count x the 118-cell pack's energy per cell), not a published figure. */
-        final boolean kwhEstimated;
         final String version;
 
-        Pack(Model model, int cells, double ah, int sensors, double kwh, boolean kwhEstimated, String version) {
+        Pack(Model model, int cells, double ah, int sensors, double kwh, String version) {
             this.model = model; this.cells = cells; this.ah = ah; this.sensors = sensors;
-            this.kwh = kwh; this.kwhEstimated = kwhEstimated; this.version = version;
+            this.kwh = kwh; this.version = version;
         }
-
-        /** Usable energy per SOC %: 550 Wh measured on the 60.22 kWh EX5 pack (91.3 %), the same share for the others. */
-        double whPerSoc() { return kwh * 1000 * USABLE / 100; }
-
-        /** "530 km · 118 串 · 162.5 Ah" */
-        String summary() {
-            return version + " · " + cells + (I18n.zh() ? " 串" : " cells") + " · " + UiFormat.fixed(ah, 1, " Ah");
-        }
-
-        String id() { return name(); }
     }
 
+    /** Usable share of the nominal energy: 550 Wh per SOC % measured on the 60.22 kWh EX5 pack (91.3 %). */
     static final double USABLE = 550d / 602.2d;
+    /** Nominal LFP cell voltage, for packs without a published energy. */
+    static final double CELL_V = 3.2;
     static final int MAX_CELLS = 200, MAX_SENSORS = 24;
 
     private static volatile Model model = Model.GENERIC;
     private static volatile Pack pack;
     private static volatile Model manualModel;
-    private static volatile Pack manualPack;
     private static volatile int seenCells, seenSensors;
     private static volatile double seenAh = Double.NaN;
 
@@ -88,7 +78,7 @@ final class VehicleProfile {
         return Model.GENERIC;
     }
 
-    /** The pack with this cell count (and capacity when known) for the model, else for any model; null when none. */
+    /** The known pack with this cell count (and capacity when known) for the model, else for any model; null when none. */
     static Pack detectPack(Model model, int cells, double ah) {
         if (cells <= 0) return null;
         Pack any = null;
@@ -98,6 +88,11 @@ final class VehicleProfile {
             if (any == null) any = p;
         }
         return any;
+    }
+
+    /** Nominal kWh: cells x Ah x 3.2 V; NaN unless both are known. */
+    static double nominalKwh(int cells, double ah) {
+        return cells > 0 && Double.isFinite(ah) && ah > 0 ? cells * ah * CELL_V / 1000 : Double.NaN;
     }
 
     /** P1 P2 P3 P4 cell counts: the larger halves first, so 118 = 30 30 29 29 (the EX5 drawing) and 134 = 34 34 33 33. */
@@ -117,22 +112,21 @@ final class VehicleProfile {
 
     // ---- live state ----
 
-    static final String KEY_MODEL = "vehicleModel", KEY_PACK = "vehiclePack", AUTO = "auto";
+    static final String KEY_MODEL = "vehicleModel", AUTO = "auto";
 
-    /** Detects the model from this build and applies the driver's pinned model / pack (Settings > Vehicle). */
+    /** Detects the model from this build and applies the driver's pinned model (Settings > Vehicle). */
     static void init(android.content.Context context) {
         setDetectedModel(detectModel(android.os.Build.MODEL, android.os.Build.PRODUCT, null));
         if (model == Model.GALAXY_E5) BatterySettings.defaultCurrency = "CNY"; // a China-market car
         android.content.SharedPreferences p = context.getApplicationContext()
                 .getSharedPreferences(I18n.PREFS, android.content.Context.MODE_PRIVATE);
-        setManual(modelOf(p.getString(KEY_MODEL, AUTO)), packOf(p.getString(KEY_PACK, AUTO)));
+        setManual(modelOf(p.getString(KEY_MODEL, AUTO)));
     }
 
-    static void save(android.content.Context context, String modelName, String packName) {
+    static void save(android.content.Context context, String modelName) {
         context.getApplicationContext().getSharedPreferences(I18n.PREFS, android.content.Context.MODE_PRIVATE).edit()
-                .putString(KEY_MODEL, modelOf(modelName) == null ? AUTO : modelName)
-                .putString(KEY_PACK, packOf(packName) == null ? AUTO : packName).apply();
-        setManual(modelOf(modelName), packOf(packName));
+                .putString(KEY_MODEL, modelOf(modelName) == null ? AUTO : modelName).apply();
+        setManual(modelOf(modelName));
     }
 
     static Model modelOf(String name) {
@@ -140,33 +134,27 @@ final class VehicleProfile {
         return null;
     }
 
-    static Pack packOf(String name) {
-        for (Pack p : Pack.values()) if (p.name().equals(name)) return p;
-        return null;
-    }
-
     static Model detectedModel() { return model; }
-
-    /** The pack detection alone, ignoring a pinned pack (Settings shows both). */
-    static Pack detectedPack() { return pack; }
 
     static void setDetectedModel(Model m) { model = m == null ? Model.GENERIC : m; refreshPack(); }
 
-    static void setManual(Model m, Pack p) { manualModel = m; manualPack = p; }
+    static void setManual(Model m) { manualModel = m; refreshPack(); }
 
-    /** From the cell struct; the first full frame count wins until the APVP stream reconnects. */
+    /** Frame 0 of the cell struct; the latest count wins (a reconnect re-reads it). */
     static void observeCells(int cells) {
         if (cells > 0 && cells <= MAX_CELLS) seenCells = cells;
         refreshPack();
     }
 
+    /** HvBattCap (Ah). */
     static void observeCapacity(double ah) {
         if (Double.isFinite(ah) && ah > 0) seenAh = ah;
         refreshPack();
     }
 
-    static void observeSensors(int sensors) {
-        if (sensors > 0 && sensors <= MAX_SENSORS) seenSensors = sensors;
+    /** The highest temperature sensor number seen on the multiplex. */
+    static void observeSensor(int number) {
+        if (number > seenSensors && number <= MAX_SENSORS) seenSensors = number;
     }
 
     private static void refreshPack() {
@@ -183,56 +171,79 @@ final class VehicleProfile {
 
     static boolean modelManual() { return manualModel != null; }
 
-    static boolean packManual() { return manualPack != null; }
+    /** The known pack matching what the BMS reports; null for a pack not in the table or before the first struct. */
+    static Pack pack() { return pack; }
 
-    /** The pinned pack, else the detected one; null while unknown (no struct seen yet on an unknown pack). */
-    static Pack pack() {
-        Pack p = manualPack;
-        return p != null ? p : pack;
-    }
-
-    /** Cells to draw: the pack's, else the count the BMS reported, else the EX5 drawing's 118. */
+    /** Cells to draw: the count the BMS reported, else 118 (the EX5 drawing) until the first struct. */
     static int cellCount() {
-        Pack p = pack();
-        if (p != null) return p.cells;
         int seen = seenCells;
         return seen > 0 ? seen : 118;
     }
 
-    /** Temperature sensors: the pack's, else HvBattCellTNr, else 12. The schematic has 12 anchors. */
+    static int seenCells() { return seenCells; }
+
+    /** HvBattCap in Ah; NaN until reported. */
+    static double capacityAh() { return seenAh; }
+
+    /** Temperature sensors: the known pack's, else the highest number seen, else 12 (the schematic's anchors). */
     static int sensorCount() {
-        Pack p = pack();
-        if (p != null) return p.sensors;
         int seen = seenSensors;
+        Pack p = pack;
+        if (p != null) return Math.max(p.sensors, seen); // the multiplex fills in over a few seconds
         return seen > 0 ? seen : 12;
     }
 
-    static int seenCells() { return seenCells; }
+    /** Nominal kWh: the known pack's published figure, else cells x Ah x 3.2 V; NaN until both are reported. */
+    static double energyKwh() {
+        Pack p = pack;
+        if (p != null && Double.isFinite(p.kwh)) return p.kwh;
+        return nominalKwh(seenCells, seenAh);
+    }
 
-    /** Usable Wh per SOC %, for charges logged without the car's own pack energy. */
+    /** True when {@link #energyKwh()} is a published figure rather than cells x Ah x 3.2 V. */
+    static boolean energyPublished() {
+        Pack p = pack;
+        return p != null && Double.isFinite(p.kwh);
+    }
+
+    /** Usable Wh per SOC %, for the energy left and charges logged without the car's own pack energy. */
     static double whPerSoc() {
-        Pack p = pack();
-        return p != null ? p.whPerSoc() : 550d;
+        double kwh = energyKwh();
+        return Double.isFinite(kwh) ? kwh * 1000 * USABLE / 100 : 550d;
     }
 
-    /** "银河 E5" / "Galaxy E5 · 530 km" for the header. */
+    /** "116 串 · 133.5 Ah · 49.5 kWh" from what the BMS reported; "" before the first struct. */
+    static String packSummary() {
+        int cells = seenCells;
+        if (cells <= 0) return "";
+        double ah = seenAh, kwh = energyKwh();
+        return cells + (I18n.zh() ? " 串" : " cells") + (Double.isFinite(ah) ? " · " + UiFormat.fixed(ah, 1, " Ah") : "")
+                + (Double.isFinite(kwh) ? " · " + UiFormat.fixed(kwh, 1, " kWh") : "");
+    }
+
+    /** "银河 E5 · 440 km" for a known pack, "银河 E5 · 49.5 kWh" for another one, "银河 E5" before the BMS reports. */
     static String title() {
-        Pack p = pack();
-        return model().title() + (p != null && p.model == model() ? " · " + p.version : "");
+        Pack p = pack;
+        if (p != null && p.model == model()) return model().title() + " · " + p.version;
+        double kwh = energyKwh();
+        return model().title() + (Double.isFinite(kwh) ? " · " + UiFormat.fixed(kwh, 1, " kWh") : "");
     }
 
-    /** JSON for the pages: {"model":..,"modelName":..,"pack":..,"cells":..,"sensors":..,"auto":..}. */
+    /** JSON for the pages. */
     static String json() {
-        Pack p = pack();
+        Pack p = pack;
+        double kwh = energyKwh(), ah = seenAh;
         return "{\"model\":\"" + model().name() + "\",\"modelName\":\"" + model().title() + "\",\"pack\":"
-                + (p == null ? "null" : "\"" + p.name() + "\"") + ",\"packSummary\":\""
-                + (p == null ? "" : p.summary()) + "\",\"cells\":" + cellCount() + ",\"sensors\":" + sensorCount()
-                + ",\"seenCells\":" + seenCells + ",\"modelAuto\":" + !modelManual() + ",\"packAuto\":" + !packManual() + "}";
+                + (p == null ? "null" : "\"" + p.name() + "\"") + ",\"packVersion\":\"" + (p == null ? "" : p.version)
+                + "\",\"packSummary\":\"" + packSummary() + "\",\"cells\":" + cellCount() + ",\"sensors\":" + sensorCount()
+                + ",\"seenCells\":" + seenCells + ",\"ah\":" + (Double.isFinite(ah) ? ah : "null")
+                + ",\"kwh\":" + (Double.isFinite(kwh) ? Math.round(kwh * 100) / 100d : "null")
+                + ",\"kwhPublished\":" + energyPublished() + ",\"modelAuto\":" + !modelManual() + "}";
     }
 
     /** Test hook: forget everything observed and pinned. */
     static void reset() {
-        model = Model.GENERIC; pack = null; manualModel = null; manualPack = null;
+        model = Model.GENERIC; pack = null; manualModel = null;
         seenCells = 0; seenSensors = 0; seenAh = Double.NaN;
     }
 

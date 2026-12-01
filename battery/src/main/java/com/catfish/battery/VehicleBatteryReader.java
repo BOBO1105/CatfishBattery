@@ -255,11 +255,10 @@ public final class VehicleBatteryReader {
      * The car's pack energy (Wh); null when it does not report one. The Galaxy E5 keeps EV_BATTERY_LEVEL at 0.0 with
      * any SOC (EVCC logs, 2026-11), so a zero with a SOC above 1 % means "not reported", never an empty pack.
      */
-    /** Usable energy left from the SOC and the detected pack (shown with "≈"); null without a SOC or a known pack. */
+    /** Usable energy left from the SOC and the pack the BMS reports (shown with "≈"); null without a SOC or a pack. */
     static Double estimatedEnergyWh(Double soc) {
-        VehicleProfile.Pack pack = VehicleProfile.pack();
-        if (soc == null || pack == null) return null;
-        return pack.whPerSoc() * soc;
+        if (soc == null || !Double.isFinite(VehicleProfile.energyKwh())) return null;
+        return VehicleProfile.whPerSoc() * soc;
     }
 
     static Double packEnergy(Double wh, Double soc) {
@@ -330,6 +329,7 @@ public final class VehicleBatteryReader {
         int[] decoded = decodeCellTemp(raw);
         if (decoded == null) return;
         Integer previous = cellTemps.put(decoded[0], decoded[1]);
+        VehicleProfile.observeSensor(decoded[0]);
         if (previous == null)
             Log.i(TAG, "Cell temperature sensor " + decoded[0] + " = " + decoded[1] + " C, total " +
                     cellTemps.size() + "/" + EXPECTED_CELL_TEMP_COUNT);
@@ -342,6 +342,7 @@ public final class VehicleBatteryReader {
      */
     private synchronized void acceptPlainCellTemp(int sensor, int tempC) {
         Integer previous = cellTemps.put(sensor, tempC);
+        VehicleProfile.observeSensor(sensor);
         if (previous == null)
             Log.i(TAG, "Cell temperature sensor " + sensor + " = " + tempC + " C (plain signals), total " +
                     cellTemps.size() + "/" + EXPECTED_CELL_TEMP_COUNT);

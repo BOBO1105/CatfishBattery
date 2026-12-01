@@ -2,6 +2,7 @@ package com.catfish.battery;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -43,9 +44,34 @@ public class VehicleProfileTest {
         assertEquals("Galaxy E5 · 610 km", VehicleProfile.title());
         I18n.setZh(true);
         assertEquals("银河 E5 · 610 km", VehicleProfile.title());
-        VehicleProfile.setManual(null, VehicleProfile.Pack.E5_440);
-        assertEquals(116, VehicleProfile.cellCount());
-        assertTrue(VehicleProfile.json().contains("\"packAuto\":false"));
+        VehicleProfile.observeCapacity(162.5);
+        assertEquals(69.68, VehicleProfile.energyKwh(), .01); // 134 x 162.5 Ah x 3.2 V: no published figure
+        assertFalse(VehicleProfile.energyPublished());
+        assertEquals("134 串 · 162.5 Ah · 69.7 kWh", VehicleProfile.packSummary());
+    }
+
+    @Test public void aPackNotInTheTableStillAdaptsFromTheBms() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        VehicleProfile.observeCells(126);
+        VehicleProfile.observeCapacity(150);
+        assertNull(VehicleProfile.pack());
+        assertEquals(126, VehicleProfile.cellCount());
+        assertEquals(60.48, VehicleProfile.energyKwh(), .01);
+        assertEquals("Galaxy E5 · 60.5 kWh", VehicleProfile.title());
+        assertEquals(60480 * VehicleProfile.USABLE / 100, VehicleProfile.whPerSoc(), .01);
+        VehicleProfile.observeSensor(9);
+        VehicleProfile.observeSensor(4);
+        assertEquals(9, VehicleProfile.sensorCount());
+        assertTrue(VehicleProfile.json().contains("\"kwh\":60.48"));
+    }
+
+    @Test public void aKnownPackKeepsItsPublishedEnergy() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.EX5);
+        VehicleProfile.observeCells(118);
+        VehicleProfile.observeCapacity(162.5);
+        assertEquals(60.22, VehicleProfile.energyKwh(), 0);
+        assertTrue(VehicleProfile.energyPublished());
+        assertEquals(550, VehicleProfile.whPerSoc(), .5);
     }
 
     @Test public void anEmiReportingAsEx5IsToldApartByItsPack() {
@@ -65,10 +91,11 @@ public class VehicleProfileTest {
         assertEquals(116, SchematicGeometry.solids(116).size() - 1);
     }
 
-    @Test public void usableEnergyPerSocMatchesTheMeasuredEx5Pack() {
-        assertEquals(550, VehicleProfile.Pack.E5_530.whPerSoc(), 0.5);
-        assertEquals(452, VehicleProfile.Pack.E5_440.whPerSoc(), 1);
-        assertEquals(550, VehicleProfile.whPerSoc(), 0); // no pack known yet
+    @Test public void usableEnergyPerSocFollowsThePack() {
+        assertEquals(550, VehicleProfile.whPerSoc(), 0); // nothing reported yet
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        VehicleProfile.observeCells(116);
+        assertEquals(452, VehicleProfile.whPerSoc(), 1); // 440 km: 49.52 kWh published
     }
 
     @Test public void aZeroPackEnergyWithAChargeIsNotReported() {

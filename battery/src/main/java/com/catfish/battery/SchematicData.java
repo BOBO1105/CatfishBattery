@@ -141,7 +141,7 @@ final class SchematicData {
     static String packTag(JSONObject data) {
         JSONObject v = data == null ? null : data.optJSONObject("vehicle");
         int cells = v == null ? 0 : v.optInt("cells", 0);
-        if (v == null || v.isNull("pack") && v.optInt("seenCells", 0) == 0) return "400 V";
+        if (v == null || v.optInt("seenCells", 0) == 0) return "400 V";
         return cells + (I18n.zh() ? " 串" : " cells");
     }
 

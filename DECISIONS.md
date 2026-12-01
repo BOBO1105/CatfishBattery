@@ -232,3 +232,15 @@ Do not resolve signer mismatches by uninstalling or clearing data.
 - Night: dark tiles lit by their band colour with a neon edge and halo. Day: frosted mint tiles on a teal well.
   Warn and danger tiles fill brighter; lift, colours and touch targets work as before (tile tops stay at z 44).
 
+## Pack read live, not chosen (2026-12-01, 1.7.3)
+- Owner: within one model code the version should not matter; adapt to what the car reports. The pack is now taken
+  from the BMS alone: cell count (cell struct frame 0), capacity (HvBattCap), sensors (highest multiplex number) and
+  energy = cells x Ah x 3.2 V (LFP nominal), or the published kWh for a pack already in the table. Settings shows the
+  pack read-only; the manual pack choice is gone (a pin could only contradict the BMS). A new pack on any model needs
+  no code.
+- EVCC fleet logs (read only, 2026-12-01): on every Galaxy E5 session (116 / 118 / 134 cells) HvBattEgyAvlDcha1 and
+  EV_BATTERY_LEVEL are 0, so the energy left stays an SOC estimate there; on the EX5 both carry the real Wh and are
+  used as before. INFO_EV_BATTERY_CAPACITY is HvBattCap x the live pack voltage (moves with SOC), not a rating. No
+  property carries the rated range; "440 / 530 / 610 km" is only a name from the table (CarConfig 566 reads 39 / 40 /
+  45 on the three packs but is undocumented, so it is not used).
+
