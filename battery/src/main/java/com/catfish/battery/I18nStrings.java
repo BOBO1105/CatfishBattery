@@ -193,6 +193,12 @@ final class I18nStrings {
         // ---- Health ----
         put("Battery health", "电池健康",
             "SOH from the BECM, once a day in Park · tap to read now", "SOH 来自 BECM，每天在 P 挡读取一次 · 点按立即读取",
+            "SOH from the BMS over CAN, read automatically in Park", "SOH 来自 BMS（CAN 总线），挂 P 挡时自动读取",
+            "A rate needs readings over %d days and at least one SOH change. The BMS SOH is read each time the car parks.",
+                "衰减速率需要 %d 天以上的读数，且 SOH 至少变化一次。每次挂 P 挡时从 BMS 读取 SOH。",
+            "No SOH reading yet: it is read when the car is in Park.", "还没有 SOH 读数：挂 P 挡时会自动读取。",
+            "BECM diagnostics", "BECM 诊断",
+            "CAN bus", "CAN 总线",
             "Reading the BECM (Park only)…", "正在读取 BECM（仅 P 挡）…",
             "Simple", "简洁",
             "Expert", "专业",

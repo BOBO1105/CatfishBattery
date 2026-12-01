@@ -82,14 +82,14 @@ final class BatteryDataHub {
 
     /** Called when the app opens: the BECM SOH read, at most once per day and only in Park (see BecmSoh). */
     static synchronized void readBecmSohIfDue() {
-        if (soh == null) return;
+        if (soh == null || !VehicleProfile.becmSohReadable()) return;
         Context app = appContext;
         soh.readBecmIfDue(() -> BecmSoh.read(app));
     }
 
     /** Health page "read now": the owner asked, so today's reading does not block it (Park and UdsPolicy still do). */
     static synchronized void readBecmSohNow() {
-        if (soh == null) return;
+        if (soh == null || !VehicleProfile.becmSohReadable()) return;
         Context app = appContext;
         soh.readBecmNow(() -> BecmSoh.read(app));
     }

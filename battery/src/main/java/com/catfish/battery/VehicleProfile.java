@@ -168,6 +168,13 @@ final class VehicleProfile {
 
     static boolean modelManual() { return manualModel != null; }
 
+    /**
+     * Whether the BECM's SOH (UDS DID 496D through Dxapp's VehicleDiagIF) can be read. Not on the Galaxy E5: its
+     * firmware has no com.geely.udsmiddleware.VehicleDiagIF (ClassNotFoundException on the car, 2026-12-01), so its SOH
+     * comes from the BMS over CAN (HvBattEgyCdn, canspi) alone.
+     */
+    static boolean becmSohReadable() { return model() != Model.GALAXY_E5; }
+
     /** Cells to draw: the count the BMS reported, else 118 (the EX5 drawing) until the first struct. */
     static int cellCount() {
         int seen = seenCells;

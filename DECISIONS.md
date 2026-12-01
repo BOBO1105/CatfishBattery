@@ -285,3 +285,10 @@ Do not resolve signer mismatches by uninstalling or clearing data.
 - usable.csv takes one row per park and at most one per 6 h (an app restart in the same park adds none); the Health
   chart draws a trend only once the rows span 30 days, like the SOH charts. Checked on the car 2026-12-01: range card
   "26.1 kWh · BMS 实时值", Settings "可用电量 43.2 kWh · SOH 95.5 %", Health "可用 43.2 kWh（BMS）".
+
+## Health page wording per car (2026-12-01, 1.7.6)
+- VehicleProfile.becmSohReadable(): false on the Galaxy E5 (no VehicleDiagIF on its firmware). There the page says
+  the SOH comes from the BMS over CAN in Park, the header has no "tap to read now", and the app no longer tries the
+  BECM read (it failed with ClassNotFoundException on every open). Sources read "BECM 诊断" / "CAN 总线" instead of
+  "BECM" / "canspi", and table dates follow the language ("12月1日 00:42").
+

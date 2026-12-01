@@ -54,7 +54,7 @@ final class HealthModel {
         latestKm = km;
         sohText = last == null ? UiFormat.MISSING : SchematicReadings.soh(last.pct, last.source);
         verdict = verdict(latest);
-        source = last == null ? "" : SohRecorder.BECM.equals(last.source) ? "BECM" : "canspi";
+        source = last == null ? "" : sourceName(last.source);
         kmText = km(latestKm);
         readAt = last == null ? "" : I18n.t("read") + " " + (I18n.zh() ? UiFormat.date(last.ts, zone) : date(last.ts, zone, "d MMM yyyy"));
 
@@ -105,8 +105,8 @@ final class HealthModel {
 
         for (int i = table.size() - 1; i >= 0; i--) {
             SohRecorder.Entry e = table.get(i);
-            this.table.add(new String[]{date(e.ts, zone, "d MMM HH:mm"), SchematicReadings.soh(e.pct, e.source),
-                    SohRecorder.BECM.equals(e.source) ? "BECM" : "canspi", km(e.km),
+            this.table.add(new String[]{date(e.ts, zone, I18n.zh() ? "M月d日 HH:mm" : "d MMM HH:mm"), SchematicReadings.soh(e.pct, e.source),
+                    sourceName(e.source), km(e.km),
                     UiFormat.fixed(e.cellDiffMv, 0, " mV")});
         }
     }
@@ -131,6 +131,11 @@ final class HealthModel {
         if (sxx == 0) return new Fit(Double.NaN, Double.NaN, Double.NaN, n);
         double slope = sxy / sxx;
         return new Fit(slope, my - slope * mx, syy == 0 ? 1 : sxy * sxy / (sxx * syy), n);
+    }
+
+    /** Where a SOH reading came from, for the page: "BECM diagnostics" (DID 496D) or "CAN bus" (HvBattEgyCdn). */
+    static String sourceName(String source) {
+        return I18n.t(SohRecorder.BECM.equals(source) ? "BECM diagnostics" : "CAN bus");
     }
 
     static String verdict(double pct) {

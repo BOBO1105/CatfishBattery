@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.TimeZone;
 
 /**
- * Battery health: the BECM SOH and how it falls with time, distance and cell spread (soh.csv). Simple shows the
+ * Battery health: the SOH (BECM diagnostics where the car allows it, else the BMS over CAN) and how it falls with time, distance and cell spread (soh.csv). Simple shows the
  * number, a verdict and plain rates; Expert shows the three trend charts and the latest readings. Rates appear only
  * once HealthModel has enough data; before that the page says it is collecting.
  */
@@ -50,8 +50,11 @@ final class HealthPage extends FrameLayout {
         LinearLayout titles = ui.column();
         titles.addView(ui.title("Battery health"));
         TextView kicker = ui.kicker();
-        ChargingUi.set(kicker, "SOH from the BECM, once a day in Park · tap to read now");
-        kicker.setOnClickListener(v -> {
+        // the Galaxy E5 cannot read the BECM (VehicleProfile.becmSohReadable): its SOH is the BMS's, over CAN, in Park
+        boolean becm = VehicleProfile.becmSohReadable();
+        ChargingUi.set(kicker, becm ? "SOH from the BECM, once a day in Park · tap to read now"
+                : "SOH from the BMS over CAN, read automatically in Park");
+        if (becm) kicker.setOnClickListener(v -> {
             BatteryDataHub.readBecmSohNow();
             android.widget.Toast.makeText(context, I18n.t("Reading the BECM (Park only)…"), android.widget.Toast.LENGTH_SHORT).show();
         });
@@ -121,8 +124,10 @@ final class HealthPage extends FrameLayout {
         ((LinearLayout.LayoutParams) collectTrack.getLayoutParams()).topMargin = ui.dp(20);
         collectCol.addView(collectTrack);
         collectBody = ui.text(24, ui.muted, 400);
-        ChargingUi.set(collectBody, I18n.f("A rate needs readings over %d days and at least one SOH change. "
-                + "The BECM is read once a day when the app opens in Park.", HealthModel.MIN_DAYS));
+        ChargingUi.set(collectBody, I18n.f(becm ? "A rate needs readings over %d days and at least one SOH change. "
+                + "The BECM is read once a day when the app opens in Park."
+                : "A rate needs readings over %d days and at least one SOH change. The BMS SOH is read each time the car parks.",
+                HealthModel.MIN_DAYS));
         collectCol.addView(collectBody, margins(ChargingUi.fillWidth(), 14));
         // a bare View with WRAP_CONTENT height measures to all the space left; keep the divider's own 1 dp height
         View rule = ui.divider(false);
@@ -215,7 +220,8 @@ final class HealthPage extends FrameLayout {
         }
         if (m.table.isEmpty()) {
             TextView none = ui.text(22, ui.muted, 400);
-            ChargingUi.set(none, "No SOH reading yet: open the app once in Park.");
+            ChargingUi.set(none, VehicleProfile.becmSohReadable() ? "No SOH reading yet: open the app once in Park."
+                    : "No SOH reading yet: it is read when the car is in Park.");
             table.addView(none, margins(ChargingUi.fillWidth(), 16));
         }
     }
@@ -245,7 +251,7 @@ final class HealthPage extends FrameLayout {
         for (int i = 0; i < cells.length; i++) {
             TextView t;
             if (!header && i == 2) {
-                t = ui.tag(cells[i], "BECM".equals(cells[i]), false);
+                t = ui.tag(cells[i], HealthModel.sourceName(SohRecorder.BECM).equals(cells[i]), false);
                 t.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
                 LinearLayout holder = ui.row();
                 holder.addView(t, ChargingUi.wrap());

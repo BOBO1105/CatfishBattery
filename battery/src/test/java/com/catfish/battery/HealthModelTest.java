@@ -72,7 +72,7 @@ public class HealthModelTest {
         assertEquals(96.44, m.pctsAll[0], 0);
         assertEquals(0, m.byTime.slope, 1e-12);   // flat: no -16 %/year from mixing sources
         assertEquals(3, m.table.size());          // but it stays in the table
-        assertEquals("canspi", m.table.get(2)[2]);
+        assertEquals("CAN bus", m.table.get(2)[2]);
 
         // 40 days of BECM readings that never move, plus one stray canspi: SOH has not changed, no rate
         List<SohRecorder.Entry> mixed = new ArrayList<>();
@@ -113,11 +113,11 @@ public class HealthModelTest {
         HealthModel m = HealthModel.from(rows, T0 + DAY, BANGKOK);
         assertEquals(2, m.table.size());
         assertEquals("96.44 %", m.table.get(0)[1]);
-        assertEquals("BECM", m.table.get(0)[2]);
+        assertEquals("BECM diagnostics", m.table.get(0)[2]);
         assertEquals("29,161 km", m.table.get(0)[3]);
         assertEquals("3 mV", m.table.get(0)[4]);
         assertEquals("96.5 %", m.table.get(1)[1]);
-        assertEquals("canspi", m.table.get(1)[2]);
+        assertEquals("CAN bus", m.table.get(1)[2]);
         assertEquals("--", m.table.get(1)[3]);
     }
 }
