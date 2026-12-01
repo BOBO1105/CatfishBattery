@@ -71,6 +71,8 @@ final class EvccApiChannel {
     static final int CAN_SOC_MIN = 0x7F010004;
     static final int CAN_SOC_MAX = 0x7F010005;
     static final int CAN_ODOMETER = 0x7F010006;
+    /** The odometer in 0.1 km: BkpOfDstTrvldHiResl / TotDstTrvld (EVCC's CAN source has the first, 49316.9 km). */
+    static final int CAN_ODOMETER_HIRES = 0x7F010007;
 
     enum Mode {
         NATIVE("native"),
@@ -230,6 +232,8 @@ final class EvccApiChannel {
                 Arrays.asList(PropertySelector.byId(CarSignals.PERF_ODOMETER), PropertySelector.byName("PERF_ODOMETER")),
                 Collections.emptyList()));
         b.add(bindCan(CAN_ODOMETER, canNames("BkpOfDstTrvld"), names("BkpOfDstTrvld"), Collections.emptyList()));
+        b.add(bindCan(CAN_ODOMETER_HIRES, canNames("BkpOfDstTrvldHiResl", "TotDstTrvld"),
+                names("BkpOfDstTrvldHiResl", "TotDstTrvld"), Collections.emptyList()));
         // Range
         b.add(bind(VehicleBatteryReader.RANGE_KM,
                 Arrays.asList(PropertySelector.byId(VehicleBatteryReader.RANGE_KM), PropertySelector.byName("RANGE_REMAINING")),
@@ -1368,7 +1372,7 @@ final class EvccApiChannel {
         // Vehicle
         out.add(signalRow("Vehicle", "Gear", CarSignals.Q.GEAR, CarSignals.CURRENT_GEAR, v -> gearText((int) Math.round(v)), evcc));
         out.add(signalRow("Vehicle", "Speed", CarSignals.Q.SPEED, CarSignals.PERF_VEHICLE_SPEED, v -> UiFormat.fixed(v, 1, " km/h"), evcc));
-        out.add(signalRow("Vehicle", "Odometer", CarSignals.Q.ODOMETER, CarSignals.PERF_ODOMETER, v -> UiFormat.fixed(v, 0, " km"), evcc));
+        out.add(signalRow("Vehicle", "Odometer", CarSignals.Q.ODOMETER, CarSignals.PERF_ODOMETER, v -> UiFormat.fixed(v, 1, " km"), evcc));
         // Charge level
         out.add(signalRow("Charge level", "BMS SOC", CarSignals.Q.SOC_BMS, VehicleBatteryReader.SOC_APVP, v -> UiFormat.fixed(v, 2, " %"), evcc));
         out.add(scalarRow("Charge level", "Car SOC", r, CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100, "VHAL TYPE_EV_BATTERY_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));

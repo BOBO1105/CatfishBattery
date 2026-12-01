@@ -18,8 +18,12 @@ final class EnergyModel {
     static final double DRIVE_MIN_KM = 10, PARK_MIN_H = 6, SHORT_TRIP_KM = 5;
     /** The rated remaining range is whole km: under this distance its rounding swamps a trip's achievement. */
     static final double ACHIEVE_TRIP_KM = 10;
-    /** The real range rests on the last REAL_KM of driving and needs REAL_MIN_KM of it. */
-    static final double REAL_KM = 200, REAL_MIN_KM = 50;
+    /**
+     * The real range rests on the last REAL_KM of driving within REAL_MAX_AGE_MS and needs REAL_MIN_KM of it (owner,
+     * 2026-12-01: 200 km reached back months for a car driven little, into another season).
+     */
+    static final double REAL_KM = 100, REAL_MIN_KM = 30;
+    static final long REAL_MAX_AGE_MS = 30L * 86_400_000L;
 
     static final class Trip {
         final long start, end;
@@ -41,14 +45,21 @@ final class EnergyModel {
             this.ratedStart = ratedStart; this.ratedEnd = ratedEnd;
         }
 
-        /** Rated km used: the car's rated remaining range drop, else the SOC drop x {@code kmPer100Soc} / 100; NaN with neither. */
+        /**
+         * Rated km used: the SOC drop x the car's own rated km per SOC point ({@code kmPer100Soc}, fitted from its rated
+         * remaining range; SOC moves in 0.05 % steps, about 0.2 km), else the drop of that whole-km remaining range
+         * (±1 km at each end); NaN with neither. Owner, 2026-12-01: the whole-km drop alone put short trips far off.
+         */
         double ratedDrop(double kmPer100Soc) {
-            if (Double.isFinite(ratedStart) && Double.isFinite(ratedEnd)) return ratedStart - ratedEnd;
             if (kmPer100Soc > 0 && Double.isFinite(socStart) && Double.isFinite(socEnd)) return (socStart - socEnd) / 100 * kmPer100Soc;
+            if (Double.isFinite(ratedStart) && Double.isFinite(ratedEnd)) return ratedStart - ratedEnd;
             return Double.NaN;
         }
 
-        boolean ratedFromSoc() { return !(Double.isFinite(ratedStart) && Double.isFinite(ratedEnd)); }
+        /** The rated km used came from the whole-km remaining range (no fitted slope yet): shown with "≈". */
+        boolean ratedCoarse(double kmPer100Soc) {
+            return !(kmPer100Soc > 0 && Double.isFinite(socStart) && Double.isFinite(socEnd));
+        }
 
         /** km driven / rated km used; NaN under ACHIEVE_TRIP_KM or without a rated drop. */
         double achievement(double kmPer100Soc) {
@@ -62,7 +73,7 @@ final class EnergyModel {
         double netWh() { return usedWh - regenWh; }
 
         String csv() {
-            return String.format(Locale.ROOT, "%d,%d,%s,%s,%.0f,%.0f,%.0f,%.0f,%s,%s,%s,%s,%s,%s", start, end, n(odoStart, 0), n(odoEnd, 0),
+            return String.format(Locale.ROOT, "%d,%d,%s,%s,%.0f,%.0f,%.0f,%.0f,%s,%s,%s,%s,%s,%s", start, end, n(odoStart, 1), n(odoEnd, 1),
                     usedWh, regenWh, climateWh, thermWh, n(leftStart, 0), n(leftEnd, 0), n(socStart, 2), n(socEnd, 2),
                     n(ratedStart, 0), n(ratedEnd, 0));
         }
@@ -111,7 +122,7 @@ final class EnergyModel {
         double km, netWh, usedWh, regenWh, climateWh, parkHours, parkWh, parkSocDrop;
         /** Trips with a rated drop only: their km and the rated km they used. */
         double achieveKm, ratedKmUsed;
-        boolean parkEstimated, ratedFromSoc;
+        boolean parkEstimated, ratedCoarse;
         final List<Trip> trips = new ArrayList<>(); // overlapping the window, newest first
 
         /** kWh/100km while driving; NaN under DRIVE_MIN_KM. */
@@ -170,7 +181,7 @@ final class EnergyModel {
             if (Double.isFinite(drop)) {
                 s.achieveKm += f * t.km();
                 s.ratedKmUsed += f * drop;
-                s.ratedFromSoc |= t.ratedFromSoc();
+                s.ratedCoarse |= t.ratedCoarse(kmPer100Soc);
             }
             s.trips.add(t);
         }
@@ -186,6 +197,26 @@ final class EnergyModel {
         }
         if (!socKnown) s.parkSocDrop = Double.NaN;
         return s;
+    }
+
+    /** SOC points of driving the per-point energy rests on, newest first, and the least it needs. */
+    static final double FLOW_SOC_POINTS = 40, FLOW_SOC_MIN = 5;
+
+    /**
+     * Pack energy per SOC point over the newest drives: Σ (used − regen) / Σ SOC drop over trips that lost at least half a
+     * point, until FLOW_SOC_POINTS; NaN under FLOW_SOC_MIN. Measured where the energy leaves the pack, so it turns a
+     * SOC change into the energy that actually went (parking drain, a charge while the head unit slept).
+     */
+    static double whPerSoc(List<Trip> trips) {
+        double wh = 0, points = 0;
+        for (int i = trips.size() - 1; i >= 0 && points < FLOW_SOC_POINTS; i--) {
+            Trip t = trips.get(i);
+            double drop = t.socStart - t.socEnd;
+            if (!(drop >= 0.5) || !(t.netWh() > 0)) continue;
+            wh += t.netWh();
+            points += drop;
+        }
+        return points >= FLOW_SOC_MIN ? wh / points : Double.NaN;
     }
 
     /** Trips and parks after {@link #mergeShortStops}. */
@@ -239,10 +270,11 @@ final class EnergyModel {
     }
 
     /** Driving consumption over the last REAL_KM, newest trips first (short trips included: the km carries them). */
-    static Recent recent(List<Trip> trips) {
+    static Recent recent(List<Trip> trips, long now) {
         double km = 0, wh = 0;
         for (int i = trips.size() - 1; i >= 0 && km < REAL_KM; i--) {
             Trip t = trips.get(i);
+            if (now - t.end > REAL_MAX_AGE_MS) break;
             km += t.km();
             wh += t.netWh();
         }

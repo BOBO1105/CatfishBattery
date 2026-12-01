@@ -139,9 +139,38 @@ public class EnergyLedgerTest {
         l.sample(s(t, P, 0, 10, 0.2, 26_220, 60.85, false));
         l.sample(s(t += 8 * 3_600_000L, P, 0, 10, 0.2, 25_820, 59.9, false)); // overnight: 400 Wh gone
         EnergyModel.Park p = l.parks().get(0);
+        // no energy per SOC point measured yet: the BMS's available energy, which the cooling pack also moves: marked
         assertEquals(400, p.offlineWh, 0);
         assertEquals(8 * 3_600_000L, p.parkedMs, 1);
+        assertTrue(p.estimated);
+    }
+
+    @Test public void theHeadUnitOffTimeIsTheSocDropOnceTheEnergyPerPointIsKnown() {
+        VehicleProfile.setMeasuredWhPerSoc(390);
+        EnergyLedger l = new EnergyLedger(dir);
+        long t = 1_000_000;
+        l.sample(s(t, P, 0, 10, 0.2, 26_220, 60.85, false));
+        // overnight in the cold: the available energy fell 600 Wh, the SOC 0.95 points
+        l.sample(s(t += 8 * 3_600_000L, P, 0, 10, 0.2, 25_620, 59.9, false));
+        EnergyModel.Park p = l.parks().get(0);
+        assertEquals(0.95 * 390, p.offlineWh, 0.01);
         assertTrue(!p.estimated);
+    }
+
+    @Test public void dataLostMidDriveDoesNotEndTheTrip() {
+        VehicleProfile.setMeasuredWhPerSoc(400);
+        EnergyLedger l = new EnergyLedger(dir);
+        long t = 1_000_000;
+        for (int i = 1; i <= 12; i++) l.sample(s(t += 10_000, D, 50, 100 + i * 0.14, 10, N, 80 - i * 0.03, false));
+        // 3 min without data (an app restart) while the car went on about 2.5 km and half a SOC point
+        t += 180_000;
+        for (int i = 1; i <= 12; i++) l.sample(s(t += 10_000, D, 50, 104.2 + i * 0.14, 10, N, 79.14 - i * 0.03, false));
+        assertEquals(1, l.trips().size());
+        assertTrue(l.parks().isEmpty());
+        EnergyModel.Trip trip = l.trips().get(0);
+        assertEquals(105.88 - 100.14, trip.km(), 1e-6);
+        // 11 + 11 steps at 10 kW (the first sample after the gap has no step), plus the gap: (79.64 - 79.11) x 400 Wh
+        assertEquals(22 * 10 * 10 / 3.6 + 0.53 * 400, trip.usedWh, 0.5);
     }
 
     @Test public void withoutTheBmsTheOfflineDropComesFromTheSoc() {
@@ -171,14 +200,19 @@ public class EnergyLedgerTest {
         assertEquals(7, again.trips().get(0).km(), 0);
     }
 
-    @Test public void theRealRangeUsesTheLast200km() {
-        EnergyModel.Trip old = new EnergyModel.Trip(0, 1, 0, 300, 60_000, 0, 0, 0, N, N, N, N);   // 20 kWh/100km
-        EnergyModel.Trip last = new EnergyModel.Trip(2, 3, 300, 500, 26_000, 0, 0, 0, N, N, N, N); // 13 kWh/100km
-        EnergyModel.Recent r = EnergyModel.recent(java.util.Arrays.asList(old, last));
-        assertEquals(130, r.whPerKm, 0.01);
-        assertEquals(200, r.km, 0);
+    @Test public void theRealRangeUsesTheLast100kmOfTheLast30Days() {
+        long day = 86_400_000L, now = 100 * day;
+        EnergyModel.Trip old = new EnergyModel.Trip(now - 3 * day, now - 3 * day + 1, 0, 300, 60_000, 0, 0, 0, N, N, N, N); // 20
+        EnergyModel.Trip last = new EnergyModel.Trip(now - day, now - day + 1, 300, 400, 13_000, 0, 0, 0, N, N, N, N);       // 13
+        EnergyModel.Recent r = EnergyModel.recent(java.util.Arrays.asList(old, last), now);
+        assertEquals(130, r.whPerKm, 0.01); // the newest 100 km are enough
+        assertEquals(100, r.km, 0);
         assertTrue(r.enough());
-        assertTrue(!EnergyModel.recent(java.util.Collections.singletonList(
-                new EnergyModel.Trip(0, 1, 0, 30, 4_000, 0, 0, 0, N, N, N, N))).enough());
+        // a drive older than 30 days does not count, however little was driven since
+        EnergyModel.Trip months = new EnergyModel.Trip(now - 60 * day, now - 60 * day + 1, 0, 300, 30_000, 0, 0, 0, N, N, N, N);
+        EnergyModel.Trip shortRecent = new EnergyModel.Trip(now - day, now - day + 1, 300, 320, 3_000, 0, 0, 0, N, N, N, N);
+        EnergyModel.Recent few = EnergyModel.recent(java.util.Arrays.asList(months, shortRecent), now);
+        assertEquals(20, few.km, 0);
+        assertTrue(!few.enough()); // under 30 km
     }
 }

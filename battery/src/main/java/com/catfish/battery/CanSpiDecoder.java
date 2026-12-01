@@ -29,6 +29,11 @@ final class CanSpiDecoder {
     // PERF_ODOMETER 49316.0, 2026-12-01. The VHAL value never reaches the app's stream on the Galaxy E5.
     static final int BUS_ZCU1 = 0;
     static final Signal ODOMETER = new Signal("BkpOfDstTrvld", BUS_ZCU1, 0x160, 223, 21, false, 1, 0, "km");
+    // the same odometer in 0.1 km (owner's car, 2026-12-01 14:05: both 49316.9 km against 49316 above). Forwarded only in
+    // some car states (missing from the 09:53 snapshot), so the 1 km one stays as the fallback.
+    static final int BUS_ZCU2 = 1, BUS_CONNECTIVITY = 3;
+    static final Signal ODOMETER_TOT = new Signal("TotDstTrvld", BUS_ZCU2, 0x103, 136, 25, false, 0.1, 0, "km");
+    static final Signal ODOMETER_HIRES = new Signal("BkpOfDstTrvldHiResl", BUS_CONNECTIVITY, 0x3C0, 79, 25, false, 0.1, 0, "km");
     static final Signal HV_BATT_SOC_LIM_MIN = new Signal("HvBattSocLimMin", 0x293, 2, 11, false, 0.05, 0, "%");
     static final Signal HV_BATT_SOC_LIM_MAX = new Signal("HvBattSocLimMax", 0x293, 18, 11, false, 0.05, 0, "%");
     static final Signal HV_BATT_EGY_AVL_CHRG = new Signal("HvBattEgyAvlChrg1", 0x298, 52, 13, false, 20, 0, "Wh");

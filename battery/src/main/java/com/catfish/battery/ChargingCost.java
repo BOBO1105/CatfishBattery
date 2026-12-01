@@ -3,7 +3,6 @@ package com.catfish.battery;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.util.Calendar;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -109,21 +108,45 @@ final class ChargingCost {
         return c != null ? c : defaultCharger(false);
     }
 
-    /** TOU the way Thai utilities bill it: weekdays 09:00-22:00 on-peak; nights and weekends off-peak. */
-    boolean offPeakAt(long ts) {
-        Calendar c = Calendar.getInstance(tz);
-        c.setTimeInMillis(ts);
-        int h = c.get(Calendar.HOUR_OF_DAY), w = c.get(Calendar.DAY_OF_WEEK);
-        return w == Calendar.SUNDAY || w == Calendar.SATURDAY || h < 9 || h >= 22;
+    /** The Thai rule this app started with (weekdays 09:00-22:00 on-peak), for a charger without its own hours. */
+    boolean offPeakAt(long ts) { return offPeakAt(ts, null); }
+
+    /**
+     * Off-peak at {@code ts} for {@code charger}: inside its off-peak hours (offStart..offEnd, local whole hours, across
+     * midnight when start > end) or on a weekend when weekendOff. A charger without hours uses its currency's default.
+     */
+    boolean offPeakAt(long ts, JSONObject charger) {
+        int[] def = BatterySettings.offPeakDefault(settings == null ? "THB" : settings.optString("currency", "THB"));
+        int a = charger == null ? def[0] : charger.optInt("offStart", def[0]), b = charger == null ? def[1] : charger.optInt("offEnd", def[1]);
+        boolean weekends = charger == null ? def[2] == 1 : charger.has("weekendOff") ? charger.optBoolean("weekendOff") : def[2] == 1;
+        long local = ts + tz.getOffset(ts);
+        int minute = (int) Math.floorMod(local, 86_400_000L) / 60_000, h = minute / 60;
+        int dow = (int) Math.floorMod(Math.floorDiv(local, 86_400_000L) + 4, 7); // 1970-01-01 was a Thursday; 0 = Sunday
+        if (weekends && (dow == 0 || dow == 6)) return true;
+        if (a == b) return true;
+        return a < b ? h >= a && h < b : h >= a || h < b;
     }
 
-    /** A parked charge has no known time and counts as off-peak; public holidays are not known. */
+    /** Steps the TOU split walks a charge in. */
+    static final long TOU_STEP_MS = 5 * 60_000L;
+
+    /**
+     * The charger's price for a charge: the flat price, or for TOU the off-peak and on-peak prices weighted by the share
+     * of the charge's time in each (owner, 2026-12-01: the middle of the charge alone priced it all). Power is taken as
+     * steady across the charge. A parked charge has no known time and counts as off-peak; public holidays are not known.
+     */
     Double rateOf(JSONObject charger, JSONObject session) {
         if (charger == null) return null;
         if (!charger.optBoolean("tou")) return charger.optDouble("price", 0);
-        boolean off = session == null || session.optBoolean("parked")
-                || offPeakAt((session.optLong("start") + session.optLong("end")) / 2);
-        return charger.optDouble(off ? "offPeak" : "peak", 0);
+        double off = charger.optDouble("offPeak", 0), peak = charger.optDouble("peak", 0);
+        if (session == null || session.optBoolean("parked")) return off;
+        long a = session.optLong("start"), b = session.optLong("end");
+        if (b <= a) return offPeakAt(a, charger) ? off : peak;
+        int steps = 0, offSteps = 0;
+        for (long t = a + TOU_STEP_MS / 2; t < b; t += TOU_STEP_MS, steps++) if (offPeakAt(t, charger)) offSteps++;
+        if (steps == 0) return offPeakAt((a + b) / 2, charger) ? off : peak;
+        double share = (double) offSteps / steps;
+        return share * off + (1 - share) * peak;
     }
 
     /** An estimate of what a charge cost: the kWh the pack took, grossed up by the charging loss, at its charger's rate. */
@@ -147,10 +170,16 @@ final class ChargingCost {
         return kwh / (1 - lossFor(false) / 100) * r;
     }
 
-    /** What a charge put in: the car's own pack energy figure, else the pack power the app added up. */
+    /**
+     * What a charge put into the pack: the pack power the app added up while it watched the charge (steady charging
+     * power, read every second), else, for a charge the head unit slept through, the change it found on waking.
+     * Owner's DC charge, 2026-12-01: 17.81 kWh added up against 16.98 from the BMS's available energy, which the warm
+     * pack moves.
+     */
     static Double kwhOf(JSONObject s) {
-        Double added = num(s, "kwhAdded");
-        return added != null ? added : num(s, "kwhIn");
+        Double in = num(s, "kwhIn"), added = num(s, "kwhAdded");
+        if (in != null && in > 0.1 && !s.optBoolean("parked")) return in;
+        return added != null ? added : in;
     }
 
     /** A finite number, or null for missing / JSON null / NaN. */

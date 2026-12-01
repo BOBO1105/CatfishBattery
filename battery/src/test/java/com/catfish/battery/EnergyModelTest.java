@@ -60,32 +60,48 @@ public class EnergyModelTest {
     }
 
     @Test public void rangeAchievementIsKmOverTheRatedRangeUsed() {
-        // 36 km while the car's rated remaining range fell 40 km: 90 %
+        // the SOC drop x the car's rated km per SOC point first: 10 points x 4.4 km = 44 km for 36 km driven
         EnergyModel.Trip t = new EnergyModel.Trip(0, H, 0, 36, 5_000, 0, 0, 0, N, N, 60, 50, 269, 229);
+        assertEquals(36d / 44, t.achievement(440), 1e-9);
+        assertTrue(!t.ratedCoarse(440));
+        // no fitted slope yet: the car's whole-km rated remaining range, 40 km, marked coarse
         assertEquals(0.9, t.achievement(0), 1e-9);
-        assertTrue(!t.ratedFromSoc());
-        // without the signal: the SOC drop x the estimated rated km per SOC point, 10 % x 440 = 44 km
+        assertTrue(t.ratedCoarse(0));
+        // short trips get the fine drop: 3.4 km on 0.85 SOC points (3.74 km) is 91 %, under 10 km still not shown per trip
+        EnergyModel.Trip shortOne = new EnergyModel.Trip(0, H, 100.0, 103.4, 500, 0, 0, 0, N, N, 60, 59.15, 269, 266);
+        assertEquals(3.74, shortOne.ratedDrop(440), 1e-9);
+        assertTrue(Double.isNaN(shortOne.achievement(440)));
         EnergyModel.Trip soc = new EnergyModel.Trip(H, 2 * H, 36, 69, 5_000, 0, 0, 0, N, N, 50, 40);
         assertEquals(33d / 44, soc.achievement(440), 1e-9);
-        assertTrue(soc.ratedFromSoc());
-        assertTrue(Double.isNaN(soc.achievement(0))); // and neither: none
-        assertTrue(Double.isNaN(new EnergyModel.Trip(0, H, 0, 8, 0, 0, 0, 0, N, N, 60, 58, 269, 260).achievement(0))); // under 10 km
-        // the window: (36 + 33) km / (40 + 44) km, marked as partly from the SOC
+        assertTrue(Double.isNaN(soc.achievement(0))); // no slope and no rated range: none
+        // the window: (36 + 33) km / (44 + 44) km, both fine
         EnergyModel.Summary s = EnergyModel.summarize(Arrays.asList(t, soc), Collections.emptyList(), 0, 3 * H, 440);
-        assertEquals(69d / 84, s.achievement(), 1e-9);
-        assertTrue(s.ratedFromSoc);
-        // a trip with no rated drop counts on neither side
+        assertEquals(69d / 88, s.achievement(), 1e-9);
+        assertTrue(!s.ratedCoarse);
+        // without a slope only the trip with the car's rated range counts, coarse
         EnergyModel.Summary none = EnergyModel.summarize(Arrays.asList(t, soc), Collections.emptyList(), 0, 3 * H, 0);
         assertEquals(0.9, none.achievement(), 1e-9);
-        assertTrue(!none.ratedFromSoc);
+        assertTrue(none.ratedCoarse);
         assertTrue(Double.isNaN(EnergyModel.summarize(Collections.singletonList(soc), Collections.emptyList(), 0, 3 * H, 0).achievement()));
+    }
+
+    @Test public void theOdometerKeepsItsTenthAndEnergyPerSocPointComesFromDrives() {
+        EnergyModel.Trip t = EnergyModel.Trip.parse(new EnergyModel.Trip(1, 2, 49316.9, 49320.3, 600, 100, 0, 0, N, N, 90, 89, N, N).csv());
+        assertEquals(3.4, t.km(), 1e-9);
+        // 2 trips: (1500 + 900) Wh net over (4 + 2) points = 400 Wh per point; under 5 points: none
+        java.util.List<EnergyModel.Trip> trips = Arrays.asList(
+                new EnergyModel.Trip(0, H, 0, 10, 1_700, 200, 0, 0, N, N, 94, 90),
+                new EnergyModel.Trip(2 * H, 3 * H, 10, 16, 1_000, 100, 0, 0, N, N, 90, 88),
+                new EnergyModel.Trip(4 * H, 5 * H, 16, 16.2, 30, 0, 0, 0, N, N, 88, 87.9)); // under half a point: left out
+        assertEquals(400, EnergyModel.whPerSoc(trips), 1e-9);
+        assertTrue(Double.isNaN(EnergyModel.whPerSoc(trips.subList(1, 3))));
     }
 
     @Test public void rangeViewsFollowTheCarAndTheMeasurement() {
         I18n.setZh(false);
         String[] v = new String[3], n = new String[3];
-        // dynamic mode on the car (2026-12-01): 231 km shown, 269 km rated-condition, 26.2 kWh left, 13 kWh/100km over 200 km
-        SchematicData.rangeViews(v, n, 2, 231, 269, 440, 26_220, 43_200, 130, 200);
+        // dynamic mode on the car (2026-12-01): 231 km shown, 269 km rated-condition, 26.2 kWh left, 13 kWh/100km over 100 km
+        SchematicData.rangeViews(v, n, 2, 231, 269, 440, 26_220, 43_200, 130, 100);
         assertEquals("269", v[SchematicData.RANGE_RATED_VIEW]);
         assertEquals("231", v[SchematicData.RANGE_DYNAMIC_VIEW]);
         assertEquals("202", v[SchematicData.RANGE_REAL_VIEW]);
@@ -96,7 +112,7 @@ public class EnergyModelTest {
         assertEquals("267", v[SchematicData.RANGE_RATED_VIEW]);
         assertEquals(UiFormat.MISSING, v[SchematicData.RANGE_DYNAMIC_VIEW]);
         assertEquals("Collecting", v[SchematicData.RANGE_REAL_VIEW]);
-        assertEquals("Driven 20 / 50 km", n[SchematicData.RANGE_REAL_VIEW]);
+        assertEquals("Driven 20 / 30 km", n[SchematicData.RANGE_REAL_VIEW]); // 30 km of the last 30 days
         // no rated-condition signal: rated range x energy left / window
         SchematicData.rangeViews(v, n, 2, 231, N, 440, 26_220, 43_200, N, 0);
         assertEquals("≈ 267", v[SchematicData.RANGE_RATED_VIEW]);

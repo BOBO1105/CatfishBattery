@@ -77,6 +77,51 @@ public class DataSheetTest {
         assertTrue(Double.isNaN(CanSpiDecoder.ODOMETER.value(new CanSpiDecoder.Snapshot(0, frames))));
     }
 
+    private static byte[] motorola(CanSpiDecoder.Signal s, long raw) {
+        byte[] frame = new byte[64];
+        int bit = s.startBit;
+        for (int i = s.length - 1; i >= 0; i--) {
+            if (((raw >> i) & 1) != 0) frame[bit / 8] |= (byte) (1 << (bit % 8));
+            bit = bit % 8 == 0 ? bit + 15 : bit - 1;
+        }
+        return frame;
+    }
+
+    @Test public void theFineOdometerReadsTenthsAndFallsBackFrameByFrame() {
+        // the owner's 49316.9 km (raw 493169), made up into zeroed frames on the buses the car forwards them on
+        List<CanSpiDecoder.Frame> frames = new ArrayList<>();
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_CONNECTIVITY, 0x3C0, motorola(CanSpiDecoder.ODOMETER_HIRES, 493169)));
+        assertEquals(49316.9, PackEnergy.hiResOdometer(new CanSpiDecoder.Snapshot(0, frames)), 1e-9);
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_ZCU2, 0x103, motorola(CanSpiDecoder.ODOMETER_TOT, 493170)));
+        assertEquals(49317.0, PackEnergy.hiResOdometer(new CanSpiDecoder.Snapshot(0, frames)), 1e-9); // TotDstTrvld first
+        frames.clear(); // neither frame forwarded in this car state: none, the 1 km value takes over
+        assertTrue(Double.isNaN(PackEnergy.hiResOdometer(new CanSpiDecoder.Snapshot(0, frames))));
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_ZCU2, 0x103, new byte[8])); // a short frame: not read
+        assertTrue(Double.isNaN(PackEnergy.hiResOdometer(new CanSpiDecoder.Snapshot(0, frames))));
+    }
+
+    @Test public void theNominalCellVoltageFollowsTheChemistry() {
+        VehicleProfile.reset();
+        assertEquals(49.56, VehicleProfile.nominalKwh(116, 133.5), 0.01); // LFP until shown otherwise
+        VehicleProfile.observeCellMax(3.65); // an LFP cell at full charge
+        assertEquals(3.2, VehicleProfile.nominalCellVolts(), 0);
+        VehicleProfile.observeCellMax(4.05);
+        assertEquals(3.65, VehicleProfile.nominalCellVolts(), 0);
+        assertEquals(116 * 133.5 * 3.65 / 1000, VehicleProfile.nominalKwh(116, 133.5), 1e-9);
+        VehicleProfile.reset();
+    }
+
+    @Test public void theUsableTrendUsesMildTemperaturesOnly() {
+        java.util.List<PackEnergy.Entry> rows = java.util.Arrays.asList(new PackEnergy.Entry(0, 43_300, 80, 22),
+                new PackEnergy.Entry(1, 41_000, 80, 2), new PackEnergy.Entry(2, 43_200, 80, Double.NaN));
+        double[][] m = HealthModel.mildOnly(rows, new double[] { 0, 10, 40 }, new double[] { 43.3, 41.0, 43.2 });
+        assertEquals(2, m[0].length); // the 2 °C morning is left out of the trend
+        assertEquals(40, m[0][1], 0);
+        PackEnergy.Entry back = PackEnergy.parse(PackEnergy.row(new PackEnergy.Entry(5, 43_340, 85.8, 17.4)));
+        assertEquals(17.4, back.tempC, 1e-9);
+        assertTrue(Double.isNaN(PackEnergy.parse("5,43340,85.8").tempC)); // a row from before 1.9.2
+    }
+
     @Test public void theRangeCardShowsEachViewsFullRangeNotTheEnergyLeft() {
         String[] values = {"269", "231", "Collecting"}, full = new String[3], notes = new String[3];
         double[] share = new double[3];
@@ -86,7 +131,7 @@ public class DataSheetTest {
         assertEquals("391 km", full[SchematicData.RANGE_DYNAMIC_VIEW]);
         assertEquals("The car's figure, charged to 100 %", notes[SchematicData.RANGE_DYNAMIC_VIEW]);
         assertEquals(UiFormat.MISSING, full[SchematicData.RANGE_REAL_VIEW]);
-        assertEquals("Needs 50 km of driving", notes[SchematicData.RANGE_REAL_VIEW]);
+        assertEquals("Needs 30 km of driving", notes[SchematicData.RANGE_REAL_VIEW]);
         assertTrue(Double.isNaN(share[SchematicData.RANGE_REAL_VIEW]));
         assertEquals(267, SchematicData.rangeNumber("\u2248 267"), 0);
     }

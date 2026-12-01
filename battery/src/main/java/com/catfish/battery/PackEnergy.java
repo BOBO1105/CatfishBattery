@@ -33,7 +33,7 @@ final class PackEnergy {
     static final long POLL_S = 60, MOVING_POLL_S = 15, FRESH_MS = 150_000L;
     /** At most one history row per 6 h: an app restart in the same park must not add a second point. */
     static final long MIN_GAP_MS = 6 * 3_600_000L;
-    private static final String HEADER = "ts,usable_wh,soc";
+    static final String HEADER = "ts,usable_wh,soc,temp_c";
     /** 13-bit raw x 20 Wh: all ones (8191) is the signal's invalid value. */
     private static final double INVALID_WH = 8191 * 20d;
 
@@ -54,16 +54,35 @@ final class PackEnergy {
     static final class Entry {
         final long ts;
         final double usableWh, soc;
+        /** Pack temperature when read (°C), NaN for rows from before 1.9.2: the window shrinks in the cold. */
+        final double tempC;
 
-        Entry(long ts, double usableWh, double soc) { this.ts = ts; this.usableWh = usableWh; this.soc = soc; }
+        Entry(long ts, double usableWh, double soc) { this(ts, usableWh, soc, Double.NaN); }
+
+        Entry(long ts, double usableWh, double soc, double tempC) {
+            this.ts = ts; this.usableWh = usableWh; this.soc = soc; this.tempC = tempC;
+        }
     }
 
     private static volatile Reading latest;
-    private static volatile double odometerKm = Double.NaN;
-    private static volatile long odometerAt;
+    private static volatile double odometerKm = Double.NaN, odometerHiKm = Double.NaN;
+    private static volatile long odometerAt, odometerHiAt;
 
     /** The odometer from CAN 0x160 (1 km steps) while fresh, else NaN. */
     static double odometerKm(long now) { return now - odometerAt <= FRESH_MS ? odometerKm : Double.NaN; }
+
+    /** The odometer in 0.1 km (CAN TotDstTrvld 0x103, else BkpOfDstTrvldHiResl 0x3C0) while fresh, else NaN. */
+    static double odometerHiResKm(long now) { return now - odometerHiAt <= FRESH_MS ? odometerHiKm : Double.NaN; }
+
+    /** The 0.1 km odometer in a snapshot: TotDstTrvld, else BkpOfDstTrvldHiResl; NaN when neither frame came. */
+    static double hiResOdometer(CanSpiDecoder.Snapshot snapshot) {
+        if (snapshot == null) return Double.NaN;
+        for (CanSpiDecoder.Signal s : new CanSpiDecoder.Signal[] { CanSpiDecoder.ODOMETER_TOT, CanSpiDecoder.ODOMETER_HIRES }) {
+            double v = s.value(snapshot);
+            if (v > 0 && v < 2_000_000) return Math.round(v * 10) / 10d;
+        }
+        return Double.NaN;
+    }
 
     private final File file;
     private final Supplier<Integer> gear;
@@ -142,6 +161,8 @@ final class PackEnergy {
         CanSpiDecoder.Snapshot snapshot = fetch.get();
         double odo = snapshot == null ? Double.NaN : CanSpiDecoder.ODOMETER.value(snapshot);
         if (odo > 0 && odo < 2_000_000) { odometerKm = odo; odometerAt = now; }
+        double hi = hiResOdometer(snapshot);
+        if (Double.isFinite(hi)) { odometerHiKm = hi; odometerHiAt = now; }
         double[] window = socWindow(snapshot);
         if (window != null) VehicleProfile.observeSocWindow(window[0], window[1]);
         Reading r = decode(snapshot, now);
@@ -156,7 +177,8 @@ final class PackEnergy {
             recordedThisPark = true;
             if (!shouldRecord(entries.isEmpty() ? null : entries.get(entries.size() - 1), now)) return;
             Double s = soc.get();
-            append(new Entry(now, active.usableWh(), s == null ? Double.NaN : s));
+            double t = snapshot == null ? Double.NaN : CanSpiDecoder.HV_BATT_T_AVG.value(snapshot);
+            append(new Entry(now, active.usableWh(), s == null ? Double.NaN : s, t > -40 && t < 80 ? t : Double.NaN));
         }
     }
 
@@ -177,7 +199,8 @@ final class PackEnergy {
     }
 
     static String row(Entry e) {
-        return String.format(Locale.ROOT, "%d,%.0f,%s", e.ts, e.usableWh, Double.isNaN(e.soc) ? "" : String.format(Locale.ROOT, "%.1f", e.soc));
+        return String.format(Locale.ROOT, "%d,%.0f,%s,%s", e.ts, e.usableWh, Double.isNaN(e.soc) ? "" : String.format(Locale.ROOT, "%.1f", e.soc),
+                Double.isNaN(e.tempC) ? "" : String.format(Locale.ROOT, "%.1f", e.tempC));
     }
 
     static Entry parse(String line) {
@@ -185,7 +208,8 @@ final class PackEnergy {
         if (parts.length < 2) return null;
         try {
             double soc = parts.length > 2 && !parts[2].trim().isEmpty() ? Double.parseDouble(parts[2].trim()) : Double.NaN;
-            return new Entry(Long.parseLong(parts[0].trim()), Double.parseDouble(parts[1].trim()), soc);
+            double temp = parts.length > 3 && !parts[3].trim().isEmpty() ? Double.parseDouble(parts[3].trim()) : Double.NaN;
+            return new Entry(Long.parseLong(parts[0].trim()), Double.parseDouble(parts[1].trim()), soc, temp);
         } catch (NumberFormatException header) {
             return null;
         }

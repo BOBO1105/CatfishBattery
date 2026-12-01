@@ -183,7 +183,7 @@ final class SchematicData {
      * The three range views. Rated: the car's rated-condition remaining range (DstEstimdToEmptyForDrvgElecPred), else
      * RANGE_REMAINING in rated mode, else the rated range x energy left / usable window ("≈"). Dynamic: RANGE_REMAINING
      * unless the car shows rated (it then gives no dynamic figure). Real: energy left / the app's measured driving
-     * consumption over the last 200 km; "collecting" under 50 km. Values are bare numbers ("231") or a word / "—".
+     * consumption over the last 100 km within 30 days; "collecting" under 30 km. Values are bare numbers ("231") or a word / "—".
      * The car's own figures need no note (the tab names them); a note says only how an estimate was made or why not.
      */
     static void rangeViews(String[] values,String[] notes,double mode,double km,double ratedRemain,double ratedKm,
@@ -238,7 +238,7 @@ final class SchematicData {
         for (int i = 0; i < 3; i++) {
             boolean known = Double.isFinite(km[i]) && km[i] > 0;
             full[i] = known ? (i == RANGE_REAL_VIEW ? "\u2248 " : "") + UiFormat.fixed(km[i],0," km") : UiFormat.MISSING;
-            notes[i] = known ? how[i] : I18n.t(i == RANGE_REAL_VIEW ? "Needs 50 km of driving" : "The car does not report it yet");
+            notes[i] = known ? how[i] : i == RANGE_REAL_VIEW ? I18n.f("Needs %d km of driving",(int) EnergyModel.REAL_MIN_KM) : I18n.t("The car does not report it yet");
             double now = rangeNumber(values[i]);
             share[i] = known && Double.isFinite(now) ? Math.max(0,Math.min(1,now / km[i])) : Double.NaN;
         }

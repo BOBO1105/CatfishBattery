@@ -661,6 +661,7 @@ final class SettingsPage extends FrameLayout {
         row.addView(single, cell(2f, gap));
         row.addView(off, cell(1f, gap));
         row.addView(peak, cell(1f, gap));
+        LinearLayout hours = offPeakHours(c);
         Runnable touShown = () -> {
             ChargingUi.set(tou, (c.tou ? "☑" : "☐") + "  " + I18n.t("TOU"));
             tou.setTextColor(c.tou ? ui.accent2 : ui.muted);
@@ -668,6 +669,7 @@ final class SettingsPage extends FrameLayout {
             single.setVisibility(c.tou ? GONE : VISIBLE);
             off.setVisibility(c.tou ? VISIBLE : GONE);
             peak.setVisibility(c.tou ? VISIBLE : GONE);
+            hours.setVisibility(c.tou ? VISIBLE : GONE);
         };
         touShown.run();
         tou.setOnClickListener(v -> { c.tou = !c.tou; touShown.run(); changed(); });
@@ -694,7 +696,52 @@ final class SettingsPage extends FrameLayout {
         delLp.leftMargin = gap;
         row.addView(del, delLp);
         box.addView(row, ChargingUi.fillWidth());
+        box.addView(hours, ChargingUi.fillWidth());
         chargersBox.addView(box, ChargingUi.fillWidth());
+    }
+
+    /**
+     * A TOU charger's off-peak hours (owner, 2026-12-01: every charge was priced by the Thai rule): from / to in whole
+     * hours, across midnight when from is later, and weekends off-peak all day. Unset hours show the region's default.
+     */
+    private LinearLayout offPeakHours(SettingsForm.Charger c) {
+        int[] def = BatterySettings.offPeakDefault(form.currency);
+        if (c.offStart < 0) { c.offStart = def[0]; c.offEnd = def[1]; c.weekendOff = def[2] == 1; }
+        LinearLayout hours = ui.row();
+        hours.setPadding(0, ui.dp(12), 0, 0);
+        TextView label = ui.text(21, ui.muted, 600);
+        ChargingUi.set(label, "Off-peak hours");
+        hours.addView(label, gapRight(ChargingUi.wrap(), 16));
+        String[] names = new String[24];
+        for (int h = 0; h < 24; h++) names[h] = String.format(java.util.Locale.ROOT, "%02d:00", h);
+        hours.addView(spinner(names, c.offStart, i -> { c.offStart = i; changed(); }));
+        TextView dash = ui.text(24, ui.muted, 500);
+        dash.setText("\u2013");
+        dash.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+        hours.addView(dash);
+        hours.addView(spinner(names, c.offEnd, i -> { c.offEnd = i; changed(); }));
+        TextView weekends = ui.text(21, ui.muted, 700);
+        weekends.setGravity(Gravity.CENTER);
+        weekends.setPadding(ui.dp(18), 0, ui.dp(18), 0);
+        weekends.setClickable(true);
+        weekends.setFocusable(true);
+        Runnable shown = () -> {
+            ChargingUi.set(weekends, (c.weekendOff ? "☑" : "☐") + "  " + I18n.t("Weekends off-peak"));
+            weekends.setTextColor(c.weekendOff ? ui.accent2 : ui.muted);
+            weekends.setBackground(ui.box(c.weekendOff ? (ui.night ? 0x244CC9F0 : 0x1A2368C5) : 0,
+                    c.weekendOff ? ui.accent : ui.night ? 0x2E4CC9F0 : ui.panelEdge, 14));
+        };
+        shown.run();
+        weekends.setOnClickListener(v -> { c.weekendOff = !c.weekendOff; shown.run(); changed(); });
+        LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(76));
+        wl.leftMargin = ui.dp(18);
+        hours.addView(weekends, wl);
+        return hours;
+    }
+
+    private static LinearLayout.LayoutParams gapRight(LinearLayout.LayoutParams lp, int dp) {
+        lp.rightMargin = Math.round(dp * android.content.res.Resources.getSystem().getDisplayMetrics().density);
+        return lp;
     }
 
     /** A price box with the currency unit inside on the right and an optional caption above. */
@@ -749,7 +796,7 @@ final class SettingsPage extends FrameLayout {
 
         // the pack is read from the BMS, not chosen: cells (cell struct), Ah (HvBattCap), energy = cells x Ah x 3.2 V
         String summary = VehicleProfile.packSummary();
-        prow(vehicle, "Battery pack", "Reported by the BMS; nominal energy = cells × Ah × 3.2 V",
+        prow(vehicle, "Battery pack", "Reported by the BMS; nominal energy = cells × Ah × nominal cell voltage (3.2 V LFP, 3.65 V NMC)",
                 readOnly(summary.isEmpty() ? I18n.t("waiting for the BMS") : summary));
         // the BMS's own usable window (CAN 0x286 + 0x298) and SOH (0x293): ageing, reserve and temperature included
         PackEnergy.Reading bms = PackEnergy.latest();

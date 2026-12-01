@@ -53,7 +53,11 @@ final class BatterySettings {
                         .put("price", clamp(c.optDouble("price", 0), 0, PRICE_MAX))
                         .put("tou", c.optBoolean("tou", false))
                         .put("peak", clamp(c.optDouble("peak", 0), 0, PRICE_MAX))
-                        .put("offPeak", clamp(c.optDouble("offPeak", 0), 0, PRICE_MAX)));
+                        .put("offPeak", clamp(c.optDouble("offPeak", 0), 0, PRICE_MAX))
+                        // the charger's off-peak hours (whole hours, local time; start == end: all day); unset: the region's
+                        .put("offStart", hour(c, "offStart", offPeakDefault(out.optString("currency"))[0]))
+                        .put("offEnd", hour(c, "offEnd", offPeakDefault(out.optString("currency"))[1]))
+                        .put("weekendOff", c.has("weekendOff") ? c.optBoolean("weekendOff") : offPeakDefault(out.optString("currency"))[2] == 1));
             }
             if (chargers.length() == 0) {
                 ids.add("home");
@@ -132,6 +136,20 @@ final class BatterySettings {
                 if (!x.optString(k).equals(y.optString(k))) return true;
             return false;
         } catch (JSONException e) { return true; }
+    }
+
+    /**
+     * {off-peak start hour, end hour, weekends off-peak 1/0} a TOU charger gets when the driver set none (owner,
+     * 2026-12-01: every TOU charge was priced by the Thai rule): CNY 23:00-07:00, the common residential valley;
+     * every other currency the Thai utilities' rule this app started with, on-peak weekdays 09:00-22:00.
+     */
+    static int[] offPeakDefault(String currency) {
+        return "CNY".equals(currency) ? new int[] { 23, 7, 0 } : new int[] { 22, 9, 1 };
+    }
+
+    private static int hour(JSONObject c, String key, int fallback) {
+        double v = c.optDouble(key, Double.NaN);
+        return Double.isNaN(v) || v < 0 || v > 23 ? fallback : (int) Math.round(v);
     }
 
     /** NaN, infinities and anything outside [min, max] land on the nearest bound (NaN on min). */

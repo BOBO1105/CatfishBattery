@@ -387,3 +387,31 @@ Do not resolve signer mismatches by uninstalling or clearing data.
 - The owner's car ran a debug-signed build. It moved to the official key in place, data kept, through one APK signed
   with a v3 rotation (debug -> release, `--rotation-min-sdk-version 28`; the car is SDK 30); a plain release build
   then installed over it and the car now trusts only the official signer. Official APKs carry no lineage.
+
+## Precise distance, energy and prices (2026-12-01, 1.9.2)
+Owner: replace every worked-out figure that the car gives more precisely, keep the unconfirmed ones as they were.
+- Odometer in 0.1 km: CAN `TotDstTrvld` (0x103) / `BkpOfDstTrvldHiResl` (0x3C0), 49316.9 km against 49316 from
+  `PERF_ODOMETER` / 0x160 on the owner's car; EVCC's CAN source carries the second. Forwarded only in some car states,
+  so the 1 km values stay as fallback. trips.csv keeps the tenth.
+- Range achievement: rated km used = SOC drop (0.05 % steps) x the car's own rated km per SOC point (the fitted
+  slope of its rated remaining range); the whole-km remaining-range drop only before the fit exists ("≈").
+- Pack energy from the power read every second (cached voltage x current, no I/O), not from 10 s samples: on the
+  owner's drives 10 s samples put a trip 13-45 % off the BMS. Measured cost on the car: the whole process ~1 % CPU.
+- Energy per SOC point measured on drives (Σ net Wh / Σ SOC drop, 40 points) for SOC-based figures: parking drain
+  while the head unit sleeps, a charge it sleeps through, data lost mid-drive. The window / 100 (433 Wh) over-stated
+  it by ~15 %: the BMS's available energy also climbs as the pack warms. A head-unit-off gap is a charge when the SOC
+  rose 1 point; a gap with the odometer moving on (≤ 30 min) keeps the trip going. Totals include the drain and
+  charges of the sleeping hours.
+- A watched charge counts the energy added up into the pack (17.81 kWh on the owner's DC charge) before the BMS's
+  available-energy change (16.98, moved by the warm pack); the loss from typed charger kWh follows.
+- Real range: the last 100 km within 30 days, needs 30 km (was 200 km, any age, 50 km).
+- TOU: each charger has its off-peak hours (CNY default 23:00-07:00, others the original Thai rule); a charge is
+  priced by its time share in each, not by its middle.
+- Health: usable-energy rows keep the pack temperature; the trend uses 15-35 °C readings. Nominal energy uses 3.65 V
+  per cell once a cell is seen above 3.75 V (NMC), else 3.2 V (LFP).
+- Kept as they were (not confirmed): `TotSingleChrgEgy` (display only), `BattChrgnBalDurgDrvgRaw` (0 while parked),
+  the cluster's average consumptions (reference only).
+- Packs: E245 fleet logs show 116 x 133.5 Ah, 118 x 162.5 Ah and 134 x 162.5 Ah, all with 12 sensors; cells, Ah,
+  sensors, window and slope are read live, the drawing adapts (PackAdaptsTest 8-200 cells).
+- Verified: unit tests (335), release build, lint; installed on the car (data kept), pages checked. Not yet seen: a
+  drive recorded by 1.9.2. The new release key needs EVCC re-authorised once (Settings > Data connection).

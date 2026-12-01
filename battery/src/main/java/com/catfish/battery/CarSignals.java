@@ -16,7 +16,7 @@ import java.util.function.DoubleSupplier;
  *
  * Units checked on the Galaxy E5 (EVCC fleet log while driving, 2026-12-01): PERF_VEHICLE_SPEED is m/s although the
  * table calls it km/h (20.66 against 78 km/h on the cluster; PERF_VEHICLE_SPEED_DISPLAY 21.39 m/s = 77 km/h), so it is
- * x 3.6. PERF_ODOMETER is km in 1 km steps. GEAR_SELECTION / CURRENT_GEAR use the VehicleGear values (Park = 4, D = 8).
+ * x 3.6. PERF_ODOMETER is km in 1 km steps; CAN TotDstTrvld / BkpOfDstTrvldHiResl carry it in 0.1 km. GEAR_SELECTION / CURRENT_GEAR use the VehicleGear values (Park = 4, D = 8).
  *
  * The gear (owner's car and EVCC fleet logs, 2026-12-01): the Galaxy E5 never writes GEAR_SELECTION. car_service gives
  * it timestamp 0 and value 4 (Park), and all 129 E245 fleet snapshots hold 4, the 19 taken at up to 113 km/h too, while
@@ -94,7 +94,10 @@ final class CarSignals {
         put(Q.SPEED,
                 new Source("VHAL PERF_VEHICLE_SPEED (m/s)", () -> Math.abs(vhalFloat(PERF_VEHICLE_SPEED, 3.6))),
                 new Source("APVP VehSpdLgtA (m/s)", () -> Math.abs(apvp(ApvpBatteryStream.SPEED_MS, -100, 100) * 3.6)));
+        // 0.1 km first (owner, 2026-12-01: a 3-5 km trip measured in whole km was off by up to a third); the car's 1 km
+        // values (VHAL, CAN 0x160) only when the CAN frames carrying it are not forwarded in this car state
         put(Q.ODOMETER,
+                new Source("CAN TotDstTrvld / BkpOfDstTrvldHiResl (0.1 km)", () -> PackEnergy.odometerHiResKm(System.currentTimeMillis())),
                 new Source("VHAL PERF_ODOMETER", () -> Math.floor(vhalFloat(PERF_ODOMETER, 1))),
                 new Source("CAN 0x160 BkpOfDstTrvld", () -> PackEnergy.odometerKm(System.currentTimeMillis())));
         put(Q.RANGE_RATED, new Source("APVP DstEstimdToEmptyForDrvgElecPred", () -> apvp(ApvpBatteryStream.RATED_REMAIN, 0, 2000)));
@@ -165,6 +168,8 @@ final class CarSignals {
                 return s != null ? new Value(Math.abs(s.value * 3.6), s.displaySource()) : Value.NONE;
             }
             case ODOMETER: {
+                EvccApiChannel.Reading hi = EvccApiChannel.reading(EvccApiChannel.CAN_ODOMETER_HIRES, 1, 2_000_000);
+                if (hi != null) return new Value(Math.floor(hi.value * 10 + 1e-6) / 10, hi.displaySource());
                 EvccApiChannel.Reading o = EvccApiChannel.reading(PERF_ODOMETER, 0, 2_000_000);
                 if (o != null) return new Value(Math.floor(o.value), o.displaySource());
                 o = EvccApiChannel.reading(EvccApiChannel.CAN_ODOMETER, 1, 2_000_000);

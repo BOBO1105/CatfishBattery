@@ -62,9 +62,30 @@ final class VehicleProfile {
         return Model.GENERIC;
     }
 
-    /** Nominal kWh: cells x Ah x 3.2 V; NaN unless both are known. */
+    /** Nominal kWh: cells x Ah x the chemistry's nominal cell voltage; NaN unless both are known. */
     static double nominalKwh(int cells, double ah) {
-        return cells > 0 && Double.isFinite(ah) && ah > 0 ? cells * ah * CELL_V / 1000 : Double.NaN;
+        return cells > 0 && Double.isFinite(ah) && ah > 0 ? cells * ah * nominalCellVolts() / 1000 : Double.NaN;
+    }
+
+    /** A cell above this is no LFP (its charge limit is 3.65 V): the pack is an NMC one. */
+    static final double NMC_CELL_V = 3.75, NMC_NOMINAL_V = 3.65;
+    static final String KEY_CHEMISTRY = "packChemistry";
+    private static volatile boolean nmc;
+
+    /**
+     * The nominal cell voltage: 3.2 V (LFP, the Galaxy E5 and EX5) unless a cell was ever seen above NMC_CELL_V, then
+     * 3.65 V (NMC). Owner, 2026-12-01: the 3.2 V was fixed in the code, wrong for any NMC model added later.
+     */
+    static double nominalCellVolts() { return nmc ? NMC_NOMINAL_V : CELL_V; }
+
+    static boolean nmcPack() { return nmc; }
+
+    /** The highest cell now (V): one above NMC_CELL_V marks the pack NMC for good. */
+    static void observeCellMax(double volts) {
+        if (nmc || !(volts > NMC_CELL_V && volts < 4.5)) return;
+        nmc = true;
+        android.content.SharedPreferences p = store;
+        if (p != null) p.edit().putBoolean(KEY_CHEMISTRY, true).apply();
     }
 
     /** P1 P2 P3 P4 cell counts: the larger halves first, so 118 = 30 30 29 29 (the EX5 drawing) and 134 = 34 34 33 33. */
@@ -102,6 +123,7 @@ final class VehicleProfile {
         String[] w = window.split(",");
         if (w.length == 2) try { socMin = Double.parseDouble(w[0]); socMax = Double.parseDouble(w[1]); } catch (NumberFormatException ignored) { }
         rated.load(p.getString(KEY_RATED_POINTS, null));
+        nmc = p.getBoolean(KEY_CHEMISTRY, false);
     }
 
     static void save(android.content.Context context, String modelName) {
@@ -228,14 +250,32 @@ final class VehicleProfile {
     /** Rated km per 100 SOC points from the same estimate, for trips without the rated remaining range; NaN until then. */
     static double ratedKmPer100Soc() { return rated.kmPer100Soc(System.currentTimeMillis()); }
 
-    /** Nominal kWh from the BMS: cells x Ah x 3.2 V; NaN until both are reported. */
+    /** Nominal kWh from the BMS: cells x Ah x the nominal cell voltage (3.2 V LFP / 3.65 V NMC); NaN until both are reported. */
     static double energyKwh() { return nominalKwh(seenCells, seenAh); }
 
-    /** Usable Wh per SOC %: the BMS window / 100, for charges logged without the car's energy; NaN until known. */
+    /** Usable Wh per SOC %: the BMS window / 100, the level of the energy left at a SOC ("≈" energy left); NaN until known. */
     static double whPerSoc() {
         int wh = usableWh;
         return wh > 0 ? wh / 100d : Double.NaN;
     }
+
+    private static volatile double flowWhPerSoc = Double.NaN;
+
+    /**
+     * Energy that leaves the pack per SOC point, measured over recent drives (EnergyModel.whPerSoc), for SOC changes
+     * turned into energy (parking drain, a charge the head unit slept through); the window / 100 until measured. The
+     * window over-states a change: the BMS's available energy also climbs as the pack warms on a drive (owner's car,
+     * 2026-12-01: the energy left fell 363-373 Wh per point against 433 for the window).
+     */
+    static double whPerSocFlow() {
+        double f = flowWhPerSoc;
+        return Double.isFinite(f) ? f : whPerSoc();
+    }
+
+    static boolean whPerSocMeasured() { return Double.isFinite(flowWhPerSoc); }
+
+    /** From EnergyLedger after a trip; anything outside 100 .. 5000 Wh per point is not a pack and is dropped. */
+    static void setMeasuredWhPerSoc(double wh) { flowWhPerSoc = wh > 100 && wh < 5000 ? wh : Double.NaN; }
 
     /** "116 串 · 133.5 Ah · 标称 49.6 kWh" from what the BMS reported; "" before the first struct. */
     static String packSummary() {
@@ -265,6 +305,8 @@ final class VehicleProfile {
     static void reset() {
         model = Model.GENERIC; manualModel = null; store = null;
         seenCells = 0; seenSensors = 0; maxSensor = 0; usableWh = 0; socMin = Double.NaN; socMax = Double.NaN; ratedSavedAt = 0; ratedDirty = false; rated.load(null); seenAh = Double.NaN;
+        flowWhPerSoc = Double.NaN;
+        nmc = false;
     }
 
     private static String norm(String s) { return s == null ? "" : s.trim().toLowerCase(Locale.ROOT); }

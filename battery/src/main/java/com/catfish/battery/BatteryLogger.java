@@ -115,6 +115,31 @@ public final class BatteryLogger {
             Thread t = new Thread(r, "CFBatteryLog"); t.setDaemon(true); return t;
         });
         worker.scheduleAtFixedRate(this::tick, INTERVAL_MS, INTERVAL_MS, TimeUnit.MILLISECONDS);
+        // the pack's energy from one-second power readings (cached values, no I/O); the 10 s tick takes its deltas
+        worker.scheduleAtFixedRate(this::integrate, POWER_MS, POWER_MS, TimeUnit.MILLISECONDS);
+    }
+
+    static final long POWER_MS = 1000L;
+    final PowerIntegrator power = new PowerIntegrator();
+    private double[] lastPowerTotals;
+    private long lastPowerTs;
+
+    private void integrate() {
+        try { power.add(System.currentTimeMillis(), reader == null ? null : reader.packPowerKw()); }
+        catch (Throwable t) { Log.w(TAG, "Power integration failed", t); }
+    }
+
+    /**
+     * {out Wh, in Wh} of the pack since the last sample from the one-second integrator, or null when it covered less
+     * than half of the step (no live power, tests): the callers then fall back to the sample's own power x time.
+     */
+    private double[] energySince(long ts) {
+        double[] now = power.totals(), prev = lastPowerTotals;
+        long prevTs = lastPowerTs;
+        lastPowerTotals = now;
+        lastPowerTs = ts;
+        if (prev == null || ts <= prevTs || now[2] - prev[2] < 0.5 * (ts - prevTs)) return null;
+        return new double[] { now[0] - prev[0], now[1] - prev[1] };
     }
 
     public synchronized void stop() {
@@ -239,7 +264,9 @@ public final class BatteryLogger {
         charging = plug != null && chargingNow(amps, s.isgCurrentA);
         boolean idle = plug == null && (amps == null || amps >= CLOSE_AMPS);
         boolean parked = false;
+        double[] energy = live ? energySince(ts) : null;
         if (live) {
+            offlineTotals(s, ts);
             parked = parkedCharge(s, ts, plug);
             try { append(logFile(), LOG_HEADER, row(s, ts), ROTATE_BYTES); }
             catch (Throwable t) { Log.w(TAG, "Battery log write failed", t); }
@@ -253,16 +280,18 @@ public final class BatteryLogger {
                     VehicleProfile.observeRatedRemain(soc, CarSignals.value(CarSignals.Q.RANGE_RATED), ts);
                     l.sample(new EnergyLedger.Sample(ts, CarSignals.value(CarSignals.Q.GEAR), CarSignals.value(CarSignals.Q.SPEED),
                             CarSignals.value(CarSignals.Q.ODOMETER), unbox(s.battPowerKw), unbox(s.cabinThermW), unbox(s.battThermW),
-                            unbox(s.energyWh), soc, CarSignals.value(CarSignals.Q.RANGE_RATED), charging));
+                            unbox(s.energyWh), soc, CarSignals.value(CarSignals.Q.RANGE_RATED), charging)
+                            .withEnergy(energy == null ? Double.NaN : energy[0], energy == null ? Double.NaN : energy[1]));
                 } catch (RuntimeException e) { Log.w(TAG, "Energy ledger sample failed", e); }
             }
         }
         autoReset(ts);
-        addPower(ts, live ? s.battPowerKw : null, plug != null);
+        if (energy != null) { if (totals.addEnergy(ts, s.battPowerKw, energy[0], energy[1], plug != null)) saveTotals(); }
+        else addPower(ts, live ? s.battPowerKw : null, plug != null);
         if (charging) { chargeRun++; idleRun = 0; }
         else if (idle) { idleRun++; chargeRun = 0; }
         if (session == null && charging) session = new Session(ts, s.soc, s.energyWh);
-        if (session != null && charging) session.add(s, ts, plug);
+        if (session != null && charging) session.add(s, ts, plug, energy == null ? null : energy[1]);
         if (session != null && chargeRun >= OPEN_SAMPLES) session.confirmed = true;
         if (session != null && session.confirmed && charging && alertDue(session.socStart, s.soc, alertSoc, session.alerted)) {
             session.alerted = true;
@@ -309,6 +338,21 @@ public final class BatteryLogger {
     }
 
     /**
+     * The head unit slept since the last sample: what the pack lost (drain) or took (a charge it slept through) goes into
+     * the totals too, from the SOC change x the energy per point, so the totals are not only the awake hours.
+     */
+    private void offlineTotals(VehicleBatteryReader.Snapshot s, long ts) {
+        if (last == null || ts - (long) last[0] < PARKED_GAP_MS || s.soc == null || !Double.isFinite(last[1])) return;
+        double per = VehicleProfile.whPerSocFlow();
+        if (!(per > 0) || (long) last[0] < totals.sinceTs) return;
+        double wh = (last[1] - s.soc) * per;
+        if (wh > 0) totals.usedWh += wh;
+        else if (-wh >= PARKED_MIN_WH) totals.chargedWh += -wh;
+        else return;
+        saveTotals();
+    }
+
+    /**
      * The charge alert is due once per charge: when the SOC reaches the driver's mark, for a charge that began
      * below it (a top-up that starts above the mark says nothing). 0 is off.
      */
@@ -316,8 +360,13 @@ public final class BatteryLogger {
         return alertSoc > 0 && !alerted && socNow != null && socNow >= alertSoc && (socStart == null || socStart < alertSoc);
     }
 
-    /** What went into the pack: the car's own energy figure, else the SOC change; NaN when neither is known. */
+    /**
+     * What went into the pack across a span: the SOC change (coulomb counted) x the energy per point measured on drives
+     * when there is one, since the BMS's available energy also moves with the pack's temperature (a charge warms it);
+     * else the car's own energy figure; else the SOC change x the window / 100. NaN when nothing is known.
+     */
     static double addedWh(Double socStart, Double socEnd, Double whStart, Double whEnd) {
+        if (socStart != null && socEnd != null && VehicleProfile.whPerSocMeasured()) return (socEnd - socStart) * VehicleProfile.whPerSocFlow();
         if (whStart != null && whEnd != null) return whEnd - whStart;
         return socStart != null && socEnd != null ? (socEnd - socStart) * VehicleProfile.whPerSoc() : Double.NaN;
     }
@@ -632,6 +681,18 @@ public final class BatteryLogger {
             return moved;
         }
 
+        /**
+         * The integrator's energy for the step ending at {@code ts}: out to the loads, in from a charger (plugged) or
+         * regen. Keeps prevTs / prevKw current so a later power-only step does not count this one again.
+         */
+        boolean addEnergy(long ts, Double kw, double outWh, double inWh, boolean plugged) {
+            usedWh += Math.max(0, outWh);
+            if (plugged) chargedWh += Math.max(0, inWh); else regenWh += Math.max(0, inWh);
+            prevTs = ts;
+            prevKw = kw == null ? Double.NaN : kw;
+            return outWh > 0 || inWh > 0;
+        }
+
         void reset(long now) {
             sinceTs = now;
             usedWh = chargedWh = regenWh = 0d;
@@ -685,7 +746,10 @@ public final class BatteryLogger {
             this.startTs = startTs; this.socStart = soc; this.socEnd = soc; this.whStart = wh; this.whEnd = wh; this.endTs = startTs;
         }
 
-        void add(VehicleBatteryReader.Snapshot s, long ts, String plug) {
+        void add(VehicleBatteryReader.Snapshot s, long ts, String plug) { add(s, ts, plug, null); }
+
+        /** {@code inWh}: the one-second integrator's energy into the pack for this step, or null to use the 10 s power. */
+        void add(VehicleBatteryReader.Snapshot s, long ts, String plug, Double inWh) {
             samples++;
             endTs = ts;
             if (s.soc != null) socEnd = s.soc;
@@ -693,11 +757,10 @@ public final class BatteryLogger {
             if (type == null || "dc".equals(plug)) type = plug;
             Double power = s.battPowerKw;
             kwNow = power;
-            if (power != null && power < 0d) {
-                peakKw = Double.isNaN(peakKw) ? -power : Math.max(peakKw, -power);
-                if (prevPower != null && prevPower < 0d && ts > prevTs && ts - prevTs <= TOTALS_MAX_GAP_MS)
-                    kwhIn += (-prevPower - power) / 2d * ((ts - prevTs) / 3600000d);
-            }
+            if (power != null && power < 0d) peakKw = Double.isNaN(peakKw) ? -power : Math.max(peakKw, -power);
+            if (inWh != null) kwhIn += inWh / 1000d;
+            else if (power != null && power < 0d && prevPower != null && prevPower < 0d && ts > prevTs && ts - prevTs <= TOTALS_MAX_GAP_MS)
+                kwhIn += (-prevPower - power) / 2d * ((ts - prevTs) / 3600000d);
             if (s.batteryTempC != null) maxTempC = Double.isNaN(maxTempC) ? s.batteryTempC : Math.max(maxTempC, s.batteryTempC);
             prevPower = power;
             prevTs = ts;

@@ -136,7 +136,7 @@ final class BatteryDataHub {
         long updated = r == null ? 0L : r.lastUpdatedMs();
         json = json.substring(0, json.length() - 1) + ",\"lastUpdatedMs\":" + updated + "}";
         if (l != null) json = json.substring(0, json.length() - 1) + ",\"totals\":" + l.totalsJson() + "}";
-        // driving consumption over the last 200 km, for the range card's "real" range
+        // driving consumption over the last 100 km within 30 days, for the range card's "real" range
         EnergyModel.Recent use = EnergyLedger.recent();
         json = json.substring(0, json.length() - 1) + ",\"energyUse\":{\"whPerKm\":" + (Double.isFinite(use.whPerKm) ? Math.round(use.whPerKm * 10) / 10d : "null")
                 + ",\"km\":" + Math.round(use.km) + "}}";

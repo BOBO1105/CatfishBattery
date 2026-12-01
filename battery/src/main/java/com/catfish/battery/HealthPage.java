@@ -235,10 +235,13 @@ final class HealthPage extends FrameLayout {
             y[i] = rows.get(i).usableWh / 1000d;
         }
         TimeZone zone = TimeZone.getDefault();
-        // like the SOH charts: a trend only once the readings span HealthModel.MIN_DAYS
-        boolean enough = n >= 2 && x[n - 1] >= HealthModel.MIN_DAYS;
-        byUsable.setNote(enough ? "" : I18n.f("rough until %d days of readings (%d so far)", HealthModel.MIN_DAYS, n == 0 ? 0 : (int) x[n - 1] + 1));
-        byUsable.setData(x, y, enough ? HealthModel.fit(x, y) : null,
+        // like the SOH charts: a trend only once the readings span HealthModel.MIN_DAYS; and only through readings taken
+        // at a mild pack temperature (or before temperatures were kept), since the window shrinks in the cold
+        double[][] mild = HealthModel.mildOnly(rows, x, y);
+        boolean enough = mild[0].length >= 2 && mild[0][mild[0].length - 1] - mild[0][0] >= HealthModel.MIN_DAYS;
+        byUsable.setNote(enough ? I18n.t("trend from readings at 15-35 °C pack temperature")
+                : I18n.f("rough until %d days of readings (%d so far)", HealthModel.MIN_DAYS, n == 0 ? 0 : (int) x[n - 1] + 1));
+        byUsable.setData(x, y, enough ? HealthModel.fit(mild[0], mild[1]) : null,
                 n == 0 ? "" : UiFormat.date(rows.get(0).ts, zone), n == 0 ? "" : UiFormat.date(rows.get(n - 1).ts, zone));
         int live = VehicleProfile.usableWh();
         if (live > 0) ChargingUi.set(meta, meta.getText() + " · " + I18n.f("Usable %s (BMS)", UiFormat.fixed(live / 1000d, 1, " kWh")));

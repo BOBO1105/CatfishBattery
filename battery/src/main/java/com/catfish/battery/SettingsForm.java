@@ -25,6 +25,9 @@ final class SettingsForm {
         final String id;
         String name, price, offPeak, peak;
         boolean tou;
+        /** Off-peak hours (local, whole hours; -1 = the region's default) and whether weekends are off-peak all day. */
+        int offStart = -1, offEnd = -1;
+        boolean weekendOff;
         Charger(String id, String name, String price, boolean tou, String offPeak, String peak) {
             this.id = id;
             this.name = name;
@@ -55,8 +58,13 @@ final class SettingsForm {
         for (int i = 0; list != null && i < list.length(); i++) {
             JSONObject c = list.optJSONObject(i);
             if (c == null) continue;
-            f.chargers.add(new Charger(c.optString("id"), c.optString("name"), shown(c.optDouble("price", 0)),
-                    c.optBoolean("tou"), shown(c.optDouble("offPeak", 0)), shown(c.optDouble("peak", 0))));
+            Charger ch = new Charger(c.optString("id"), c.optString("name"), shown(c.optDouble("price", 0)),
+                    c.optBoolean("tou"), shown(c.optDouble("offPeak", 0)), shown(c.optDouble("peak", 0)));
+            int[] def = BatterySettings.offPeakDefault(f.currency);
+            ch.offStart = c.optInt("offStart", def[0]);
+            ch.offEnd = c.optInt("offEnd", def[1]);
+            ch.weekendOff = c.has("weekendOff") ? c.optBoolean("weekendOff") : def[2] == 1;
+            f.chargers.add(ch);
         }
         f.ac = s.optString("ac");
         f.dc = s.optString("dc");
@@ -77,8 +85,10 @@ final class SettingsForm {
         try {
             JSONArray list = new JSONArray();
             for (Charger c : chargers) {
-                list.put(new JSONObject().put("id", c.id).put("name", c.name.trim()).put("price", priceOf(c.price))
-                        .put("tou", c.tou).put("offPeak", priceOf(c.offPeak)).put("peak", priceOf(c.peak)));
+                JSONObject o = new JSONObject().put("id", c.id).put("name", c.name.trim()).put("price", priceOf(c.price))
+                        .put("tou", c.tou).put("offPeak", priceOf(c.offPeak)).put("peak", priceOf(c.peak));
+                if (c.offStart >= 0) o.put("offStart", c.offStart).put("offEnd", c.offEnd).put("weekendOff", c.weekendOff);
+                list.put(o);
             }
             return new JSONObject().put("currency", currency).put("chargers", list).put("ac", ac).put("dc", dc)
                     .put("lossAc", priceOf(lossAc)).put("lossDc", priceOf(lossDc)).put("budget", priceOf(budget))

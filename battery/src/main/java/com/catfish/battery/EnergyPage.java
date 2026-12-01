@@ -158,7 +158,7 @@ final class EnergyPage extends FrameLayout {
                 s.usedWh > 0 ? I18n.t("kWh") + (Double.isFinite(share) ? " · " + I18n.f("%.0f %% of the energy used", share * 100) : "") : "",
                 s.regenWh > 0);
         double achieved = s.achievement();
-        tile(4, Double.isFinite(achieved) ? (s.ratedFromSoc ? "≈ " : "") + UiFormat.fixed(achieved * 100, 0, " %") : I18n.t("Collecting"),
+        tile(4, Double.isFinite(achieved) ? (s.ratedCoarse ? "≈ " : "") + UiFormat.fixed(achieved * 100, 0, " %") : I18n.t("Collecting"),
                 Double.isFinite(achieved) ? I18n.f("%.0f km driven / %.0f km rated", s.achieveKm, s.ratedKmUsed)
                         : I18n.f("Collecting · %.1f / %.0f km", s.achieveKm, EnergyModel.DRIVE_MIN_KM), false);
 
@@ -180,12 +180,18 @@ final class EnergyPage extends FrameLayout {
             String speed = hours > 0 && km > 0 ? UiFormat.fixed(km / hours, 0, " km/h") : UiFormat.MISSING;
             String climate = t.usedWh > 0 ? UiFormat.fixed(100 * t.climateWh / t.usedWh, 0, " %") : UiFormat.MISSING;
             double a = t.achievement(kmPer100Soc);
-            String tripAchieved = Double.isFinite(a) ? (t.ratedFromSoc() ? "≈ " : "") + UiFormat.fixed(a * 100, 0, " %")
+            String tripAchieved = Double.isFinite(a) ? (t.ratedCoarse(kmPer100Soc) ? "≈ " : "") + UiFormat.fixed(a * 100, 0, " %")
                     : km < EnergyModel.ACHIEVE_TRIP_KM ? I18n.t("Too short") : UiFormat.MISSING;
             tripRows.addView(ui.divider(false));
             tripRows.addView(tripRow(new String[] { day.format(new Date(t.start)) + "–" + time.format(new Date(t.end)),
-                    UiFormat.fixed(km, 0, " km"), use, speed, UiFormat.fixed(t.regenWh / 1000, 2, " kWh"), climate, tripAchieved }, false));
+                    UiFormat.fixed(km, tenths(t) ? 1 : 0, " km"), use, speed, UiFormat.fixed(t.regenWh / 1000, 2, " kWh"), climate, tripAchieved }, false));
         }
+    }
+
+    /** A trip measured on the 0.1 km odometer (from 1.9.2) shows its tenth; older ones were whole km. */
+    static boolean tenths(EnergyModel.Trip t) {
+        return Double.isFinite(t.odoStart) && Double.isFinite(t.odoEnd)
+                && (Math.abs(t.odoStart - Math.rint(t.odoStart)) > 1e-6 || Math.abs(t.odoEnd - Math.rint(t.odoEnd)) > 1e-6);
     }
 
     private void tile(int i, String value, String sub, boolean good) {

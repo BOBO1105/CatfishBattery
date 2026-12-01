@@ -162,4 +162,18 @@ final class HealthModel {
         f.setTimeZone(zone);
         return f.format(new Date(ms));
     }
+
+    /** Pack temperatures the usable window is compared at: it shrinks in the cold and the BMS limits it when hot. */
+    static final double MILD_MIN_C = 15, MILD_MAX_C = 35;
+
+    /** {x, y} of the readings taken at MILD_MIN_C..MILD_MAX_C, or without a temperature (rows from before 1.9.2). */
+    static double[][] mildOnly(java.util.List<PackEnergy.Entry> rows, double[] x, double[] y) {
+        int n = 0;
+        for (PackEnergy.Entry e : rows) if (mild(e.tempC)) n++;
+        double[] mx = new double[n], my = new double[n];
+        for (int i = 0, k = 0; i < rows.size(); i++) if (mild(rows.get(i).tempC)) { mx[k] = x[i]; my[k] = y[i]; k++; }
+        return new double[][] { mx, my };
+    }
+
+    static boolean mild(double tempC) { return Double.isNaN(tempC) || tempC >= MILD_MIN_C && tempC <= MILD_MAX_C; }
 }

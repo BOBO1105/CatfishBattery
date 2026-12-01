@@ -94,7 +94,10 @@ final class DataSheet {
         double gear = sigV(sig, "GEAR");
         row("Gear", "挡位", Double.isFinite(gear) ? gearName((int) gear) : "", src(sig, "GEAR"), "VehicleGear: P = 4, R = 2, N = 1, D = 8", "车辆挡位枚举：P=4，R=2，N=1，D=8");
         row("Speed", "车速", f(sigV(sig, "SPEED"), 1, " km/h"), src(sig, "SPEED"), "The signal is m/s; x 3.6", "信号单位为 m/s，乘以 3.6 换算为 km/h");
-        row("Odometer", "总里程", f(sigV(sig, "ODOMETER"), 0, " km"), src(sig, "ODOMETER"), "1 km steps", "精度 1 km");
+        boolean fineOdo = src(sig, "ODOMETER").contains("Hi") || src(sig, "ODOMETER").contains("TotDst");
+        row("Odometer", "总里程", f(sigV(sig, "ODOMETER"), fineOdo ? 1 : 0, " km"), src(sig, "ODOMETER"),
+                "0.1 km from CAN TotDstTrvld / BkpOfDstTrvldHiResl when the car forwards them, else the 1 km value",
+                "车辆转发 CAN TotDstTrvld / BkpOfDstTrvldHiResl 时精度 0.1 km，否则用 1 km 精度的值");
 
         group("Charge level", "电量");
         double bmsSoc = sigV(sig, "SOC_BMS"), shown = sigV(sig, "SOC_DISPLAY");
@@ -111,7 +114,10 @@ final class DataSheet {
         group("Battery pack", "电池包");
         row("Cells in series", "串数", f(n(v, "seenCells"), 0, ""), "PA_HvBattCellUIInfo_Res frame 0", "Reported by the BMS", "BMS 上报");
         row("Capacity", "容量", f(n(v, "ah"), 1, " Ah"), "HvBattCap", "Reported by the BMS (rated, not aged)", "BMS 上报的额定容量，不含衰减");
-        row("Nominal energy", "标称电量", f(nominalKwh, 2, " kWh"), "", "Cells × capacity × 3.2 V (LFP nominal)", "串数 × 容量 × 3.2 V（磷酸铁锂标称电压）");
+        boolean nmc = VehicleProfile.nmcPack();
+        row("Nominal energy", "标称电量", f(nominalKwh, 2, " kWh"), "",
+                nmc ? "Cells × capacity × 3.65 V (NMC: a cell was seen above 3.75 V)" : "Cells × capacity × 3.2 V (LFP; no cell above 3.75 V seen)",
+                nmc ? "串数 × 容量 × 3.65 V（三元锂：曾出现高于 3.75 V 的单体）" : "串数 × 容量 × 3.2 V（磷酸铁锂：未出现高于 3.75 V 的单体）");
         row("Pack voltage", "电池包电压", f(volts, 1, " V"), "HvBattUDc", "Measured", "实测");
         row("Pack current", "电池包电流", f(amps, 1, " A"), "HvBattIDc1", "Positive = out of the pack", "正值为放电");
         row("Pack power", "电池包功率", f(volts * amps / 1000, 2, " kW"), "", "Voltage × current", "电压 × 电流");

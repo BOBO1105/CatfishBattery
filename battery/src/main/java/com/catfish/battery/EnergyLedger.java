@@ -27,6 +27,11 @@ final class EnergyLedger {
     static final String PARK_HEADER = "start_ts,end_ts,parked_ms,online_wh,offline_wh,estimated,soc_start,soc_end";
     /** A charge across a gap adds energy: more than this back in the pack means the gap was a charge, not parking. */
     static final double CHARGE_WH = 300;
+    /** A SOC rise this large across a gap is a charge; an at-rest SOC correction stays below it. */
+    static final double CHARGE_SOC = 1.0;
+    /** A gap this short with the odometer moving on was data lost mid-drive (app restart), not a park. */
+    static final long BRIDGE_MS = 30 * 60_000L;
+    static final double BRIDGE_KM = 0.3;
     private static final int KEEP = 2000; // rows kept in memory (years of driving); the files keep everything
     private static final double MOVING_KMH = CarSignals.MOVING_KMH;
     /** A stop this long ends the trip; a shorter one is part of it. Also how close history fragments get joined. */
@@ -49,6 +54,23 @@ final class EnergyLedger {
             this.ts = ts; this.gear = gear; this.speedKmh = speedKmh; this.odoKm = odoKm; this.powerKw = powerKw;
             this.cabinW = cabinW; this.thermW = thermW; this.leftWh = leftWh; this.soc = soc; this.ratedKm = ratedKm;
             this.charging = charging;
+        }
+
+        /** Pack energy out / in since the previous sample from the one-second integrator; NaN = use power x time. */
+        double outWh = Double.NaN, inWh = Double.NaN;
+
+        Sample withEnergy(double outWh, double inWh) {
+            this.outWh = outWh;
+            this.inWh = inWh;
+            return this;
+        }
+
+        /** {out, in} Wh for the step: the integrator's when it covered it, else this sample's power over {@code stepMs}. */
+        double[] energy(long stepMs) {
+            if (Double.isFinite(outWh) && Double.isFinite(inWh)) return new double[] { outWh, inWh };
+            if (!Double.isFinite(powerKw) || stepMs <= 0) return new double[] { 0, 0 };
+            double wh = powerKw * stepMs / 3600d;
+            return wh > 0 ? new double[] { wh, 0 } : new double[] { 0, -wh };
         }
     }
 
@@ -85,16 +107,23 @@ final class EnergyLedger {
     private OpenPark stop;
     private double stopRegen, stopClimate, stopTherm;
     private long lastTs;
-    private double lastLeft = Double.NaN, lastSoc = Double.NaN;
+    private double lastLeft = Double.NaN, lastSoc = Double.NaN, lastOdo = Double.NaN;
     private int sinceSave;
 
     EnergyLedger(File dir) {
         this.dir = dir;
         load();
         updateRecent();
+        calibrate();
     }
 
-    /** Driving consumption over the last 200 km (the real range), from closed and open trips. */
+    /** The energy per SOC point the drives show, for the SOC-based figures (VehicleProfile.whPerSocFlow). */
+    private void calibrate() {
+        double wh = EnergyModel.whPerSoc(trips);
+        if (Double.isFinite(wh)) VehicleProfile.setMeasuredWhPerSoc(wh);
+    }
+
+    /** Driving consumption over the last 100 km within 30 days (the real range), from closed and open trips. */
     static EnergyModel.Recent recent() { return recent; }
 
     File tripsFile() { return new File(dir, "trips.csv"); }
@@ -103,7 +132,7 @@ final class EnergyLedger {
 
     synchronized void sample(Sample s) {
         long dt = lastTs > 0 ? s.ts - lastTs : 0;
-        if (dt > GAP_MS) gap(s);
+        if (dt > GAP_MS) { if (bridges(s, dt)) bridge(s); else gap(s); }
         boolean known = Double.isFinite(s.gear) || Double.isFinite(s.speedKmh);
         boolean driving = !CarSignals.parked(s.gear) && Double.isFinite(s.gear) || s.speedKmh > MOVING_KMH;
         long step = dt > 0 && dt <= GAP_MS ? Math.min(dt, MAX_STEP_MS) : 0;
@@ -121,10 +150,9 @@ final class EnergyLedger {
             } else if (stop != null) {
                 foldStop(); // moving off within STOP_MS: the stop was part of the drive
             }
-            if (Double.isFinite(s.powerKw) && step > 0) {
-                double wh = s.powerKw * step / 3600d;
-                if (wh > 0) trip.used += wh; else trip.regen -= wh;
-            }
+            double[] e = s.energy(step);
+            trip.used += e[0];
+            trip.regen += e[1];
             if (Double.isFinite(s.cabinW)) trip.climate += s.cabinW * step / 3_600_000d;
             if (Double.isFinite(s.thermW)) trip.therm += s.thermW * step / 3_600_000d;
             trip.end = s.ts;
@@ -139,10 +167,9 @@ final class EnergyLedger {
                 stop.start = s.ts; stop.end = s.ts; stop.socStart = trip.socEnd; stop.socEnd = trip.socEnd;
                 stopRegen = stopClimate = stopTherm = 0;
             }
-            if (Double.isFinite(s.powerKw) && step > 0) {
-                double wh = s.powerKw * step / 3600d;
-                if (wh > 0) stop.online += wh; else stopRegen -= wh;
-            }
+            double[] e = s.energy(step);
+            stop.online += e[0];
+            stopRegen += e[1];
             if (Double.isFinite(s.cabinW)) stopClimate += s.cabinW * step / 3_600_000d;
             if (Double.isFinite(s.thermW)) stopTherm += s.thermW * step / 3_600_000d;
             stop.parkedMs += step;
@@ -151,7 +178,7 @@ final class EnergyLedger {
             if (stop.end - stop.start >= STOP_MS) closeTrip();
         } else {
             if (park == null) openPark(s.ts, s.soc);
-            if (Double.isFinite(s.powerKw) && s.powerKw > 0 && step > 0) park.online += s.powerKw * step / 3600d;
+            park.online += s.energy(step)[0];
             park.parkedMs += step;
             park.end = s.ts;
             if (Double.isFinite(s.soc)) park.socEnd = s.soc;
@@ -159,21 +186,45 @@ final class EnergyLedger {
         lastTs = s.ts;
         if (Double.isFinite(s.leftWh)) lastLeft = s.leftWh;
         if (Double.isFinite(s.soc)) lastSoc = s.soc;
+        if (Double.isFinite(s.odoKm)) lastOdo = s.odoKm;
         if (trip != null) updateRecent();
         if (++sinceSave >= 6) saveOpen();
     }
 
-    /** The head unit was off between the last sample and this one: a park (or a charge, which is left out). */
+    /** The data stopped mid-drive and came back with the car further on: the trip goes on (a restart, a lost channel). */
+    private boolean bridges(Sample s, long dt) {
+        return trip != null && !s.charging && dt <= BRIDGE_MS && Double.isFinite(lastOdo) && Double.isFinite(s.odoKm)
+                && s.odoKm - lastOdo >= BRIDGE_KM;
+    }
+
+    /** The gap's energy joins the trip: the SOC drop x the energy per point (no power was read meanwhile). */
+    private void bridge(Sample s) {
+        if (stop != null) foldStop();
+        double per = VehicleProfile.whPerSocFlow();
+        if (Double.isFinite(lastSoc) && Double.isFinite(s.soc) && per > 0) trip.used += Math.max(0, (lastSoc - s.soc) * per);
+    }
+
+    /**
+     * The head unit was off between the last sample and this one: a park (or a charge, which is left out). The energy
+     * gone is the SOC drop (coulomb counted) x the energy per point; the BMS's available energy, which falls as the
+     * pack cools overnight and climbs as it warms, only when there is no SOC.
+     */
     private void gap(Sample s) {
         closeTrip(); // a trip cannot go on with the head unit off
-        double before = lastLeft, after = s.leftWh, wh;
-        boolean estimated = false;
-        if (Double.isFinite(before) && Double.isFinite(after)) wh = before - after;
-        else if (Double.isFinite(lastSoc) && Double.isFinite(s.soc) && VehicleProfile.whPerSoc() > 0) {
-            wh = (lastSoc - s.soc) * VehicleProfile.whPerSoc();
+        double before = lastLeft, after = s.leftWh, wh, per = VehicleProfile.whPerSocFlow();
+        boolean estimated, socs = Double.isFinite(lastSoc) && Double.isFinite(s.soc);
+        if (socs && per > 0) {
+            wh = (lastSoc - s.soc) * per;
+            estimated = !VehicleProfile.whPerSocMeasured();
+        } else if (Double.isFinite(before) && Double.isFinite(after)) {
+            wh = before - after;
             estimated = true;
-        } else wh = Double.NaN;
-        if (Double.isFinite(wh) && wh < -CHARGE_WH) { closePark(lastTs); return; } // charged while off
+        } else {
+            wh = Double.NaN;
+            estimated = true;
+        }
+        boolean charged = socs ? s.soc - lastSoc >= CHARGE_SOC : Double.isFinite(wh) && wh < -CHARGE_WH;
+        if (charged) { closePark(lastTs); return; } // charged while off
         if (park == null) openPark(lastTs, lastSoc);
         park.parkedMs += s.ts - lastTs;
         park.end = s.ts;
@@ -208,6 +259,7 @@ final class EnergyLedger {
             add(trips, t);
             append(tripsFile(), TRIP_HEADER, t.csv());
             updateRecent();
+            calibrate();
         }
         saveOpen();
     }
@@ -231,7 +283,7 @@ final class EnergyLedger {
     private void updateRecent() {
         List<EnergyModel.Trip> all = new ArrayList<>(trips);
         if (trip != null) all.add(trip.frozen());
-        recent = EnergyModel.recent(all);
+        recent = EnergyModel.recent(all, lastTs > 0 ? lastTs : System.currentTimeMillis());
     }
 
     /** Closed rows plus the open trip / park as of now, for the page. */

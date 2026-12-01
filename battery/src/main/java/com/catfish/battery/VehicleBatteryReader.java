@@ -222,6 +222,7 @@ public final class VehicleBatteryReader {
                 cellMax = null;
                 cellMin = null;
             }
+            if (cellMax != null) VehicleProfile.observeCellMax(cellMax); // the chemistry: an LFP cell never passes 3.65 V
             Double battVoltage = readApvpScalar(BATT_VOLTAGE_V, 0d, 1000d);
             Double battCurrent = readApvpScalar(BATT_CURRENT_A, -1000d, 1000d);
             EvccApiChannel.Reading evRange = evccMode ? EvccApiChannel.reading(RANGE_KM, 0d, 1500d) : null;
@@ -548,6 +549,16 @@ public final class VehicleBatteryReader {
     static int pickSoc(java.util.function.IntFunction<Double> read) {
         for (int i = 0; i < SOC_IDS.length; i++) if (read.apply(SOC_IDS[i]) != null) return i;
         return -1;
+    }
+
+    /**
+     * Pack power now (kW, + out of the pack) from the cached voltage and current the snapshot uses; null when no channel
+     * is connected or either is missing. Cheap (no snapshot, no I/O): BatteryLogger reads it every second.
+     */
+    synchronized Double packPowerKw() {
+        boolean evccLive = EvccApiChannel.useEvcc() && EvccApiChannel.isConnected();
+        if (!apvpConnected && !evccLive) return null;
+        return powerKw(readApvpScalar(BATT_VOLTAGE_V, 0d, 1000d), readApvpScalar(BATT_CURRENT_A, -1000d, 1000d));
     }
 
     static Double powerKw(Double voltageV, Double currentA) {

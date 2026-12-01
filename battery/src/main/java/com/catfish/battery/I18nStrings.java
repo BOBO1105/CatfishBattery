@@ -510,12 +510,12 @@ final class I18nStrings {
             "left", "剩余",
             "used", "已用",
             "ageing, reserve, cold", "衰减、保留与低温",
-            "Needs 50 km of driving", "需累计行驶 50 km",
+            "Needs %d km of driving", "需累计行驶 %d km",
             "Dynamic", "动态",
             "Full", "满电",
             "Rated range", "标称续航",
             "Shown after the range display is set to rated once", "将续航显示切到标称一次后读取",
-            "Reported by the BMS; nominal energy = cells × Ah × 3.2 V", "由 BMS 实时上报；标称电量 = 串数 × 容量 × 3.2 V",
+            "Reported by the BMS; nominal energy = cells × Ah × nominal cell voltage (3.2 V LFP, 3.65 V NMC)", "由 BMS 实时上报；标称电量 = 串数 × 容量 × 单体标称电压（磷酸铁锂 3.2 V，三元锂 3.65 V）",
             "nominal", "标称",
             "Usable energy", "可用电量",
             "From the BMS: energy left + room to full, ageing and temperature included", "BMS 实时值：剩余电量 + 可充入电量，已计入损耗和温度影响",
@@ -623,6 +623,11 @@ final class I18nStrings {
             "DC charge power", "直流充电功率",
             "AC charger current", "交流充电电流",
             "HV relay", "高压继电器");
+
+        // ---- 1.9.2: precise distance, energy and TOU ----
+        put("Off-peak hours", "谷时时段",
+            "Weekends off-peak", "周末全天谷时",
+            "trend from readings at 15-35 °C pack temperature", "趋势仅按电池温度 15–35 °C 时的记录计算");
 
         // ---- Notifications ----
         put("Battery charged to %d %%", "电池已充到 %d %%",

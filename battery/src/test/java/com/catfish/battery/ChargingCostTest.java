@@ -2,6 +2,7 @@ package com.catfish.battery;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -80,10 +81,33 @@ public class ChargingCostTest {
     }
 
     @Test
-    public void energyOfAChargeIsThePackFigureElseThePowerSum() throws Exception {
-        assertEquals(12.5, ChargingCost.kwhOf(new JSONObject("{\"kwhAdded\":12.5,\"kwhIn\":11}")), 0);
+    public void energyOfAChargeIsThePowerSumElseThePackFigure() throws Exception {
+        // watched while it ran: the pack power added up (the warm pack moves the BMS's available energy)
+        assertEquals(11, ChargingCost.kwhOf(new JSONObject("{\"kwhAdded\":12.5,\"kwhIn\":11}")), 0);
+        // slept through: what the car showed on waking
+        assertEquals(12.5, ChargingCost.kwhOf(new JSONObject("{\"kwhAdded\":12.5,\"kwhIn\":0,\"parked\":true}")), 0);
+        assertEquals(12.5, ChargingCost.kwhOf(new JSONObject("{\"kwhAdded\":12.5,\"kwhIn\":11,\"parked\":true}")), 0);
         assertEquals(11, ChargingCost.kwhOf(new JSONObject("{\"kwhAdded\":null,\"kwhIn\":11}")), 0);
         assertNull(ChargingCost.kwhOf(new JSONObject("{\"kwhAdded\":null,\"kwhIn\":null}")));
+    }
+
+    @Test
+    public void touFollowsTheChargersHoursAndSplitsAChargeByTime() throws Exception {
+        java.util.TimeZone sh = java.util.TimeZone.getTimeZone("Asia/Shanghai");
+        JSONObject settings = new JSONObject(BatterySettings.clean("{\"currency\":\"CNY\",\"chargers\":[{\"id\":\"home\",\"name\":\"家充\","
+                + "\"tou\":true,\"peak\":0.61,\"offPeak\":0.31}]}"));
+        JSONObject home = settings.getJSONArray("chargers").getJSONObject(0);
+        assertEquals(23, home.getInt("offStart")); // CNY default valley 23:00-07:00, weekends not special
+        assertEquals(7, home.getInt("offEnd"));
+        ChargingCost c = new ChargingCost(settings, sh);
+        long wed2200 = 1795960800000L; // Wed 2 Dec 2026 22:00 in Shanghai
+        // 22:00-02:00: one hour on-peak, three off-peak -> 0.25 x 0.61 + 0.75 x 0.31
+        JSONObject night = new JSONObject("{\"type\":\"ac\",\"start\":" + wed2200 + ",\"end\":" + (wed2200 + 4 * 3600000L) + ",\"parked\":false}");
+        assertEquals(0.25 * 0.61 + 0.75 * 0.31, c.rateOf(home, night), 1e-9);
+        // a Saturday noon charge is on-peak under the CNY default (no weekend valley)
+        long satNoon = wed2200 + 2 * 86400000L + 14 * 3600000L;
+        assertTrue(!c.offPeakAt(satNoon, home));
+        assertTrue(c.offPeakAt(wed2200 + 3 * 3600000L, home)); // 01:00
     }
 
     static JSONObject session(long mid, boolean parked) throws Exception {

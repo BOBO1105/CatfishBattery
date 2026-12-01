@@ -76,8 +76,9 @@ final class HistoryExport {
         new Table("soh", SohRecorder.HEADER, "Pack state of health readings (once per park, or on request).",
             new String[] { "soh.csv" }, "ts: ms UTC", "soh_pct: state of health, %", "source: where it came from (BMS CAN, BECM diagnosis)",
             "odometer_km: km", "cell_diff_mv: cell spread at the time, mV"),
-        new Table("usable", "ts,usable_wh,soc", "The BMS's usable energy window (energy left + room to full), once per park at most every 6 h.",
-            new String[] { "usable.csv" }, "ts: ms UTC", "usable_wh: Wh", "soc: pack SOC at the time, %"),
+        new Table("usable", PackEnergy.HEADER, "The BMS's usable energy window (energy left + room to full), once per park at most every 6 h.",
+            new String[] { "usable.csv" }, "ts: ms UTC", "usable_wh: Wh", "soc: pack SOC at the time, %",
+            "temp_c: pack temperature at the time, °C (empty before 1.9.2); the window shrinks in the cold"),
         new Table("energy_totals", BatteryLogger.TOTALS_HEADER, "Pack energy since the last reset (Settings > Totals & reset).",
             new String[] { "energy-totals.csv" }, "since_ts: last reset, ms UTC", "used_wh / charged_wh / regen_wh: Wh"),
     };
