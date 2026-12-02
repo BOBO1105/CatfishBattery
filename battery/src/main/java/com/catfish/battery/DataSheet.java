@@ -268,6 +268,9 @@ final class DataSheet {
                     "Live engine RPM reported by VDDM", "VDDM 上报的实时发动机转速");
             row("Fuel level", "燃油液位", f(n(hy, "fuelPct"), 0, " %"), source("fuelPct", "VHAL TYPE_FUEL_PERCENTAGE"),
                     "Remaining fuel tank percentage", "油箱剩余油量百分比");
+            row("Fuel volume", "剩余燃油", f(n(hy, "fuelLiters"), 1, " L"), source("fuelLiters", ""),
+                    "Reported fuel volume in litres; independent of the reported tank percentage",
+                    "车辆上报的剩余燃油升数；与油量百分比分别读取");
             double engKm = n(hy, "engineMileageKm");
             String evKmText = "";
             if (Double.isFinite(odoVal) && Double.isFinite(engKm) && odoVal >= engKm && odoVal > 0) {
@@ -312,7 +315,9 @@ final class DataSheet {
         row("12 V voltage", "12 V 电压", f(lv, 1, " V"), source("lvBatteryV", "VehBattUSysU"), "System voltage (the converter's output while it runs)", "12 V 系统电压（DC-DC 工作时即其输出电压）");
         row("12 V side power", "低压侧功率", f(lv * loA, 0, " W"), "", "12 V voltage × 12 V side current: what the 12 V loads and battery get",
                 "12 V 电压 × 低压侧电流：12 V 用电器和蓄电池实际得到的功率");
-        row("Converter efficiency", "转换效率", f(lv * loA / (volts * hiA) * 100, 0, " %"), "", "12 V side ÷ HV side (rough at low load)", "低压侧 ÷ 高压侧（负载小时误差较大）");
+        row("Converter efficiency", "转换效率", f(SchematicReadings.converterEfficiency(volts * hiA, lv * loA), 0, " %"), "",
+                "12 V side ÷ HV side; unavailable when input is too low or sampled output exceeds input",
+                "低压侧 ÷ 高压侧；输入过低或采样输出大于输入时不显示");
         row("Converter power (ZCU)", "DC-DC 功率（ZCU）", f(n(d, "dcdcW"), 0, " W"), source("dcdcW", "HvConvPwrAct"), "The zone controller's figure, 20 W steps", "区域控制器给出的值，精度 20 W");
         row("12 V battery SOC", "12 V 蓄电池 SOC", VehicleProfile.lvSocNotReported() ? "" : f(n(d, "socRaw"), 1, " %"), source("socRaw", "BattSocRaw (ZCU battery sensor)"),
                 "From the 12 V battery sensor; sits near 100 % while the DC-DC keeps it charged", "来自 12 V 蓄电池传感器；DC-DC 持续补电时通常接近 100 %");

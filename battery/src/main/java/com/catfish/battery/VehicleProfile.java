@@ -24,6 +24,7 @@ final class VehicleProfile {
         EX5_EMI("吉利 EX5 EM-i", "Geely EX5 EM-i", "P145"),
         // 2026 Galaxy Starship 7 EM-i (China; the EX5 EM-i abroad): a plug-in hybrid on the E245 data paths
         STARSHIP_7("银河星舰 7", "Galaxy Starship 7", "P145"),
+        STARSHIP_7_2025("银河星舰 7（25 款）", "Galaxy Starship 7 (2025)", "P145"),
         GALAXY_L6_EMI("银河 L6 EM-i", "Galaxy L6 EM-i", "FS12-A1"),
         EX2("吉利 EX2", "Geely EX2", "E22"),
         LYNK_08("领克 08", "Lynk & Co 08", "DX11"),
@@ -85,8 +86,11 @@ final class VehicleProfile {
         if (m.equals(LYNK_08_2026_BUILD)) return new Identification(Model.LYNK_08_2026, "Build.MODEL");
         if (otherDx11Build(m, buildProduct)) return UNKNOWN;
         // only the build checked on a car (2026-12-02: Build.MODEL P145-A1-E04, Build.PRODUCT DHU650G, INFO_MODEL
-        // 512068); other P145 builds stay generic until one is checked
+        // 512068); other suffixed P145 builds stay generic until one is checked
         if (m.equals(STARSHIP_7_BUILD)) return new Identification(Model.STARSHIP_7, "Build.MODEL");
+        // Owner-confirmed 2025 Starship 7, Android 9 / IHU039G. Match the bare model only, not P145 variants
+        // or the overseas EX5 EM-i identified by its product platform.
+        if (m.equals("p145")) return new Identification(Model.STARSHIP_7_2025, "Build.MODEL");
         // Owner-supplied diagnostic, 2026-12-02: Android 9 FS12-A1 / IHU040G. The head-unit product is not
         // a vehicle platform code; do not rename all P145 / EX5 EM-i cars as the reference APK did.
         if (m.equals("fs12-a1")) return new Identification(Model.GALAXY_L6_EMI, "Build.MODEL");
@@ -374,7 +378,7 @@ final class VehicleProfile {
     /** A China-market car: prices in CNY by default. */
     private static boolean chinaMarket() {
         return !usesE245Protocols() || model == Model.GALAXY_E5 || model == Model.STARSHIP_7 || model == Model.LYNK_08_2026
-                || model == Model.GALAXY_L6_EMI;
+                || model == Model.GALAXY_L6_EMI || model == Model.STARSHIP_7_2025;
     }
 
     /** The 2026 Galaxy Starship 7 EM-i on the E245 data paths: a plug-in hybrid (see the capabilities below). */
@@ -397,7 +401,8 @@ final class VehicleProfile {
 
     static Route routeFor(Model detected, Model selected, boolean familyOnly) {
         if (otherDx11Generation || (familyOnly && selected == null)) return Route.UNMATCHED;
-        if (detected == Model.GALAXY_L6_EMI && selected != null && selected != Model.GALAXY_L6_EMI)
+        if ((detected == Model.GALAXY_L6_EMI || detected == Model.STARSHIP_7_2025)
+                && selected != null && selected != detected)
             return Route.UNMATCHED;
         // a 2026 Lynk 08 never reads through the 2023 DX11's vendor ids, even when that model is picked by hand
         if (detected == Model.LYNK_08_2026 && selected == Model.LYNK_08) return Route.UNMATCHED;
@@ -410,11 +415,16 @@ final class VehicleProfile {
     static boolean usesE245Protocols() { return route() == Route.E245; }
     static boolean supportsCanOdometerOverride() { return usesLynk08Signals(); }
     static boolean hasNativeCarPropertyReadings() { return usesLynk08Signals(); }
-    // FS12-A1 is integrated through EVCC's decoded CAN source. Its raw frame layout has not been checked;
+    // FS12-A1 and bare P145 are integrated through EVCC's decoded CAN source. Their raw layouts are not checked;
     // never apply the E245 odometer / BMS bit positions just because some signal names coincide.
     static boolean hasNativeCanStream() { return usesE245Protocols() && !readsCapiHybridTelemetry(); }
-    static boolean readsCapiHybridTelemetry() { return usesE245Protocols() && model() == Model.GALAXY_L6_EMI; }
-    /** FS12-A1 CAPI reports a placeholder 150000 Wh for both capacity and energy left. */
+    static boolean readsCapiHybridTelemetry() {
+        return usesE245Protocols() && (model() == Model.GALAXY_L6_EMI || model() == Model.STARSHIP_7_2025);
+    }
+    /** L6 has verified AdaptAPI cluster fields; bare P145 reads its own APVP cluster / fuel signals. */
+    static boolean hasAdaptApiHybridCluster() { return readsCapiHybridTelemetry() && model() == Model.GALAXY_L6_EMI; }
+    static boolean hasApvpHybridFuelReadings() { return readsCapiHybridTelemetry() && model() == Model.STARSHIP_7_2025; }
+    /** Both Android 9 CAPI hybrids report 150000 Wh placeholders for capacity and energy left. */
     static boolean batteryLevelIsUnreported() { return readsCapiHybridTelemetry(); }
     static boolean reportsPackCapacity() { return usesLynk08Signals(); }
 
@@ -469,6 +479,9 @@ final class VehicleProfile {
      * read 0 here whatever the charge (APVP and CAN, 2026-12-02): a 0 is "not given", not an empty pack.
      */
     static boolean zeroRangeIsUnreported() { return geea3Hybrid() || readsCapiHybridTelemetry(); }
+
+    /** Verified boot-time empty fuel pair on the GEEA 3 hybrids only, not an Android 9 empty tank. */
+    static boolean zeroFuelPairIsUnreported() { return geea3Hybrid(); }
 
     /** The car's own DBC puts TotDstTrvld in ZCU_CANFD2 0x3F (0x103 there is a head-unit settings frame). */
     static boolean totDistanceInZcu2Frame3F() { return geea3Hybrid(); }

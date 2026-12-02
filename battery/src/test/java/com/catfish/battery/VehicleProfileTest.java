@@ -20,7 +20,7 @@ public class VehicleProfileTest {
         assertEquals("DHU067L", VehicleProfile.displayTitle(VehicleProfile.Model.GENERIC, "unknown", "DHU067L", true));
         assertEquals(UiFormat.MISSING, VehicleProfile.displayTitle(VehicleProfile.Model.GENERIC, null, "", true));
         assertEquals("银河 E5", VehicleProfile.displayTitle(VehicleProfile.Model.GALAXY_E5, "E245", "DHU647G", true));
-        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("P145", "fs12", null));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("P145-A2", "fs12", null));
     }
 
     @Before @After public void clean() { VehicleProfile.reset(); I18n.setZh(false); }

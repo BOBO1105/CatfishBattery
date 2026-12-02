@@ -151,7 +151,8 @@ final class SchematicData {
         boolean zcuIn = !Double.isFinite(in) && Double.isFinite(converter);
         dcInPower = Double.isFinite(in) ? UiFormat.power(in) : zcuIn ? UiFormat.power(converter) : UiFormat.MISSING;
         dcOutPower = Double.isFinite(derived) ? UiFormat.power(derived) : UiFormat.MISSING;
-        dcEfficiency = in > 50 && Double.isFinite(derived) ? I18n.f("%d %% efficient",(int) Math.round(100 * Math.min(1,derived / in))) : "";
+        double efficiency = SchematicReadings.converterEfficiency(in, derived);
+        dcEfficiency = Double.isFinite(efficiency) ? I18n.f("%d %% efficient",(int) Math.round(efficiency)) : "";
         dcInVA = zcuIn ? I18n.t("ZCU report") : UiFormat.fixed(volts,0," V") + " \u00b7 " + UiFormat.fixed(high,1," A");
         dcOutVA = UiFormat.fixed(lv,1," V") + " \u00b7 " + UiFormat.fixed(low,1," A");
         lvVoltNote = !(dcdcOn instanceof Boolean) ? UiFormat.MISSING : I18n.t(dcOn ? "held by the DC-DC" : "from the 12 V battery");

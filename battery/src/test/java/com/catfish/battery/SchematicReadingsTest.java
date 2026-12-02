@@ -7,6 +7,18 @@ import static com.catfish.battery.SchematicReadings.Band.*;
 import static org.junit.Assert.*;
 
 public class SchematicReadingsTest {
+    @Test public void converterEfficiencyDoesNotClampInconsistentSamplesToOneHundredPercent() {
+        assertTrue(Double.isNaN(SchematicReadings.converterEfficiency(332.25 * .4, 13.8 * 10.5)));
+        assertTrue(Double.isNaN(SchematicReadings.converterEfficiency(0, 0)));
+        assertTrue(Double.isNaN(SchematicReadings.converterEfficiency(50, 40)));
+        assertTrue(Double.isNaN(SchematicReadings.converterEfficiency(Double.NaN, 140)));
+        assertTrue(Double.isNaN(SchematicReadings.converterEfficiency(140, Double.POSITIVE_INFINITY)));
+        assertTrue(Double.isNaN(SchematicReadings.converterEfficiency(140, -1)));
+        assertEquals(95, SchematicReadings.converterEfficiency(300, 285), 0);
+        assertEquals(100, SchematicReadings.converterEfficiency(300, 300), 0);
+        assertEquals(0, SchematicReadings.converterEfficiency(300, 0), 0);
+    }
+
     @Test public void medianBandsAndSpreadUseInclusiveThresholds() {
         SchematicReadings.Cells good = SchematicReadings.Cells.of(new double[]{3300,3302,Double.NaN});
         assertEquals(3301,good.median(),0);

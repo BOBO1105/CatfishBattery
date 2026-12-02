@@ -118,6 +118,12 @@ final class SchematicReadings {
 
     static double knownLoad(double value) { return Double.isFinite(value) ? Math.max(0,value) : 0; }
 
+    /** Independent low-load samples can show output above input. That is not a measured 100 % efficiency. */
+    static double converterEfficiency(double inputW, double outputW) {
+        return Double.isFinite(inputW) && Double.isFinite(outputW) && inputW > 50
+                && outputW >= 0 && outputW <= inputW ? 100 * outputW / inputW : Double.NaN;
+    }
+
     /** On a hybrid the ISG is the generator; a partial reading is not total motor power. */
     static double motorPower(double isg, double traction) {
         if (VehicleProfile.hasCombustionEngine() && (!Double.isFinite(isg) || !Double.isFinite(traction)))

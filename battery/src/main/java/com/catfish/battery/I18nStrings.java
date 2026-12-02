@@ -765,7 +765,8 @@ final class I18nStrings {
         put("Invalid signal value", "无效信号值",
             "Non-numeric value", "非数值信号",
             "Generator current", "发电机电流",
-            "Hybrid hold target SOC", "保电目标 SOC");
+            "Hybrid hold target SOC", "保电目标 SOC",
+            "Fuel volume", "剩余燃油");
         put("Battery charged to %d %%", "电池已充到 %d %%",
             "Charge alert", "充电提醒");
     }

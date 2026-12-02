@@ -384,6 +384,7 @@ public final class VehicleBatteryReader {
 
     /** Scalars that arrive on the APVP subscription (dropped together when it disconnects). */
     private static boolean isApvpScalar(int propertyId) {
+        if (VehicleProfile.hasApvpHybridFuelReadings() && CapiHybridSignals.nativeFuelKey(propertyId)) return true;
         return propertyId == BATT_CURRENT_A || propertyId == BATT_VOLTAGE_V ||
                 propertyId == HV_TEMP_MAX_C || propertyId == HV_TEMP_MIN_C || propertyId == HV_TEMP_AVG_C ||
                 propertyId == LV_BATTERY_V || propertyId == SOC_RAW || propertyId == SOC_APVP ||
@@ -852,12 +853,15 @@ public final class VehicleBatteryReader {
             putOpt(o, "combinedRangeKm", combined != null ? combined : probedRangeKm); // the stream may not push it
             Double fuelRange = readScalar(floats, integers, FUEL_RANGE_KM, 0, 2000), fuelPct = readScalar(floats, integers, FUEL_PERCENT, 0, 100);
             // both 0 together right after the head unit starts (6 of 26 fleet logs): not given yet, not an empty tank
-            if (fuelRange != null && fuelPct != null && fuelRange == 0 && fuelPct == 0) fuelRange = fuelPct = null;
+            if (VehicleProfile.zeroFuelPairIsUnreported() && fuelRange != null && fuelPct != null
+                    && fuelRange == 0 && fuelPct == 0) fuelRange = fuelPct = null;
             putOpt(o, "fuelRangeKm", fuelRange);
             putOpt(o, "fuelPct", fuelPct);
             putOpt(o, "engineRpm", readApvpScalar(ApvpBatteryStream.DX11_ENGINE_RPM, 0, 10000));
             if (VehicleProfile.readsCapiHybridTelemetry()) putOpt(o, "hybridHoldSoc",
                     readApvpScalar(CapiHybridSignals.HOLD_SOC, 0, 100));
+            if (VehicleProfile.hasApvpHybridFuelReadings()) putOpt(o, "fuelLiters",
+                    readApvpScalar(CapiHybridSignals.FUEL_LITERS, 0, 200));
         } catch (org.json.JSONException ignored) { }
         return o.toString();
     }
@@ -883,6 +887,8 @@ public final class VehicleBatteryReader {
         capiHybridSource(out, "combinedRangeKm", RANGE_KM, 0, 3000);
         capiHybridSource(out, "fuelRangeKm", FUEL_RANGE_KM, 0, 2000);
         capiHybridSource(out, "fuelPct", FUEL_PERCENT, 0, 100);
+        if (VehicleProfile.hasApvpHybridFuelReadings())
+            capiHybridSource(out, "fuelLiters", CapiHybridSignals.FUEL_LITERS, 0, 200);
         capiHybridSource(out, "engineRpm", ApvpBatteryStream.DX11_ENGINE_RPM, 0, 10000);
         capiHybridSource(out, "hybridHoldSoc", CapiHybridSignals.HOLD_SOC, 0, 100);
         capiHybridSource(out, "lvBatteryV", LV_BATTERY_V, 6, 20);

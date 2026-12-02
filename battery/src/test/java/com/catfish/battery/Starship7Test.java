@@ -16,13 +16,13 @@ import org.junit.Test;
 public class Starship7Test {
     @Before @After public void clean() { VehicleProfile.reset(); I18n.setZh(false); }
 
-    @Test public void onlyTheCheckedBuildIsTheStarship7() {
+    @Test public void onlyTheCheckedBuildIsThe2026Starship7() {
         VehicleProfile.Identification car = VehicleProfile.identify("P145-A1-E04", "DHU650G", "512068");
         assertEquals(VehicleProfile.Model.STARSHIP_7, car.model);
         assertEquals("Build.MODEL", car.source);
         assertEquals(VehicleProfile.Model.STARSHIP_7, VehicleProfile.identify("p145-a1-e04", "", null).model);
-        // other P145 builds are not assumed to be the same car
-        assertEquals(VehicleProfile.Model.GENERIC, VehicleProfile.identify("P145", "DHU650G", null).model);
+        // Bare P145 is the separately checked 2025 car; unknown suffixes remain unmatched.
+        assertEquals(VehicleProfile.Model.STARSHIP_7_2025, VehicleProfile.identify("P145", "", null).model);
         assertEquals(VehicleProfile.Model.GENERIC, VehicleProfile.identify("P145-A1-E05", "DHU650G", null).model);
         // the Galaxy E5 stays the Galaxy E5
         assertEquals(VehicleProfile.Model.GALAXY_E5, VehicleProfile.identify("E245", "antora1000_e245", "999722").model);

@@ -4,10 +4,11 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Canonical-value guards for the FS12-A1 CAPI / AdaptAPI / APVP / decoded-CAN route.
+/** Canonical-value guards for the FS12-A1 and bare P145 CAPI / APVP / decoded-CAN routes.
  * Does not decode raw CAN frames, invent missing loads, or apply a static battery specification. */
 final class CapiHybridSignals {
     static final int HOLD_SOC = 0x7F020001;
+    static final int FUEL_LITERS = 0x7F020002;
     static final int CHARGE_TARGET = 291504192, CHARGE_ETA = 306185647, DRIVE_ETA = 308282987;
 
     private CapiHybridSignals() { }
@@ -16,6 +17,7 @@ final class CapiHybridSignals {
      * Bare names are ambiguous across buses. Pin each decoded property and verify its friendly name too;
      * a changed catalog becomes unavailable instead of silently reading a different bus or signal. */
     static final Map<String, String> CAN_REFERENCES = canReferences();
+    static final Map<String, String> P145_CAN_REFERENCES = p145CanReferences();
 
     private static Map<String, String> canReferences() {
         Map<String, String> refs = new LinkedHashMap<>();
@@ -77,8 +79,34 @@ final class CapiHybridSignals {
         return Collections.unmodifiableMap(refs);
     }
 
+    private static Map<String, String> p145CanReferences() {
+        // All 54 retained references were independently matched against the 2025 P145 export.
+        Map<String, String> refs = new LinkedHashMap<>(CAN_REFERENCES);
+        refs.remove("DischrgPwrExceedFlt"); // absent from this car, not a reported zero
+        refs.put("DstToEmptyIndcdDstToEmpty", "can:bus1:0x2a62e452/0");
+        refs.put("TotDstToEmptyDstToEmpty", "can:bus1:0x7c314ca2/0");
+        refs.put("PercOfFuLvlIndcn", "can:bus1:0x2776e1e3/0");
+        refs.put("FuLvlIndcdFuLvlValFromFuTbl", "can:bus1:0x659c2e59/0");
+        refs.put("DstEstimdToEmptyForDrvgElecPred", "can:bus1:0x60f44b2a/0");
+        return Collections.unmodifiableMap(refs);
+    }
+
+    static String canReference(String name, boolean adaptApiCluster) {
+        return (adaptApiCluster ? CAN_REFERENCES : P145_CAN_REFERENCES).get(name);
+    }
+
     static boolean canNameMatches(String reference, String name) {
-        return reference.equals(CAN_REFERENCES.get(name));
+        return reference.equals(canReference(name, VehicleProfile.hasAdaptApiHybridCluster()));
+    }
+
+    static double canonicalValue(int key, String source, double value) {
+        // P145 CAPI FUEL_LEVEL is mL; the independently matching APVP / CAN display volume is already L.
+        return key == FUEL_LITERS && EvccApiProtocol.Source.CAPI.equals(source) ? value / 1000.0 : value;
+    }
+
+    static boolean nativeFuelKey(int key) {
+        return key == FUEL_LITERS || key == VehicleBatteryReader.FUEL_RANGE_KM
+                || key == VehicleBatteryReader.FUEL_PERCENT || key == VehicleBatteryReader.RANGE_KM;
     }
 
     static boolean supported(int key) {
@@ -93,6 +121,7 @@ final class CapiHybridSignals {
         switch (key) {
             case CHARGE_ETA: return whole(value, 0, 2046); // 0x7ff = unavailable, agrees with AdaptAPI -1
             case HOLD_SOC: return value >= 0 && value <= 100;
+            case FUEL_LITERS: return value >= 0 && value <= 200;
             case VehicleBatteryReader.DCDC_ACTIVE: return whole(value, 0, 1);
             case VehicleBatteryReader.DC_CHARGE_STATE: return whole(value, 0, 13); // 12 Supercharging, 13 SuperchargingEnd
             case 306185799: return whole(value, 0, 12); // OnBdChrgrSt: 10 Shutdown is not charging

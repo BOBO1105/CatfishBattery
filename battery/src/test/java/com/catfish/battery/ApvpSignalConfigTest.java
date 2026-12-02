@@ -111,6 +111,19 @@ public class ApvpSignalConfigTest {
         assertEquals(31.0, got.get(0)[1], 0);
     }
 
+    @Test public void capiHybridNativeRangeDoesNotAcceptTheDifferentLegacyPrediction() {
+        ApvpBatteryStream.Plan plan = ApvpBatteryStream.plan(Map.of(
+                "DstEstimdToEmptyForDrvgElecIndcdDstToEmpty", 401,
+                "DstEstimdToEmptyForDrvgElec", 402), false, true);
+        List<double[]> got = new ArrayList<>();
+        ApvpBatteryStream.decodeSignal(signal(402, "DstEstimdToEmptyForDrvgElec", 109f), plan, listener(got, null), null);
+        assertTrue(got.isEmpty());
+        ApvpBatteryStream.decodeSignal(signal(401, "DstEstimdToEmptyForDrvgElecIndcdDstToEmpty", 92f), plan, listener(got, null), null);
+        assertEquals(1, got.size());
+        assertEquals(ApvpBatteryStream.DX11_ELECTRIC_RANGE, (int) got.get(0)[0]);
+        assertEquals(92, got.get(0)[1], 0);
+    }
+
     @Test public void plainCellTempUsesTheLastTemperatureWhenOnlyTheSensorNumberChanges() {
         ApvpBatteryStream.Plan plan = ApvpBatteryStream.plan(ApvpSignalConfig.parse(CONFIG_244520));
         ApvpBatteryStream.TempMux mux = new ApvpBatteryStream.TempMux();

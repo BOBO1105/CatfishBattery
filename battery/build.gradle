@@ -34,8 +34,8 @@ android {
         minSdk 28
         targetSdk 33
         testInstrumentationRunner "com.catfish.battery.UiSmokeInstrumentation"
-        versionCode 35
-        versionName "1.9.8"
+        versionCode 36
+        versionName "1.9.9"
         // shown in Settings > About
         buildConfigField "long", "BUILD_TIME", "${System.currentTimeMillis()}L"
         buildConfigField "String", "GIT_COMMIT", "\"${providers.exec { commandLine 'git', 'rev-parse', '--short', 'HEAD' }.standardOutput.asText.get().trim()}\""
