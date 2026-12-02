@@ -34,6 +34,10 @@ final class CanSpiDecoder {
     static final int BUS_ZCU2 = 1, BUS_CONNECTIVITY = 3;
     static final Signal ODOMETER_TOT = new Signal("TotDstTrvld", BUS_ZCU2, 0x103, 136, 25, false, 0.1, 0, "km");
     static final Signal ODOMETER_HIRES = new Signal("BkpOfDstTrvldHiResl", BUS_CONNECTIVITY, 0x3C0, 79, 25, false, 0.1, 0, "km");
+    // the Galaxy Starship 7's DBC (24R3U1_DHU1_P181, v1.0.6) puts TotDstTrvld in ZCU_CANFD2 0x3F at bit 135; its 0x103 is a
+    // head-unit settings frame (DhuZCUCANFD2Fr11), so the E245 position must never be read there (15941.9 km both ways
+    // on the car with 0x3C0, 2026-12-02)
+    static final Signal ODOMETER_TOT_ZCU2_3F = new Signal("TotDstTrvld", BUS_ZCU2, 0x3F, 135, 25, false, 0.1, 0, "km");
     static final Signal HV_BATT_SOC_LIM_MIN = new Signal("HvBattSocLimMin", 0x293, 2, 11, false, 0.05, 0, "%");
     static final Signal HV_BATT_SOC_LIM_MAX = new Signal("HvBattSocLimMax", 0x293, 18, 11, false, 0.05, 0, "%");
     static final Signal HV_BATT_EGY_AVL_CHRG = new Signal("HvBattEgyAvlChrg1", 0x298, 52, 13, false, 20, 0, "Wh");

@@ -799,16 +799,17 @@ final class PackSchematicView extends View {
             if (!data.chargeEta.isEmpty()) pill(canvas,data.chargeEta,rx,LOADS_T+26,palette.good,true);
             row(canvas,"SOC",data.socTarget,LOADS_T+LOAD_FIRST,data.socProgress,palette.good);
             row(canvas,I18n.t("Added"),data.chargeAdded,LOADS_T+LOAD_FIRST+LOAD_ROW,-1,0);
-            row(canvas,I18n.t(LOAD_NAMES[1]),data.loadPower[1],LOADS_T+LOAD_FIRST+2*LOAD_ROW,animShares[1],active);
-            row(canvas,I18n.t(LOAD_NAMES[2]),data.loadPower[2],LOADS_T+LOAD_FIRST+3*LOAD_ROW,animShares[2],active);
+            if (data.loadShown[1]) row(canvas,I18n.t(LOAD_NAMES[1]),data.loadPower[1],LOADS_T+LOAD_FIRST+2*LOAD_ROW,animShares[1],active);
+            if (data.loadShown[2]) row(canvas,I18n.t(LOAD_NAMES[2]),data.loadPower[2],LOADS_T+LOAD_FIRST+3*LOAD_ROW,animShares[2],active);
         } else {
             if (v2l) label(canvas,data.loadsTitle,lx,LOADS_T+27,18,inletColor,BOLD,Paint.Align.LEFT);
             else {
                 title(canvas,I18n.t("Loads"),lx,LOADS_T+27);
                 pill(canvas,data.loadsTitle,rx,LOADS_T+26,data.hvOn ? active : muted(),data.hvOn);
             }
-            for (int i = 0; i < LOAD_NAMES.length; i++) {
-                row(canvas,I18n.t(LOAD_NAMES[i]),data.loadPower[i],LOADS_T+LOAD_FIRST+i*LOAD_ROW,animShares[i],active);
+            for (int i = 0, k = 0; i < LOAD_NAMES.length; i++) {
+                if (!data.loadShown[i]) continue; // a load the car does not give is left out, the rows close up
+                row(canvas,I18n.t(LOAD_NAMES[i]),data.loadPower[i],LOADS_T+LOAD_FIRST+k++*LOAD_ROW,animShares[i],active);
             }
         }
         if (inletOn) drawInlet(canvas,inletColor,data.inlet == SchematicReadings.INLET_DC);

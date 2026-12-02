@@ -77,7 +77,8 @@ final class PackEnergy {
     /** The 0.1 km odometer in a snapshot: TotDstTrvld, else BkpOfDstTrvldHiResl; NaN when neither frame came. */
     static double hiResOdometer(CanSpiDecoder.Snapshot snapshot) {
         if (snapshot == null) return Double.NaN;
-        for (CanSpiDecoder.Signal s : new CanSpiDecoder.Signal[] { CanSpiDecoder.ODOMETER_TOT, CanSpiDecoder.ODOMETER_HIRES }) {
+        CanSpiDecoder.Signal tot = VehicleProfile.totDistanceInZcu2Frame3F() ? CanSpiDecoder.ODOMETER_TOT_ZCU2_3F : CanSpiDecoder.ODOMETER_TOT;
+        for (CanSpiDecoder.Signal s : new CanSpiDecoder.Signal[] { tot, CanSpiDecoder.ODOMETER_HIRES }) {
             double v = s.value(snapshot);
             if (v > 0 && v < 2_000_000) return Math.round(v * 10) / 10d;
         }

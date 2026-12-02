@@ -42,6 +42,9 @@ public final class BatteryActivity extends Activity {
     private SettingsPage settings;
     private volatile String page = "status";
     private volatile boolean resumed;
+    /** The EVCC authorization prompt was shown since the app opened (once per opening, not on every resume). */
+    private volatile boolean evccPromptShown;
+    private android.app.AlertDialog evccPrompt;
     private ScheduledExecutorService poller;
     private ScheduledFuture<?> tick;
     private int ticks;
@@ -63,6 +66,7 @@ public final class BatteryActivity extends Activity {
         }
         setContentView(R.layout.activity_battery);
         if (state != null) page = state.getString("page", page);
+        if (state != null) evccPromptShown = state.getBoolean("evccPromptShown", false);
         else page = requestedPage(getIntent(), page);
         vehicleTitle = findViewById(R.id.vehicle_title);
         updateVehicleTitle();
@@ -188,6 +192,27 @@ public final class BatteryActivity extends Activity {
         checkChargePrompt();
     }
 
+    /**
+     * EVCC Open API is the data channel but EVCC has not authorized the app: say so once per opening and offer the way
+     * to EVCC's authorization (Settings > Data connection has the same button). The app reads through its built-in
+     * channels meanwhile; on returning, onResume retries the connection.
+     */
+    private void promptEvccAuthorization() {
+        if (evccPromptShown || !resumed || isFinishing() || !EvccApiChannel.needsAuthorization()) return;
+        evccPromptShown = true;
+        evccPrompt = new android.app.AlertDialog.Builder(this)
+                .setTitle(I18n.t("EVCC Open API is not authorized"))
+                .setMessage(I18n.t("The data channel is EVCC Open API, but EVCC has not authorized this app to read. Until then the app reads through its built-in channels. Tap Authorize in EVCC, enable Read-only (or Standard) permission and save, then return here."))
+                .setPositiveButton(I18n.t("Authorize in EVCC"), (d, w) -> {
+                    if (!EvccApiChannel.openAuthorization(this))
+                        android.widget.Toast.makeText(this, I18n.t("EVCC is not installed or does not support direct authorization"),
+                                android.widget.Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton(I18n.t("Later"), null)
+                .create();
+        evccPrompt.show();
+    }
+
     @Override protected void onPause() {
         resumed = false;
         ChargePrompt.front = null;
@@ -201,6 +226,7 @@ public final class BatteryActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("page", page);
+        out.putBoolean("evccPromptShown", evccPromptShown); // a recreate (language, vehicle) does not prompt again
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
@@ -211,6 +237,7 @@ public final class BatteryActivity extends Activity {
 
     @Override protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
+        if (evccPrompt != null && evccPrompt.isShowing()) evccPrompt.dismiss();
         BatteryDataHub.release();
         super.onDestroy();
     }
@@ -258,6 +285,8 @@ public final class BatteryActivity extends Activity {
             });
             return;
         }
+        // EVCC connects in the background: the prompt waits for its answer, then shows once
+        if (!evccPromptShown && EvccApiChannel.needsAuthorization()) main.post(this::promptEvccAuthorization);
         String now = page;
         if ("status".equals(now)) {
             pollStatus();

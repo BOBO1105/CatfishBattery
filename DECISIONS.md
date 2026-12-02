@@ -473,3 +473,15 @@ Owner: replace every worked-out figure that the car gives more precisely, keep t
 - **占位 0**：车机的累计节油估算恒为 0.0 L，不再显示；发动机转速只在发动机运转（> 0 rpm）时显示。
 - **充电页**：没有单体电压，"单体压差"块不显示。
 - **设置 › 车辆**：可用电量在行驶实测之前不显示，之后显示"≈ x kWh"。
+
+## 2026-12-02 · 1.9.6 银河星舰 7 EM-i（26 款，P145-A1-E04）适配与 EVCC 授权提醒
+
+依据：实车 127.0.0.1:5561 只读核对（App 日志 933 行、APVP 表、canspi 快照按车机 DBC `24R3U1_DHU1_P181` v1.0.6 全量解码、VHAL 当前值），以及 EVCC 服务端日志中 12 台 `P145-A1-E04`（26 份）的只读统计。
+
+- **车型**：只精确匹配 `Build.MODEL` = `P145-A1-E04`（车主要求，不用前缀；服务端另有 46 台 `Build.MODEL` 为 `P145` 的车仍按通用车型处理，待核对）。`Build.PRODUCT` 为 DHU650G，`INFO_MODEL` 512068。沿用 E245 数据通道：App 用到的 CAN 信号与车机 DBC 逐位一致，APVP 只缺单体温度结构体（已有逐个温感回退）。BECM 诊断读取改为显式白名单（EX5 / EX5 EM-i / EX2，与原范围一致），新车型默认不发诊断请求，星舰 7 的 SOH 走 CAN。
+- **续航**：`RANGE_REMAINING` 是油电综合（319 = 纯电 198 + 燃油 121），纯电续航改读 `SENSOR_TYPE_ENDURANCE_MILEAGE_EV`，综合与燃油续航、油量单独显示。`DstEstimdToEmptyForDrvgElecPred` 与 `ForTarSoc1` 在 26 份日志中恒为 0，按未提供处理。
+- **混动**：启用 1.9.4 的发动机拆分（`EngNSafeEngN`），电机功率 = 发电机（Isg）+ 驱动电机（`WhlMotSys`）。服务端日志都是驻车时抓取，转速与驱动电机电流尚未见非零值，需上路验证。
+- **死值不显示**：12 V `BattSocRaw` 在 12 台车上恒为 0（`BattURaw` 5 V）；`HvCabinThermPwrCns` / `HvBattThermPwrCns` 在空调开启（`HVAC_AC_ON` = true，6 份）时仍为 0。负载卡片只画电机与其他，行程表去掉空调列。车机刚启动时燃油续航与油量同时为 0，按未就绪处理。
+- **CAN 里程**：车机 DBC 中 `TotDstTrvld` 在 ZCU_CANFD2 0x3F（bit 135），而 0x103 在这台车上是车机下发的设置帧（canspi 中确实存在）；E245 位置在这台车上不再读取。
+- **EVCC 优先**：星舰 7 新增的属性（纯电/燃油续航、油量、发动机转速、驱动电机）加入 EVCC 开放 API 订阅（仅在该车型上订阅，E5 订阅列表不变），读不到再回退内置通道。
+- **EVCC 授权提醒**：数据通道为 EVCC 开放 API（默认或用户选择）而 EVCC 未授权（未授权、开放 API 未开启、缺少绑定权限）时，打开 App 后弹窗提醒并可一键跳转 EVCC 授权；每次打开最多一次，页面重建不重复提醒。未安装或连接中不弹。

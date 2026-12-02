@@ -216,15 +216,16 @@ final class DataSheet {
         group("Range", "续航");
         double mode = sigV(sig, "RANGE_MODE");
         String rangeSrc = d.optString("rangeSource", "");
-        row(detailed ? "Displayed electric range" : "Car range", detailed ? "仪表纯电续航" : "车机续航", f(n(d, "rangeKm"), 0, " km"), rangeSrc.isEmpty() ? source("rangeKm", "VHAL RANGE_REMAINING") : rangeSrc, "As the car shows it, under its display mode", "车机显示的续航，跟随车机的显示模式");
+        boolean electricRange = detailed || VehicleProfile.rangeRemainingIsCombined();
+        row(electricRange ? "Displayed electric range" : "Car range", electricRange ? "仪表纯电续航" : "车机续航", f(n(d, "rangeKm"), 0, " km"), rangeSrc.isEmpty() ? source("rangeKm", "VHAL RANGE_REMAINING") : rangeSrc, "As the car shows it, under its display mode", "车机显示的续航，跟随车机的显示模式");
         if (detailed) {
             row("Estimated electric range (APVP)", "纯电预估续航（APVP）", f(n(flow, "dx11EstimatedRangeKm"), 0, " km"),
                     source("dx11EstimatedRangeKm", ""), "Separately reported electric range estimate", "单独上报的纯电预估里程");
         }
         if (hy != null) {
-            row("Fuel range", "燃油续航", f(n(hy, "fuelRangeKm"), 0, " km"), source("fuelRangeKm", ""),
+            row("Fuel range", "燃油续航", f(n(hy, "fuelRangeKm"), 0, " km"), source("fuelRangeKm", "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL"),
                     "Estimated remaining range on fuel", "车机估算的剩余燃油续航");
-            row("Combined range", "综合续航", f(n(hy, "combinedRangeKm"), 0, " km"), source("combinedRangeKm", ""),
+            row("Combined range", "综合续航", f(n(hy, "combinedRangeKm"), 0, " km"), source("combinedRangeKm", "VHAL RANGE_REMAINING"),
                     "Combined electric and fuel range reported by VHAL RANGE_REMAINING", "VHAL RANGE_REMAINING 上报的油电综合续航");
         }
         row("Range display mode", "续航显示模式", mode == 1 ? t("Rated", "标称") : mode == 2 ? t("Dynamic", "动态") : "", src(sig, "RANGE_MODE"), "1 = rated, 2 = dynamic", "1 = 标称，2 = 动态");
@@ -262,9 +263,9 @@ final class DataSheet {
             double propMode = n(hy, "propulsionMode");
             row("Propulsion state", "动力驱动状态", Double.isFinite(propMode) ? I18n.t(Lynk08Vhal.propulsionStateLabel(propMode)) : "",
                     source("propulsionMode", ""), "Active EV / engine / charging drive state", "当前电驱、发动机直驱或发电状态");
-            row("Engine speed", "发动机转速", f(n(hy, "engineRpm"), 0, " rpm"), source("engineRpm", ""),
+            row("Engine speed", "发动机转速", f(n(hy, "engineRpm"), 0, " rpm"), source("engineRpm", "APVP EngNSafeEngN"),
                     "Live engine RPM reported by VDDM", "VDDM 上报的实时发动机转速");
-            row("Fuel level", "燃油液位", f(n(hy, "fuelPct"), 0, " %"), source("fuelPct", ""),
+            row("Fuel level", "燃油液位", f(n(hy, "fuelPct"), 0, " %"), source("fuelPct", "VHAL TYPE_FUEL_PERCENTAGE"),
                     "Remaining fuel tank percentage", "油箱剩余油量百分比");
             double engKm = n(hy, "engineMileageKm");
             String evKmText = "";
@@ -319,7 +320,8 @@ final class DataSheet {
         double isgV = n(d, "isgVoltageV"), isgA = n(d, "isgCurrentA"), isg = isgV * isgA;
         double whlV = n(flow, "whlMotV"), whlA = n(flow, "whlMotA"), whl = n(flow, "whlMotW");
         double motor = Double.isFinite(isg) && Double.isFinite(whl) ? isg + whl : Double.isFinite(isg) ? isg : whl;
-        row("Motor", "电机", f(motor, 0, " W"), sources("IsgUDc × IsgIDc", "isgVoltageV", "isgCurrentA", "whlMotV", "whlMotA"), "Inverter voltage × current", "电机控制器电压 × 电流");
+        row("Motor", "电机", f(motor, 0, " W"), sources(Double.isFinite(whl) ? "IsgUDc × IsgIDc + WhlMotSysUdc × WhlMotSysIdc" : "IsgUDc × IsgIDc",
+                "isgVoltageV", "isgCurrentA", "whlMotV", "whlMotA"), "Inverter voltage × current", "电机控制器电压 × 电流");
         if (hy != null) {
             row("P1 ISG motor", "P1 发电/驱动电机", join(" · ", f(isgV, 1, " V"), f(isgA, 1, " A"), f(isg, 0, " W")),
                     sources("IsgUDc / IsgIDc", "isgVoltageV", "isgCurrentA"), "P1 motor bus voltage, current and power", "P1 电机母线电压、电流与功率");

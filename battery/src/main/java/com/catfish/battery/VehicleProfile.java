@@ -22,6 +22,8 @@ final class VehicleProfile {
         GALAXY_E5("银河 E5", "Galaxy E5", "E245"),
         EX5("吉利 EX5", "Geely EX5", "E245"),
         EX5_EMI("吉利 EX5 EM-i", "Geely EX5 EM-i", "P145"),
+        // 2026 Galaxy Starship 7 EM-i (China; the EX5 EM-i abroad): a plug-in hybrid on the E245 data paths
+        STARSHIP_7("银河星舰 7", "Galaxy Starship 7", "P145"),
         EX2("吉利 EX2", "Geely EX2", "E22"),
         LYNK_08("领克 08", "Lynk & Co 08", "DX11"),
         GENERIC("吉利车型", "Geely", "");
@@ -76,6 +78,9 @@ final class VehicleProfile {
         String m = norm(buildModel), info = norm(vhalInfoModel);
         VehiclePlatform platform = VehiclePlatform.of(buildProduct);
         if (otherDx11Build(m, buildProduct)) return UNKNOWN;
+        // only the build checked on a car (2026-12-02: Build.MODEL P145-A1-E04, Build.PRODUCT DHU650G, INFO_MODEL
+        // 512068); other P145 builds stay generic until one is checked
+        if (m.equals(STARSHIP_7_BUILD)) return new Identification(Model.STARSHIP_7, "Build.MODEL");
         if (oldDx11Code(m)) return new Identification(Model.LYNK_08, "Build.MODEL");
         if (platform == VehiclePlatform.LYNK_08) return new Identification(Model.LYNK_08, "Build.PRODUCT");
         if (m.equals("e245")) return new Identification(Model.GALAXY_E5, "Build.MODEL");
@@ -95,6 +100,8 @@ final class VehicleProfile {
         named = geelyName(info);
         return named == null ? UNKNOWN : new Identification(named, "VHAL INFO_MODEL");
     }
+
+    static final String STARSHIP_7_BUILD = "p145-a1-e04";
 
     private static boolean oldDx11Code(String model) {
         return model.equals("dx11") || model.equals("se1000_dx11_slave");
@@ -201,7 +208,7 @@ final class VehicleProfile {
         ratedSavedAt = 0;
         ratedDirty = false;
         rated.load(null);
-        BatterySettings.defaultCurrency = !usesE245Protocols() || model == Model.GALAXY_E5 ? "CNY" : "THB";
+        BatterySettings.defaultCurrency = chinaMarket() ? "CNY" : "THB";
         android.content.SharedPreferences p = store;
         if (p == null) return;
         nmc = usesE245Protocols() && p.getBoolean(packKey(KEY_CHEMISTRY), false);
@@ -235,7 +242,7 @@ final class VehicleProfile {
         modelSource = identity.source;
         familyNameOnly = identity.familyNameOnly;
         if (!previous.equals(packKey(""))) restorePack();
-        BatterySettings.defaultCurrency = !usesE245Protocols() || model == Model.GALAXY_E5 ? "CNY" : "THB";
+        BatterySettings.defaultCurrency = chinaMarket() ? "CNY" : "THB";
     }
 
     static boolean acceptsIdentity(Identification found) {
@@ -248,7 +255,7 @@ final class VehicleProfile {
         model = m == null ? Model.GENERIC : m;
         familyNameOnly = false;
         if (!previous.equals(packKey(""))) restorePack();
-        BatterySettings.defaultCurrency = !usesE245Protocols() || model == Model.GALAXY_E5 ? "CNY" : "THB";
+        BatterySettings.defaultCurrency = chinaMarket() ? "CNY" : "THB";
     }
 
     static synchronized void setManual(Model m) {
@@ -345,8 +352,19 @@ final class VehicleProfile {
      * comes from the BMS over CAN (HvBattEgyCdn, canspi) alone.
      */
     static boolean becmSohReadable() {
-        return usesE245Protocols() && model() != Model.GENERIC && model() != Model.GALAXY_E5;
+        // the cars it was written for; a model added later (the Starship 7 reads its SOH over CAN) is never sent the
+        // diagnostic request until it is checked on that car
+        Model m = model();
+        return usesE245Protocols() && (m == Model.EX5 || m == Model.EX5_EMI || m == Model.EX2);
     }
+
+    /** A China-market car: prices in CNY by default. */
+    private static boolean chinaMarket() {
+        return !usesE245Protocols() || model == Model.GALAXY_E5 || model == Model.STARSHIP_7;
+    }
+
+    /** The 2026 Galaxy Starship 7 EM-i on the E245 data paths: a plug-in hybrid (see the capabilities below). */
+    private static boolean starship7() { return usesE245Protocols() && model() == Model.STARSHIP_7; }
 
     enum Route { E245, DX11, UNMATCHED }
 
@@ -391,7 +409,7 @@ final class VehicleProfile {
      * The pages leave out what the car does not give instead of showing "--" (owner, 2026-12-02, on the Lynk 08: what
      * cannot be had is not shown at all). A value that comes later (a charge, a fit, a measurement) appears then.
      */
-    static boolean hidesUnavailableReadings() { return usesLynk08Signals(); }
+    static boolean hidesUnavailableReadings() { return usesLynk08Signals() || starship7(); }
 
     /** The Cells view (cell voltages and sensor temperatures) has something to show on this car. */
     static boolean showsCellsView() { return !bmsDetailNotReported(); }
@@ -400,10 +418,37 @@ final class VehicleProfile {
     static boolean showsHealthPage() { return !bmsDetailNotReported(); }
 
     /** The car has no 12 V battery sensor SOC (the DX11 reports the 12 V system voltage only). */
-    static boolean lvSocNotReported() { return usesLynk08Signals(); }
+    static boolean lvSocNotReported() {
+        // the Starship 7's 12 V sensor sends BattSocRaw 0 % and BattURaw 5 V (APVP and CAN, 2026-12-02): no sensor
+        return usesLynk08Signals() || starship7();
+    }
 
     /** A plug-in hybrid: the engine can drive the wheels or charge the pack, so driving use counts electric km only. */
-    static boolean hasCombustionEngine() { return usesLynk08Signals(); }
+    static boolean hasCombustionEngine() { return usesLynk08Signals() || starship7(); }
+
+    /**
+     * VHAL RANGE_REMAINING is the combined electric + fuel range (Starship 7: 319 = 198 electric + 121 fuel,
+     * 2026-12-02): the electric range is SENSOR_TYPE_ENDURANCE_MILEAGE_EV, and the combined one is shown as such.
+     */
+    static boolean rangeRemainingIsCombined() { return starship7(); }
+
+    /**
+     * The rated-condition range and the range at the charge target (DstEstimdToEmptyForDrvgElecPred / ForTarSoc1)
+     * read 0 here whatever the charge (APVP and CAN, 2026-12-02): a 0 is "not given", not an empty pack.
+     */
+    static boolean zeroRangeIsUnreported() { return starship7(); }
+
+    /** The car's own DBC puts TotDstTrvld in ZCU_CANFD2 0x3F (0x103 there is a head-unit settings frame). */
+    static boolean totDistanceInZcu2Frame3F() { return starship7(); }
+
+    /**
+     * HvCabinThermPwrCns / HvBattThermPwrCns stay 0 even with the air conditioning on (EVCC fleet logs of 12 Starship 7
+     * cars, 6 of them with HVAC_AC_ON true, 2026-12-02): the cabin climate and battery thermal loads are not given.
+     */
+    static boolean thermalPowerNotReported() { return starship7(); }
+
+    /** Fuel level and range, combined range and engine speed are read on the E245 paths (VHAL + APVP). */
+    static boolean readsE245HybridTelemetry() { return starship7(); }
 
     /**
      * The odometer comes in whole km only (no CAN 0.1 km feed): trips refine it by integrating the speed between the

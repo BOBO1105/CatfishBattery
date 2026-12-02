@@ -228,6 +228,7 @@ final class EnergyPage extends FrameLayout {
         row.setMinimumHeight(ui.dp(header ? 44 : 56));
         float[] weights = { 1.5f, 0.8f, 1.2f, 0.9f, 0.9f, 0.7f, 0.8f };
         for (int i = 0; i < cells.length; i++) {
+            if (i == 5 && VehicleProfile.thermalPowerNotReported()) continue; // no climate load on this car: no column
             TextView t = ui.oneLine(header ? ui.label(20) : ui.text(23, ui.text, i == 2 ? 700 : 400));
             ChargingUi.set(t, cells[i]);
             row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weights[i]));

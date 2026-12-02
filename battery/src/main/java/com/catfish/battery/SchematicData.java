@@ -28,6 +28,8 @@ final class SchematicData {
     /** Drawn at all: the SOH beside the SOC, the 12 V battery's SOC (with its battery), each range view. */
     final boolean showSoh = !VehicleProfile.bmsDetailNotReported(), showLvSoc = !VehicleProfile.lvSocNotReported();
     final boolean[] rangeShown = {true,true,true};
+    /** The loads rows drawn (motor, cabin climate, battery thermal, other). */
+    final boolean[] loadShown;
     // swipe card pages: range and energy, pack power, extremes ("--" / NaN / 0 when unknown)
     final String rangeKm, energyLeft, packKwText, powerState, highCellV;
     /** The range card's three views (RANGE_RATED_VIEW, RANGE_DYNAMIC_VIEW, RANGE_REAL_VIEW): value, the note under it. */
@@ -100,7 +102,11 @@ final class SchematicData {
         double motor = Double.isFinite(isg) && Double.isFinite(whl) ? isg + whl : Double.isFinite(isg) ? isg : whl;
         double cabin = number(current,"cabinThermW",0,40000);
         double thermal = number(current,"battThermW",0,40000);
-        double other = out ? Math.max(0,watts - motor - cabin - thermal - conv) : Double.NaN;
+        // a car that gives no cabin / battery thermal load (VehicleProfile.thermalPowerNotReported): those rows are left
+        // out and "other" is what the motor and the DC-DC do not take
+        boolean thermalGiven = !VehicleProfile.thermalPowerNotReported();
+        loadShown = new boolean[] {true,thermalGiven,thermalGiven,true};
+        double other = out ? Math.max(0,watts - motor - (thermalGiven ? cabin + thermal : 0) - conv) : Double.NaN;
         double[] loads = {motor,cabin,thermal,other};
         loadPower = new String[loads.length];
         shares = new double[loads.length];

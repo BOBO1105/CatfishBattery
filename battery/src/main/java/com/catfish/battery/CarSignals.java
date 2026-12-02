@@ -100,7 +100,7 @@ final class CarSignals {
                 new Source("CAN TotDstTrvld / BkpOfDstTrvldHiResl (0.1 km)", () -> PackEnergy.odometerHiResKm(System.currentTimeMillis())),
                 new Source("VHAL PERF_ODOMETER", () -> Math.floor(vhalFloat(PERF_ODOMETER, 1))),
                 new Source("CAN 0x160 BkpOfDstTrvld", () -> PackEnergy.odometerKm(System.currentTimeMillis())));
-        put(Q.RANGE_RATED, new Source("APVP DstEstimdToEmptyForDrvgElecPred", () -> apvp(ApvpBatteryStream.RATED_REMAIN, 0, 2000)));
+        put(Q.RANGE_RATED, new Source("APVP DstEstimdToEmptyForDrvgElecPred", () -> givenRange(apvp(ApvpBatteryStream.RATED_REMAIN, 0, 2000))));
         put(Q.RANGE_MODE, new Source("APVP ShowTypOfDTESet", () -> apvp(ApvpBatteryStream.RANGE_MODE, 1, 2)));
         put(Q.FULL_RANGE,
                 new Source("APVP DstEstimdToEmptyForTarSoc1", () -> apvp(ApvpBatteryStream.FULL_RANGE, 1, 2000)),
@@ -236,8 +236,10 @@ final class CarSignals {
                 o = EvccApiChannel.reading(EvccApiChannel.CAN_ODOMETER, 1, 2_000_000);
                 return o != null ? new Value(Math.floor(o.value), o.displaySource()) : Value.NONE;
             }
-            case RANGE_RATED:
-                return evccValue(EvccApiChannel.reading(ApvpBatteryStream.RATED_REMAIN, 0, 2000), 1, false);
+            case RANGE_RATED: {
+                Value r = evccValue(EvccApiChannel.reading(ApvpBatteryStream.RATED_REMAIN, 0, 2000), 1, false);
+                return r.known() && Double.isFinite(givenRange(r.v)) ? r : Value.NONE;
+            }
             case RANGE_MODE:
                 return evccValue(EvccApiChannel.reading(ApvpBatteryStream.RANGE_MODE, 1, 2), 1, false);
             case FULL_RANGE: {
@@ -247,6 +249,11 @@ final class CarSignals {
             default:
                 return Value.NONE;
         }
+    }
+
+    /** A range the car gives: NaN for the 0 a car sends whatever the charge (VehicleProfile.zeroRangeIsUnreported). */
+    static double givenRange(double km) {
+        return km <= 0 && VehicleProfile.zeroRangeIsUnreported() ? Double.NaN : km;
     }
 
     private static Value evccValue(EvccApiChannel.Reading r, double scale, boolean floor) {

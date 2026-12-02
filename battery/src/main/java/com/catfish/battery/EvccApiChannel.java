@@ -206,6 +206,12 @@ final class EvccApiChannel {
 
     private static final List<Binding> BINDINGS = buildBindings();
     private static final Map<Integer, Binding> BINDING_BY_KEY = indexBindings();
+    /**
+     * A plug-in hybrid on the E245 paths (VehicleProfile.readsE245HybridTelemetry: the Galaxy Starship 7): electric and
+     * fuel range, fuel level, engine speed and the traction motor. Subscribed only there, so a Galaxy E5 keeps its list.
+     */
+    private static final List<Binding> HYBRID_BINDINGS = buildHybridBindings();
+    private static final Map<Integer, Binding> HYBRID_BY_KEY = index(HYBRID_BINDINGS);
 
     // DX11 is a plug-in hybrid. Its standard RANGE_REMAINING is the combined fuel/electric range.
     // APVP IDs also shift between builds, so use its names and subscribe only within their source.
@@ -349,10 +355,26 @@ final class EvccApiChannel {
         return Collections.unmodifiableList(b);
     }
 
-    private static Map<Integer, Binding> indexBindings() {
+    private static Map<Integer, Binding> indexBindings() { return index(BINDINGS); }
+
+    private static Map<Integer, Binding> index(List<Binding> bindings) {
         Map<Integer, Binding> m = new HashMap<>();
-        for (Binding b : BINDINGS) m.put(b.key, b);
+        for (Binding b : bindings) m.put(b.key, b);
         return Collections.unmodifiableMap(m);
+    }
+
+    private static List<Binding> buildHybridBindings() {
+        List<Binding> b = new ArrayList<>();
+        b.add(bind(VehicleBatteryReader.EV_RANGE_KM, Arrays.asList(PropertySelector.byId(VehicleBatteryReader.EV_RANGE_KM),
+                PropertySelector.byName("SENSOR_TYPE_ENDURANCE_MILEAGE_EV")), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.FUEL_RANGE_KM, Arrays.asList(PropertySelector.byId(VehicleBatteryReader.FUEL_RANGE_KM),
+                PropertySelector.byName("SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL")), Collections.emptyList()));
+        b.add(bind(VehicleBatteryReader.FUEL_PERCENT, Arrays.asList(PropertySelector.byId(VehicleBatteryReader.FUEL_PERCENT),
+                PropertySelector.byName("TYPE_FUEL_PERCENTAGE")), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.DX11_ENGINE_RPM, names("EngNSafeEngN"), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.WHL_MOT_V, names("WhlMotSysUdc"), Collections.emptyList()));
+        b.add(bind(ApvpBatteryStream.WHL_MOT_A, names("WhlMotSysIdc"), Collections.emptyList()));
+        return Collections.unmodifiableList(b);
     }
 
     private static Binding bind(int key, List<PropertySelector> selectors, List<PropertySelector> geelySelectors) {
@@ -562,6 +584,17 @@ final class EvccApiChannel {
         }
     }
 
+    /**
+     * EVCC Open API is the data channel (the default, or the driver's pick) and EVCC refuses it for want of the
+     * driver's authorization: not authorized, the Open API not enabled for the app, or the binding permission missing.
+     * Not installed, connecting or disconnected are not authorization problems.
+     */
+    static boolean needsAuthorization() { return mode == Mode.EVCC && needsAuthorization(state); }
+
+    static boolean needsAuthorization(State s) {
+        return s == State.UNAUTHORIZED || s == State.SERVICE_DISABLED || s == State.MISSING_PERMISSION;
+    }
+
     /** Opens EVCC's per-app authorization dialog, falling back to EVCC Open API settings on older EVCC builds. */
     static boolean openAuthorization(Context context) {
         if (context == null) return false;
@@ -625,6 +658,7 @@ final class EvccApiChannel {
         }
         if (!VehicleProfile.usesE245Protocols()) return null;
         Binding b = BINDING_BY_KEY.get(key);
+        if (b == null && VehicleProfile.readsE245HybridTelemetry()) b = HYBRID_BY_KEY.get(key);
         if (b == null) return null;
         Reading hit = findReading(b.canSelectors, lo, hi);
         if (hit != null) return hit;
@@ -1019,7 +1053,9 @@ final class EvccApiChannel {
         boolean includeGeely = states.isEmpty() || anySourceActive(states, Source.GEELY_CAPI, Source.GEELY_AIDL);
         List<PropertySelector> out = new ArrayList<>();
         Set<PropertySelector> seen = new HashSet<>();
-        for (Binding b : BINDINGS) {
+        List<Binding> bindings = new ArrayList<>(BINDINGS);
+        if (VehicleProfile.readsE245HybridTelemetry()) bindings.addAll(HYBRID_BINDINGS);
+        for (Binding b : bindings) {
             if (includeCan) {
                 for (PropertySelector s : b.canSelectors) if (seen.add(s)) out.add(s);
             }
