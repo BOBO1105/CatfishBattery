@@ -1795,6 +1795,20 @@ final class EvccApiChannel {
                 v -> v == 1 ? I18n.t("Rated") : v == 2 ? I18n.t("Dynamic") : UiFormat.MISSING, evcc));
         out.add(signalRow("Range", "Rated-condition range", CarSignals.Q.RANGE_RATED, ApvpBatteryStream.RATED_REMAIN, v -> UiFormat.fixed(v, 0, " km"), evcc));
         out.add(signalRow("Range", "Range at charge target", CarSignals.Q.FULL_RANGE, ApvpBatteryStream.FULL_RANGE, v -> UiFormat.fixed(v, 0, " km"), evcc));
+        if (VehicleProfile.readsE245HybridTelemetry()) {
+            out.add(scalarRow("Hybrid", "Combined range", r, VehicleBatteryReader.RANGE_KM, 0, 3000,
+                    "VHAL RANGE_REMAINING", v -> UiFormat.fixed(v, 0, " km"), evcc));
+            out.add(scalarRow("Hybrid", "Fuel range", r, VehicleBatteryReader.FUEL_RANGE_KM, 0, 2000,
+                    "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL", v -> UiFormat.fixed(v, 0, " km"), evcc));
+            out.add(scalarRow("Hybrid", "Fuel level", r, VehicleBatteryReader.FUEL_PERCENT, 0, 100,
+                    "VHAL TYPE_FUEL_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));
+            out.add(scalarRow("Hybrid", "Engine speed", r, ApvpBatteryStream.DX11_ENGINE_RPM, 0, 10000,
+                    "APVP EngNSafeEngN", v -> UiFormat.fixed(v, 0, " rpm"), evcc));
+            out.add(scalarRow("Hybrid", "Traction motor voltage", r, ApvpBatteryStream.WHL_MOT_V, 0, 1000,
+                    "APVP WhlMotSysUdc", v -> UiFormat.fixed(v, 1, " V"), evcc));
+            out.add(scalarRow("Hybrid", "Traction motor current", r, ApvpBatteryStream.WHL_MOT_A, -1000, 1000,
+                    "APVP WhlMotSysIdc", v -> UiFormat.fixed(v, 1, " A"), evcc));
+        }
         // DC-DC, loads & charging
         if (VehicleProfile.usesLynk08Signals()) {
             out.add(scalarRow("Hybrid", "Combined range", r, Lynk08Vhal.KEY_COMBINED_RANGE, 0, 3000,
@@ -1933,20 +1947,24 @@ final class EvccApiChannel {
     }
 
     private static PropertyRow rangeRow(VehicleBatteryReader r, boolean evccMode) {
+        // On these hybrids RANGE_REMAINING includes fuel; use the same electric range as the battery snapshot.
+        boolean combined = VehicleProfile.rangeRemainingIsCombined();
+        int key = combined ? VehicleBatteryReader.EV_RANGE_KM : VehicleBatteryReader.RANGE_KM;
+        String label = combined ? "Electric range" : "Car range";
         if (evccMode) {
-            Reading ev = reading(VehicleBatteryReader.RANGE_KM, 0, 1500);
+            Reading ev = reading(key, 0, 1500);
             if (ev != null) {
-                return new PropertyRow("Range", "Car range", Route.EVCC, routeTag(Route.EVCC, ev.source),
+                return new PropertyRow("Range", label, Route.EVCC, routeTag(Route.EVCC, ev.source),
                         ev.displaySource(), UiFormat.fixed(ev.value, 0, " km"));
             }
         }
         Double nat = r == null ? null : r.nativeRangeKm();
         if (nat != null) {
             Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
-            return new PropertyRow("Range", "Car range", route, routeTag(route, ""),
+            return new PropertyRow("Range", label, route, routeTag(route, ""),
                     r.nativeRangeSource(), UiFormat.fixed(nat, 0, " km"));
         }
-        return unavailableRow("Range", "Car range", VehicleBatteryReader.RANGE_KM, evccMode);
+        return unavailableRow("Range", label, key, evccMode);
     }
 
     private static PropertyRow unavailableRow(String group, String label, int diagKey, boolean evccMode) {

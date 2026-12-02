@@ -504,3 +504,11 @@ Owner: replace every worked-out figure that the car gives more precisely, keep t
 - **不依赖 EVCC 的 CAN**：这台车的 EVCC CAN 源当前未开启。App 自己按车机 DBC 解 canspi，实测与 DBC 一致：412 V、BMS SOC 63.7 %、单体 3.317–3.321 V、剩余 16.78 / 可充入 9.50 kWh、SOH 96.5 %、SOC 窗口 3–100 %、容量 70.6 Ah、里程 0x3F 与 0x3C0 均为 12883.7 km。
 - 重启后这台车的 VHAL / APVP gRPC（40004 / 40005）在监听，内置通道可用；E245 的厂商 VHAL ID 在 DX11-A1 上均不存在，内置回退不会读错属性。
 - 这台车不允许从 ADB 安装（`verifier_verify_adb_installs` 被系统锁定为 1，`verifier_default_response` = -1），只能经 EVCC 商店安装。
+
+### 1.9.7 数据诊断补充
+
+- 数据连接诊断此前只为旧款 DX11 展示混动属性，星舰 7 / 26 款领克 08 没有对应行。按 `readsE245HybridTelemetry()` 能力补入综合/燃油续航、油量、发动机转速和驱动电机电压/电流，并保留 EVCC、内置回退与不可用状态；不改动布局或 DPI。
+- 混动车诊断中的续航与电池快照统一读取 `SENSOR_TYPE_ENDURANCE_MILEAGE_EV`，综合续航 `RANGE_REMAINING` 单独列出，避免切换数据通道后同一行改变含义。
+- 增加两种车型的描述符名称解析、诊断快照、缺值及 E5 隔离回归测试；这些是 JVM 测试数据，不是实车读数。
+- 续接检查确认目标车仍运行 1.9.6（33），1.9.7 尚未安装验证。README 更正先前“DX11-A1 没有 gRPC”的笼统结论，仅记载已观察到的会话状态，不推断所有同型号车均有内置通道。
+- 本地验证：`testDebugUnitTest` 398 项通过，`assembleRelease` 与 `lintRelease` 通过（0 错误、12 警告）。本轮未做模拟器与 1.9.7 实车检查；本机缺少 UI 检查脚本要求的 emulator 工具与 `geely_a11` AVD。

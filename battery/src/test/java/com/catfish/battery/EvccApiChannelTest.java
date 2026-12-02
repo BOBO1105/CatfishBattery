@@ -31,6 +31,7 @@ public class EvccApiChannelTest {
         VhalStream.floats().clear();
         VhalStream.ints().clear();
         PackEnergy.setLatest(null);
+        PackEnergy.setHiResOdometerForTest(Double.NaN, 0);
         VehicleProfile.reset();
         CarSignals.carGear = null;
         I18n.setZh(false);
@@ -167,6 +168,57 @@ public class EvccApiChannelTest {
         // a Galaxy E5 never subscribes them, nor reads them
         VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
         assertEquals(null, EvccApiChannel.reading(VehicleBatteryReader.EV_RANGE_KM, 0, 1500));
+    }
+
+    @Test
+    public void geea3DiagnosticSnapshotIncludesHybridValuesAndSeparatesElectricRange() {
+        for (VehicleProfile.Model model : new VehicleProfile.Model[] {
+                VehicleProfile.Model.LYNK_08_2026, VehicleProfile.Model.STARSHIP_7 }) {
+            EvccApiChannel.resetForTest();
+            VehicleProfile.setDetectedModel(model);
+            EvccApiChannel.setModeForTest(EvccApiChannel.Mode.EVCC, EvccApiChannel.State.CONNECTED);
+            String[] names = { "SENSOR_TYPE_ENDURANCE_MILEAGE_EV", "SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL",
+                    "TYPE_FUEL_PERCENTAGE", "EngNSafeEngN", "WhlMotSysUdc", "WhlMotSysIdc", "RANGE_REMAINING" };
+            double[] values = { 125, 330, 40, 1200, 400, -12.5, 455 };
+            String[] labels = { "Electric range", "Fuel range", "Fuel level", "Engine speed",
+                    "Traction motor voltage", "Traction motor current", "Combined range" };
+            String[] formatted = { "125 km", "330 km", "40 %", "1200 rpm", "400.0 V", "−12.5 A", "455 km" };
+            for (int i = 0; i < names.length; i++) {
+                // A descriptor-only reply must resolve too, without a requested selector or a fixed vendor ID.
+                String source = i >= 3 && i <= 5 ? Source.APVP : Source.VHAL;
+                EvccApiChannel.acceptRecord(rec(null, source, names[i],
+                        numVal(ValueType.DOUBLE, values[i], null, null, null, true, Status.AVAILABLE), Status.OK),
+                        System.currentTimeMillis());
+            }
+            List<EvccApiChannel.PropertyRow> rows = EvccApiChannel.statusSnapshot().properties;
+            for (int i = 0; i < labels.length; i++) {
+                EvccApiChannel.PropertyRow row = findRow(rows, labels[i]);
+                assertEquals(model + " " + labels[i], EvccApiChannel.Route.EVCC, row.route);
+                assertEquals(formatted[i], row.valueText);
+                assertTrue(row.sourceDetail.contains(names[i]));
+                assertTrue("Chinese translation: " + labels[i], I18n.table().containsKey(labels[i]));
+            }
+        }
+    }
+
+    @Test
+    public void missingHybridValuesStayUnavailableAndDoNotAppearOnTheE5() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08_2026);
+        EvccApiChannel.setModeForTest(EvccApiChannel.Mode.EVCC, EvccApiChannel.State.CONNECTED);
+        EvccApiChannel.acceptRecord(rec(PropertySelector.byName("EngNSafeEngN"), Source.APVP, "EngNSafeEngN",
+                numVal(ValueType.DOUBLE, 0.0, null, null, null, false, Status.PENDING), Status.PENDING),
+                System.currentTimeMillis());
+        List<EvccApiChannel.PropertyRow> rows = EvccApiChannel.statusSnapshot().properties;
+        for (String label : new String[] { "Electric range", "Fuel range", "Fuel level", "Engine speed",
+                "Traction motor voltage", "Traction motor current", "Combined range" }) {
+            EvccApiChannel.PropertyRow row = findRow(rows, label);
+            assertEquals(EvccApiChannel.Route.UNAVAILABLE, row.route);
+            assertEquals(UiFormat.MISSING, row.valueText);
+        }
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        rows = EvccApiChannel.statusSnapshot().properties;
+        assertNotNull(findRow(rows, "Car range"));
+        for (EvccApiChannel.PropertyRow row : rows) assertFalse("Hybrid".equals(row.group));
     }
 
     @Test
