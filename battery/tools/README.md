@@ -6,7 +6,10 @@ screenshots as live vehicle readings. The APK itself has no fixture data.
 
 ## Native pages on local firmware VMs
 
-Use an explicit, already running firmware VM, with its GUI visible. Do not run
+Test one firmware VM at a time, with its GUI visible: finish the current VM's checks,
+restore its temporary settings, and close it before starting the next test VM.
+Do not start multiple test VMs together or stop unrelated VMs owned by another task.
+Use an explicit serial. Do not run
 the legacy AVD sweep below while a firmware VM owns port 5580. From the repository
 root, with the existing SDK and JDK available:
 
@@ -35,13 +38,17 @@ Confirm current profile/serial mappings before using those examples. The Python
 3.9+ wrapper checks `ro.kernel.qemu`, reads the active user, runs day and night,
 then restores the original night mode and cold-starts the app after ending the
 instrumented process (without clearing any data). The instrumentation also rejects physical
-hardware. It visits seven native pages, Schematic/Cells, all Settings sections,
+hardware. It visits eight top-level tabs (including Schematic and Cells), all Settings sections,
 and the production EVCC authorization / CAN odometer dialogs. It checks Later,
 Cancel and invalid odometer input without saving it. The odometer dialog is
 opened directly for layout checks even when the VM profile does not expose its
 settings entry. Authorization is not granted or revoked; the popup's retry and
 once-per-opening policy is covered separately by JVM tests.
 
+It also checks that the title's data-status badge is visible on every page, the
+two pack tabs select the matching content, and temperature legends align with their facts
+even when capacity readings are unavailable.
+Each capture requires a focused target window and uses the current display's `screencap` image.
 Each theme exports 19 screenshots, text sizes/bounds and effective DPI through
 the instrumentation result pipe. `coverage.json` records the device, active
 user, system DPI, keyboard availability, theme results and restored night mode.

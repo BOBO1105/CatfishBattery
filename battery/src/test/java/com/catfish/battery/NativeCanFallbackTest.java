@@ -55,13 +55,13 @@ public class NativeCanFallbackTest {
         VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
         long now = System.currentTimeMillis() - 100;
         NativeCanFallback.sampleForTest(energy(now), now);
-        NativeCanFallback.sampleForTest(sample(now + 1, frame(2, 0x141, 8, 18, 11, 1400)), now + 1);
+        NativeCanFallback.sampleForTest(sample(now + 1, frame(2, 0x293, 8, 63, 8, 192)), now + 1);
         assertTrue(EvccApiChannel.statusSnapshot().nativeCanFresh);
-        assertEquals(350, NativeCanFallback.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 1000), 0);
+        assertEquals(96, NativeCanFallback.scalar(EvccApiChannel.CAN_SOH_PCT, 0, 100), 0);
         assertNull(PackEnergy.nativeLatest());
         NativeCanFallback.sampleForTest(null, now + 2);
         assertFalse(EvccApiChannel.statusSnapshot().nativeCanFresh);
-        assertNull(NativeCanFallback.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 1000));
+        assertNull(NativeCanFallback.scalar(EvccApiChannel.CAN_SOH_PCT, 0, 100));
     }
 
     @Test public void retainedReplayedFutureAndDisconnectedSnapshotsCannotReviveNativeCaches() {

@@ -2,9 +2,6 @@ package com.catfish.battery;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.SpannableStringBuilder;
@@ -26,10 +23,8 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 /**
- * Status page: the Pack card (title, live badge, Schematic/Cells switch, cell over sensor counters, two-tap
- * Reset totals), the schematic with its energy-flow overlay or the Cells view, the legend, and the facts rows with the
- * energy totals. Native port of the WebView status page (BatteryWebPages renderBattery / batteryScript). The SOH badge
- * left the header: SOH is drawn in the schematic's HV PACK block (backlog 2).
+ * Shared content for the top-level Schematic and Cells tabs: the original schematic and energy-flow overlay,
+ * legends and facts. Data freshness is shown by the activity header and also dims stale pack readings here.
  */
 final class StatusPage extends FrameLayout {
     private static final String TAG = "CatfishBattery";
@@ -45,10 +40,8 @@ final class StatusPage extends FrameLayout {
     private final StatusStyle s;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private final StatusFreshness freshness = new StatusFreshness();
     private final SharedPreferences prefs;
 
-    private final TextView liveBadge, tabSchematic, tabCells, cellCount, sensorCount;
     private final TextView cellMax, cellMin, cellDelta, tMax, tMin, tSpread;
     private final TextView[] factTitles = new TextView[6];
     private final TextView capNominal, capUsable, capRemaining, capNominalNote, capUsableNote, capRemainingNote;
@@ -62,8 +55,7 @@ final class StatusPage extends FrameLayout {
     private final FlowOverlayView flow;
     private final CellsView cells;
 
-    private boolean visible, cellsShown;
-    private int liveColor;
+    private boolean visible, cellsShown, dimmed;
     private JSONObject lastData, history;
     private long historyAt;
 
@@ -78,53 +70,8 @@ final class StatusPage extends FrameLayout {
         card.setPadding(s.px(28), s.px(24), s.px(28), s.px(24));
         addView(card, match());
 
-        // header: title on the left, the actions on the right
-        LinearLayout head = new LinearLayout(context);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setMinimumHeight(s.px(76));
-        LinearLayout titles = new LinearLayout(context);
-        titles.setOrientation(LinearLayout.VERTICAL);
-        TextView title = s.night ? s.text(context, 34, 500, s.text) : s.text(context, 32, 700, s.text);
-        title.setText(R.string.status_pack_title);
-        titles.addView(title);
-        head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-
-        // no "Reset totals" here any more: the totals left this page (2026-12-01); Settings > Totals & reset keeps it
-        liveBadge = badge(context, s.good);
-        LinearLayout tabs = new LinearLayout(context);
-        tabs.setPadding(s.px(6), s.px(6), s.px(6), s.px(6));
-        tabs.setBackground(s.night ? s.round(0, 999, StatusStyle.alpha(s.accent, 0.18f), 1) : s.round(s.bgDeep, 20, s.line, 1));
-        tabSchematic = tab(context, I18n.t("Schematic"));
-        tabCells = tab(context, I18n.t("Cells"));
-        tabs.addView(tabSchematic);
-        tabs.addView(tabCells, margins(wrap(), s.px(23), 0, 0, 0));
-        tabSchematic.setOnClickListener(v -> showCells(false, true));
-        tabCells.setOnClickListener(v -> showCells(true, true));
-        // no cell voltages or sensor temperatures on this car: no Cells view, so no switch either
-        if (!VehicleProfile.showsCellsView()) tabs.setVisibility(GONE);
-        cellCount = badge(context, s.accent);
-        sensorCount = badge(context, s.accent);
-        cellCount.setContentDescription(I18n.t("Cell voltages collected"));
-        sensorCount.setContentDescription(I18n.t("Temperature sensors seen"));
-        // cells over sensors, right-aligned, compact so the stack stays within the header height
-        LinearLayout counts = new LinearLayout(context);
-        counts.setOrientation(LinearLayout.VERTICAL);
-        counts.setGravity(Gravity.END);
-        for (TextView count : new TextView[]{ cellCount, sensorCount }) {
-            count.setMinHeight(s.px(36));
-            count.setPadding(s.px(16), s.px(3), s.px(16), s.px(3));
-        }
-        counts.addView(cellCount, wrap());
-        counts.addView(sensorCount, margins(wrap(), 0, s.px(6), 0, 0));
-        View[] actions = { liveBadge, tabs, counts };
-        for (int i = 0; i < actions.length; i++) head.addView(actions[i], margins(wrap(), i == 0 ? 0 : s.px(18), 0, 0, 0));
-        card.addView(head, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT), 0, 0, 0, s.px(20)));
-
-        // body: the schematic (pack + flow overlay + legend) or the Cells view
+        // The schematic and cells share the facts below; no collection badges crowd the drawing.
         FrameLayout body = new FrameLayout(context);
-        LinearLayout schem = new LinearLayout(context);
-        schem.setOrientation(LinearLayout.VERTICAL);
         FrameLayout wrap = new FrameLayout(context);
         // no panel here: PackSchematicView paints its own themed panel; a second one drew a double frame
         wrap.setClipToOutline(true);
@@ -138,7 +85,6 @@ final class StatusPage extends FrameLayout {
         packBox.addView(schematic, match());
         packBox.addView(flow, match());
         wrap.addView(packBox, match());
-        schem.addView(wrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         LinearLayout leg = new LinearLayout(context);
         legendCells = s.text(context, 20, 600, s.muted);
         legendSensors = s.text(context, 20, 600, s.muted);
@@ -153,25 +99,28 @@ final class StatusPage extends FrameLayout {
         sensorsSwatches = sensorsSw;
         leg.addView(scaleRow(context, legendCells, cellsSw),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3));
-        leg.addView(scaleRow(context, legendSensors, sensorsSw),
+        View sensorScale = scaleRow(context, legendSensors, sensorsSw);
+        sensorScale.setTag("pack_sensor_legend");
+        leg.addView(sensorScale,
                 margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3), s.px(18), 0, 0, 0));
         capLegend = capacityLegend(context);
         leg.addView(capLegend, margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 4.5f), s.px(18), 0, 0, 0));
         leg.setVisibility(VehicleProfile.showsPackSchematic() ? VISIBLE : GONE);
-        schem.addView(leg, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(14), 0, 0));
         cells = new CellsView(context);
-        body.addView(schem, match());
+        body.addView(wrap, match());
         body.addView(cells, match());
         card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        card.addView(leg, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(14), 0, 0));
         packWrap = wrap;
         legend = leg;
-        schematicPanel = schem;
+        schematicPanel = wrap;
 
         // facts: cells, sensors, energy totals (3 : 3 : 4.5 like the window CSS)
         LinearLayout facts = new LinearLayout(context);
         facts.setBaselineAligned(false);
         LinearLayout cellGroup = group(context), tempGroup = group(context), capGroup = group(context);
+        tempGroup.setTag("pack_temperature_facts");
         // every cell has a note line, so the six on the left line up with the four energy figures
         cellMaxNote = note(context, UiFormat.MISSING);
         cellMinNote = note(context, UiFormat.MISSING);
@@ -214,8 +163,9 @@ final class StatusPage extends FrameLayout {
     }
 
     /** Called about once a second while visible with BatteryDataHub.dataJson(). */
-    void refresh(JSONObject batteryData) {
+    void refresh(JSONObject batteryData, StatusFreshness.State state) {
         if (batteryData == null) return;
+        dimmed = state.dim;
         lastData = batteryData;
         draw(batteryData);
     }
@@ -236,25 +186,13 @@ final class StatusPage extends FrameLayout {
     }
 
     private void draw(JSONObject data) {
-        StatusFreshness.State f = freshness.update(data.optBoolean("streamConnected", false),
-                data.optLong("lastUpdatedMs", 0), System.currentTimeMillis());
-        set(liveBadge, f.label);
-        int live = f.kind == StatusFreshness.LIVE ? s.good : f.kind == StatusFreshness.STALE ? s.warn : s.night ? s.muted : s.danger;
-        if (liveColor != live) {
-            liveColor = live;
-            liveBadge.setTextColor(live);
-            liveBadge.setBackground(badgeBg(live, f.kind == StatusFreshness.OFFLINE && s.night));
-            liveBadge.setCompoundDrawablesRelativeWithIntrinsicBounds(dot(live), null, null, null);
-        }
-        float alpha = f.dim ? 0.6f : 1f;
+        float alpha = dimmed ? 0.6f : 1f;
         packWrap.setAlpha(alpha);
         legend.setAlpha(alpha);
         cells.setAlpha(alpha);
 
         StatusFacts x = StatusFacts.from(data);
         if (x.hybridSummary) {
-            set(cellCount, x.hyBadgeTop);
-            set(sensorCount, x.hyBadgeBottom);
             for (int i = 0; i < 6; i++) set(factTitles[i], x.hyTitle[i]);
             set(cellMax, x.hyVal[0]);
             set(cellMin, x.hyVal[1]);
@@ -276,8 +214,6 @@ final class StatusPage extends FrameLayout {
             set(legendCells, x.hyLegendLeft);
             set(legendSensors, x.hyLegendMid);
         } else {
-            set(cellCount, x.cellCount);
-            set(sensorCount, x.sensorCount);
             set(factTitles[0], I18n.t("Max"));
             set(factTitles[1], I18n.t("Min"));
             set(factTitles[2], I18n.t("Diff"));
@@ -317,7 +253,8 @@ final class StatusPage extends FrameLayout {
             shown((View) capUsable.getParent(), usable);
             shown((View) capRemaining.getParent(), remaining);
             shown(capacityBattery, remaining);
-            shown(capLegend, usable || remaining);
+            // Reserve its column even without capacity readings, so the other legends stay over their facts.
+            capLegend.setVisibility(usable || remaining ? View.VISIBLE : View.INVISIBLE);
         }
 
         if (cellsShown) cells.setModel(CellsModel.from(data));
@@ -362,13 +299,14 @@ final class StatusPage extends FrameLayout {
     /** "cells" or "schematic", from the launch intent. */
     void showView(String view) { showCells("cells".equals(view), true); }
 
+    boolean cellsShown() { return cellsShown; }
+
     private void showCells(boolean on, boolean save) {
         if (!VehicleProfile.showsCellsView()) on = false;
         cellsShown = on;
         schematicPanel.setVisibility(on ? View.GONE : View.VISIBLE);
         cells.setVisibility(on ? View.VISIBLE : View.GONE);
-        styleTab(tabSchematic, !on);
-        styleTab(tabCells, on);
+        legend.setVisibility(!on && VehicleProfile.showsPackSchematic() ? View.VISIBLE : View.GONE);
         boolean run = visible && !on;
         flow.setRunning(run);
         schematic.setRunning(run);
@@ -428,52 +366,6 @@ final class StatusPage extends FrameLayout {
         row.addView(label, margins(wrap(), 0, 0, s.px(14), 0));
         row.addView(sw, wrap());
         return row;
-    }
-
-    private TextView badge(Context c, int color) {
-        TextView t = s.text(c, 21, s.night ? 600 : 700, color);
-        t.setGravity(Gravity.CENTER);
-        t.setMinHeight(s.px(48));
-        t.setPadding(s.px(18), s.px(8), s.px(18), s.px(8));
-        t.setCompoundDrawablePadding(s.px(8));
-        t.setMaxLines(1);
-        t.setBackground(badgeBg(color, false));
-        return t;
-    }
-
-    /** Day: a tinted pill; night: an outline only. */
-    private GradientDrawable badgeBg(int color, boolean quiet) {
-        if (s.night) return s.round(0, 999, quiet ? 0x1FFFFFFF : StatusStyle.alpha(color, 0.35f), 1);
-        return s.round(StatusStyle.alpha(color, 0.10f), 999, StatusStyle.alpha(color, 0.25f), 1);
-    }
-
-    private GradientDrawable dot(int color) {
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.OVAL);
-        d.setColor(color);
-        d.setSize(s.px(10), s.px(10));
-        return d;
-    }
-
-    private TextView tab(Context c, String text) {
-        TextView t = s.text(c, 24, s.night ? 600 : 700, s.muted);
-        t.setText(text);
-        t.setGravity(Gravity.CENTER);
-        t.setMinHeight(s.px(76));
-        t.setMinWidth(s.px(92));
-        t.setPadding(s.px(26), s.px(12), s.px(26), s.px(12));
-        t.setClickable(true);
-        return t;
-    }
-
-    private void styleTab(TextView t, boolean active) {
-        t.setSelected(active);
-        t.setTextColor(active ? s.onAccent : s.muted);
-        t.setBackground(pressable(s.round(active ? s.accent : 0, s.night ? 999 : 15, 0, 0)));
-    }
-
-    private RippleDrawable pressable(GradientDrawable shape) {
-        return new RippleDrawable(ColorStateList.valueOf(StatusStyle.alpha(s.accent, 0.3f)), shape, null);
     }
 
     private LinearLayout group(Context c) {

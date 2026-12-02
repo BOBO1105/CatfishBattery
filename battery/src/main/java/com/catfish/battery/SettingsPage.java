@@ -1,6 +1,7 @@
 package com.catfish.battery;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -16,6 +17,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -44,7 +46,9 @@ final class SettingsPage extends FrameLayout {
 
     private final ChargingUi ui;
     private static final String[] SECTIONS = { "Vehicle & language", "Data connection", "Region", "Preferences", "Chargers & prices", "Totals & reset", "About" };
-    private static final String[] ICONS = { "\uD83D\uDE97", "\u21C4", "\uD83C\uDF0F", "\u2699\uFE0E", "\u26A1\uFE0E", "\u21BB", "i" };
+    private static final int[] ICONS = { R.drawable.ic_settings_vehicle, R.drawable.ic_settings_connection,
+            R.drawable.ic_settings_region, R.drawable.ic_settings_preferences, R.drawable.ic_settings_chargers,
+            R.drawable.ic_settings_totals, R.drawable.ic_settings_about };
     // summary slots, in SECTIONS order
     private static final int S_VEHICLE = 0, S_CONNECTION = 1, S_REGION = 2, S_PREFS = 3, S_CHARGERS = 4, S_TOTALS = 5, S_ABOUT = 6;
     private static final long CONNECTION_POLL_MS = 2_000L;
@@ -58,6 +62,7 @@ final class SettingsPage extends FrameLayout {
     private TextView chargersNote;
     private final View[] items = new View[SECTIONS.length], panes;
     private final TextView[] summaries = new TextView[SECTIONS.length];
+    private final ImageView[] sectionIcons = new ImageView[SECTIONS.length];
     private final ScrollView detail;
     private final TextView state;
     private final Button save;
@@ -91,7 +96,7 @@ final class SettingsPage extends FrameLayout {
         for (int i = 0; i < SECTIONS.length; i++) {
             final int at = i;
             summaries[i] = ui.oneLine(ui.text(20, ui.muted, 400));
-            items[i] = item(ICONS[i], SECTIONS[i], summaries[i]);
+            items[i] = item(i, SECTIONS[i], summaries[i]);
             items[i].setOnClickListener(v -> show(at));
             LinearLayout.LayoutParams lp = ChargingUi.fillWidth();
             if (i > 0) lp.topMargin = ui.dp(12);
@@ -149,15 +154,17 @@ final class SettingsPage extends FrameLayout {
         show(0);
     }
 
-    private LinearLayout item(String icon, String title, TextView summary) {
+    private LinearLayout item(int section, String title, TextView summary) {
         LinearLayout row = ui.row();
         row.setPadding(ui.dp(20), ui.dp(18), ui.dp(16), ui.dp(18));
         row.setClickable(true);
         row.setFocusable(true);
-        TextView ic = ui.text(28, ui.accent, 700);
-        ic.setGravity(Gravity.CENTER);
-        ChargingUi.set(ic, icon);
-        ic.setBackground(ui.box(ui.night ? 0x1F4CC9F0 : 0x142368C5, 0, 16));
+        ImageView ic = new ImageView(getContext());
+        ic.setImageResource(ICONS[section]);
+        ic.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        ic.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+        ic.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); // the whole row has its section label
+        sectionIcons[section] = ic;
         row.addView(ic, new LinearLayout.LayoutParams(ui.dp(64), ui.dp(64)));
         LinearLayout text = ui.column();
         TextView t = ui.text(26, ui.text, 700);
@@ -183,6 +190,9 @@ final class SettingsPage extends FrameLayout {
             panes[i].setVisibility(on ? VISIBLE : GONE);
             items[i].setBackground(ui.box(on ? (ui.night ? 0x144CC9F0 : 0x0F2368C5) : ui.panel, on ? ui.accent : ui.panelEdge, 20));
             items[i].setSelected(on);
+            sectionIcons[i].setImageTintList(ColorStateList.valueOf(on
+                    ? getContext().getColor(R.color.tab_on_text) : ui.muted));
+            sectionIcons[i].setBackground(ui.box(on ? ui.accent : (ui.night ? 0x164CC9F0 : 0x122368C5), 0, 16));
         }
         detail.scrollTo(0, 0);
         updateConnectionPolling();

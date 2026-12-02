@@ -13,12 +13,14 @@ public final class SchematicGeometry {
         private final float offsetX;
         private final float offsetY;
         private final float sideOutset;
+        private final float verticalOutset;
 
-        Fit(float scale, float offsetX, float offsetY, float sideOutset) {
+        Fit(float scale, float offsetX, float offsetY, float sideOutset, float verticalOutset) {
             this.scale = scale;
             this.offsetX = offsetX;
             this.offsetY = offsetY;
             this.sideOutset = sideOutset;
+            this.verticalOutset = verticalOutset;
         }
 
         public float scale() { return scale; }
@@ -26,6 +28,8 @@ public final class SchematicGeometry {
         public float offsetY() { return offsetY; }
         /** Extra design-space room on each side; the central 3D pack keeps its original aspect and anchors. */
         public float sideOutset() { return sideOutset; }
+        /** Extra room above/below the unchanged central pack; peripheral cards fill the available height. */
+        public float verticalOutset() { return verticalOutset; }
 
         public float x(float designX) { return offsetX + designX * scale; }
         public float y(float designY) { return offsetY + designY * scale; }
@@ -36,7 +40,8 @@ public final class SchematicGeometry {
     public static Fit fit(float width, float height) {
         float scale = Math.min(width / WIDTH, height / HEIGHT);
         return new Fit(scale, (width - WIDTH * scale) / 2 - LEFT * scale,
-                (height - HEIGHT * scale) / 2, scale > 0 ? Math.max(0, (width / scale - WIDTH) / 2) : 0);
+                (height - HEIGHT * scale) / 2, scale > 0 ? Math.max(0, (width / scale - WIDTH) / 2) : 0,
+                scale > 0 ? Math.max(0, (height / scale - HEIGHT) / 2) : 0);
     }
 
     /**
@@ -55,9 +60,23 @@ public final class SchematicGeometry {
     }
 
     static float[] flowPath(String key, float sideOutset) {
+        return flowPath(key, sideOutset, 0);
+    }
+
+    static float[] flowPath(String key, float sideOutset, float verticalOutset) {
         float[] path = flowPath(key);
         if (!"dc".equals(key)) path[path.length - 2] += sideOutset;
+        if ("dc".equals(key)) path[path.length - 1] += verticalOutset;
+        if ("lv".equals(key)) {
+            path[1] += verticalOutset;
+            path[path.length - 1] += verticalOutset;
+        }
         return path;
+    }
+
+    /** Spread the left-hand legend from its first group header to its last row; pack anchors stay fixed. */
+    static float sensorRowY(float y, float verticalOutset) {
+        return y + verticalOutset * (2 * (y - 178) / (440 - 178) - 1);
     }
 
     static final class Point {
@@ -249,8 +268,12 @@ public final class SchematicGeometry {
 
     /** A legend row's circuit-board trace: right from the row, down or up its lane, right into the anchor. */
     static float[] legendTrace(Sensor s) {
+        return legendTrace(s, 0);
+    }
+
+    static float[] legendTrace(Sensor s, float verticalOutset) {
         Point a = s.anchor();
-        float y = s.labelAt().y()-5;
+        float y = sensorRowY(s.labelAt().y(), verticalOutset)-5;
         if (Math.abs(a.y-y) < 2) return new float[]{LEGEND_TRACE_X,y,a.x,a.y};
         return trace(new Point(LEGEND_TRACE_X,y),new Point(s.lane(),y),new Point(s.lane(),a.y),a);
     }

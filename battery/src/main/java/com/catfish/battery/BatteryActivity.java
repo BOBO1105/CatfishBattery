@@ -19,19 +19,23 @@ import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /**
- * The battery pages (Status / Charging / History / Health / Settings) as native views under the native tab bar. Status gets
- * BatteryDataHub.dataJson() once a second while shown, read on a background thread; Charging and History refresh every
+ * The battery pages as native views under the native tab bar. The header freshness and visible Status page get
+ * BatteryDataHub.dataJson() once a second while resumed, read on a background thread; Charging and History refresh every
  * 30 s and Settings when shown, as the WebView pages polled. Day/night changes recreate the activity (resolved colours
  * do not update on existing views); the selected page survives the recreate.
  */
 public final class BatteryActivity extends Activity {
     private static final String TAG = "CatfishBattery";
-    private static final String[] PAGES = { "status", "energy", "charging", "history", "health", "data", "settings" };
+    // Keep "status" as the legacy intent name for Schematic; Cells is now a first-level destination.
+    private static final String[] PAGES = { "status", "cells", "energy", "charging", "history", "health", "data", "settings" };
     private static final int SLOW_REFRESH_S = 30;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private Button[] tabs;
-    private android.widget.TextView vehicleTitle;
+    private android.widget.TextView vehicleTitle, dataStatus;
+    private final StatusFreshness freshness = new StatusFreshness();
+    private StatusStyle headerStyle;
+    private int dataStatusColor;
     private View[] pages;
     private StatusPage status;
     private ChargingPage charging;
@@ -76,6 +80,9 @@ public final class BatteryActivity extends Activity {
             authorizationCheck.retryAt = state.getLong("authRetryAt");
         }
         appliedUiModeNight = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        // Some Flyme ROMs expose the window background behind their transparent status bar instead of
+        // drawing statusBarColor. Keep that backdrop continuous with the page without hiding system controls.
+        getWindow().setBackgroundDrawableResource(R.color.app_background);
         BatteryService.start(this);
         BatteryDataHub.acquire(this);
         // range (RANGE_REMAINING) needs the car's energy permission; ask once, the range probe picks it up when granted
@@ -101,12 +108,16 @@ public final class BatteryActivity extends Activity {
         if (state != null) page = state.getString("page", page);
         if (state == null) page = requestedPage(getIntent(), page);
         vehicleTitle = findViewById(R.id.vehicle_title);
+        dataStatus = findViewById(R.id.battery_data_status);
+        headerStyle = new StatusStyle(this);
+        updateDataStatus(freshness.update(false, 0, System.currentTimeMillis()));
         updateVehicleTitle();
-        tabs = new Button[] { findViewById(R.id.battery_tab_status), findViewById(R.id.battery_tab_energy), findViewById(R.id.battery_tab_charging),
+        tabs = new Button[] { findViewById(R.id.battery_tab_status), findViewById(R.id.battery_tab_cells), findViewById(R.id.battery_tab_energy), findViewById(R.id.battery_tab_charging),
                 findViewById(R.id.battery_tab_history), findViewById(R.id.battery_tab_health), findViewById(R.id.battery_tab_data),
                 findViewById(R.id.battery_tab_settings) };
         displayedRoute = VehicleProfile.route();
         status = new StatusPage(this);
+        if (state == null && requestedPage(getIntent(), null) == null && status.cellsShown()) page = "cells";
         energy = new EnergyPage(this);
         charging = new ChargingPage(this);
         history = new HistoryPage(this);
@@ -122,6 +133,10 @@ public final class BatteryActivity extends Activity {
         for (int i = 0; i < tabs.length; i++) {
             final String name = PAGES[i];
             tabs[i].setOnClickListener(v -> select(name));
+        }
+        if (!VehicleProfile.showsCellsView()) {
+            tabs[1].setVisibility(View.GONE);
+            if ("cells".equals(page)) page = "status";
         }
         // no SOH or BMS energy history on this car: no Health page (the tabs share the bar)
         if (!VehicleProfile.showsHealthPage()) {
@@ -141,7 +156,7 @@ public final class BatteryActivity extends Activity {
         else if ("export-history".equals(view)) dataPage.exportHistory();
         else if ("simple".equals(view) || "expert".equals(view)) health.showView(view);
         else if (java.util.Arrays.asList(SettingsPage.VIEWS).contains(view)) settings.showView(view);
-        else status.showView(view);
+        else if ("cells".equals(view) || "schematic".equals(view)) select("cells".equals(view) ? "cells" : "status");
     }
 
     // ---- the charge form: from History, Charging, the charge-end prompt and its notification ----
@@ -199,6 +214,7 @@ public final class BatteryActivity extends Activity {
 
     private static String requestedPage(android.content.Intent intent, String fallback) {
         String asked = intent == null ? null : intent.getStringExtra("page");
+        if ("schematic".equals(asked)) return "status";
         for (String p : PAGES) if (p.equals(asked)) return p;
         return fallback;
     }
@@ -284,6 +300,7 @@ public final class BatteryActivity extends Activity {
 
     private void select(String name) {
         if (name.equals(page)) return;
+        if ("cells".equals(name) && !VehicleProfile.showsCellsView()) return;
         if ("health".equals(name) && !VehicleProfile.showsHealthPage()) return;
         if (resumed) setPageVisible(page, false);
         page = name;
@@ -291,17 +308,22 @@ public final class BatteryActivity extends Activity {
         if (resumed) {
             setPageVisible(name, true);
             ticks = 0;
-            if ("status".equals(name) && poller != null) poller.execute(this::pollStatus);
+            if (isPackPage(name) && poller != null) poller.execute(this::pollStatus);
         }
     }
 
     private void show(String name) {
+        // Schematic and Cells share the same data/facts view, but have separate navigation selections.
+        for (View p : pages) p.setVisibility(View.GONE);
         for (int i = 0; i < PAGES.length; i++) {
             boolean on = PAGES[i].equals(name);
-            pages[i].setVisibility(on ? View.VISIBLE : View.GONE);
+            if (on) pages[i < 2 ? 0 : i - 1].setVisibility(View.VISIBLE);
             tabs[i].setSelected(on);
         }
+        if (isPackPage(name)) status.showView("cells".equals(name) ? "cells" : "schematic");
     }
+
+    private static boolean isPackPage(String name) { return "status".equals(name) || "cells".equals(name); }
 
     private void setPageVisible(String name, boolean visible) {
         switch (name) {
@@ -328,12 +350,10 @@ public final class BatteryActivity extends Activity {
         // EVCC connects in the background: the prompt waits for its answer, then shows once
         main.post(this::promptEvccAuthorization);
         String now = page;
-        if ("status".equals(now)) {
-            pollStatus();
-            return;
-        }
+        // The header belongs to every page; keep its freshness current when Status is hidden too.
+        pollStatus();
+        if (isPackPage(now)) return;
         main.post(() -> {
-            updateVehicleTitle();
             if (!resumed || !now.equals(page) || ++ticks < SLOW_REFRESH_S) return;
             ticks = 0;
             if ("charging".equals(now)) charging.refresh();
@@ -351,9 +371,31 @@ public final class BatteryActivity extends Activity {
         }
         final JSONObject snapshot = data;
         main.post(() -> {
+            if (!resumed || isFinishing() || isDestroyed()) return;
             updateVehicleTitle(); // the model can change once the car reports it
-            if (resumed && "status".equals(page)) status.refresh(snapshot);
+            StatusFreshness.State state = freshness.update(snapshot.optBoolean("streamConnected", false),
+                    snapshot.optLong("lastUpdatedMs", 0), System.currentTimeMillis());
+            updateDataStatus(state);
+            if (isPackPage(page)) status.refresh(snapshot, state);
         });
+    }
+
+    private void updateDataStatus(StatusFreshness.State state) {
+        if (!state.label.contentEquals(dataStatus.getText())) dataStatus.setText(state.label);
+        dataStatus.setContentDescription(state.label + ", " + state.updated);
+        StatusStyle s = headerStyle;
+        int color = state.kind == StatusFreshness.LIVE ? s.good : state.kind == StatusFreshness.STALE ? s.warn
+                : s.night ? s.muted : s.danger;
+        if (color == dataStatusColor) return;
+        dataStatusColor = color;
+        dataStatus.setTextColor(color);
+        dataStatus.setBackground(s.round(StatusStyle.alpha(color, s.night ? 0.08f : 0.10f), 999,
+                StatusStyle.alpha(color, s.night ? 0.35f : 0.25f), 1));
+        android.graphics.drawable.GradientDrawable dot = new android.graphics.drawable.GradientDrawable();
+        dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        dot.setColor(color);
+        dot.setSize(s.px(7), s.px(7));
+        dataStatus.setCompoundDrawablesRelativeWithIntrinsicBounds(dot, null, null, null);
     }
 
     /** "银河 E5" under the app name: the car's name, never only its code (E245). */

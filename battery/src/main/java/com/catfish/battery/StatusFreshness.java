@@ -1,7 +1,7 @@
 package com.catfish.battery;
 
 /**
- * Data freshness for the Pack header badges, as the WebView drawFreshness(): Live = stream up and data arriving; Stale = up
+ * Data freshness for the app header and pack dimming: Live = stream up and data arriving; Stale = up
  * but frozen; Reconnecting = dropped with a known last value; otherwise Connecting / No vehicle data. Remembers the last
  * good reading time across polls.
  */

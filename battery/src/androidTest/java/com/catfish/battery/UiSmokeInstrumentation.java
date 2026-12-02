@@ -69,7 +69,7 @@ public final class UiSmokeInstrumentation extends Instrumentation {
                 phase.setAccessible(true);
                 phase.setInt(check, 3);
             });
-            String[] pages = {"status", "energy", "charging", "history", "health", "data", "settings"};
+            String[] pages = {"status", "cells", "energy", "charging", "history", "health", "data", "settings"};
             for (String page : pages) {
                 onUi(() -> {
                     int id = getTargetContext().getResources().getIdentifier("battery_tab_" + page, "id", getTargetContext().getPackageName());
@@ -79,11 +79,7 @@ public final class UiSmokeInstrumentation extends Instrumentation {
                     if (!tab.isSelected()) throw new AssertionError("Tab did not select: " + page);
                 });
                 capture(page, current.getWindow().getDecorView());
-                if ("status".equals(page)) {
-                    clickText(current.getWindow().getDecorView(), translated("Cells"));
-                    capture("cells", current.getWindow().getDecorView());
-                    clickText(current.getWindow().getDecorView(), translated("Schematic"));
-                }
+                if ("status".equals(page) || "cells".equals(page)) checkPackNavigation("cells".equals(page));
             }
             View settings = null;
             ViewGroup slot = current.findViewById(R.id.battery_page_slot);
@@ -186,7 +182,16 @@ public final class UiSmokeInstrumentation extends Instrumentation {
 
     private void capture(String name, View root) throws Exception {
         SystemClock.sleep(1_500); // allow the OEM compositor to present the new page before taking its screenshot
-        Bitmap bitmap = getUiAutomation().takeScreenshot();
+        onUi(() -> {
+            if (!root.hasWindowFocus()) throw new AssertionError("Capture window is not focused: " + name);
+        });
+        // Some Android 9 OEM UiAutomation implementations return an old screenshot from another app.
+        // Read the current display through screencap and still verify the actual focused window above.
+        Bitmap bitmap;
+        try (java.io.InputStream screen = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                getUiAutomation().executeShellCommand("screencap -p"))) {
+            bitmap = android.graphics.BitmapFactory.decodeStream(screen);
+        }
         if (bitmap == null) throw new AssertionError("No screenshot");
         ByteArrayOutputStream encoded = new ByteArrayOutputStream();
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, encoded);
@@ -202,6 +207,7 @@ public final class UiSmokeInstrumentation extends Instrumentation {
         }
         JSONObject entry = new JSONObject();
         onUi(() -> {
+            if (root == current.getWindow().getDecorView()) checkHeader();
             Rect area = new Rect();
             root.getWindowVisibleDisplayFrame(area);
             entry.put("name", name).put("visibleFrame", area.toShortString())
@@ -212,6 +218,43 @@ public final class UiSmokeInstrumentation extends Instrumentation {
         });
         captures.put(entry);
         Bundle progress = new Bundle(); progress.putString("capture", name); sendStatus(0, progress);
+    }
+
+    private void checkHeader() {
+        TextView title = current.findViewById(R.id.battery_app_title);
+        TextView badge = current.findViewById(R.id.battery_data_status);
+        Rect a = new Rect(), b = new Rect();
+        if (!title.getGlobalVisibleRect(a) || !badge.getGlobalVisibleRect(b) || badge.getText().length() == 0)
+            throw new AssertionError("Missing app title or global data status");
+        if (b.left < a.right || b.top >= a.bottom || b.bottom <= a.top || b.width() != badge.getWidth())
+            throw new AssertionError("Title/status clipped or overlapping");
+        float density = title.getResources().getDisplayMetrics().density;
+        if (b.left - a.right > Math.ceil(12 * density)) throw new AssertionError("Status is not beside the title");
+    }
+
+    private void checkPackNavigation(boolean cells) throws Exception {
+        onUi(() -> {
+            if (!cells) {
+                View scale = find(current.getWindow().getDecorView(), v -> "pack_sensor_legend".equals(v.getTag()));
+                View facts = find(current.getWindow().getDecorView(), v -> "pack_temperature_facts".equals(v.getTag()));
+                Rect a = new Rect(), b = new Rect();
+                if (scale == null || facts == null || !scale.getGlobalVisibleRect(a) || !facts.getGlobalVisibleRect(b)
+                        || Math.abs(a.left - b.left) > 1 || Math.abs(a.right - b.right) > 1)
+                    throw new AssertionError("Temperature legend does not align with temperature facts");
+            }
+            for (int id : new int[]{R.id.battery_tab_status, R.id.battery_tab_cells}) {
+                View button = current.findViewById(id);
+                Rect hit = new Rect();
+                if (button == null || !button.getGlobalVisibleRect(hit) || hit.width() != button.getWidth()
+                        || hit.height() != button.getHeight())
+                    throw new AssertionError("Pack navigation clipped");
+                if (button.getHeight() < 60 * button.getResources().getDisplayMetrics().density)
+                    throw new AssertionError("Pack navigation touch target too small");
+            }
+            View content = find(current.getWindow().getDecorView(), v -> v.getClass().getSimpleName().equals("StatusPage"));
+            boolean shown = (boolean) accessibleMethod(content.getClass(), "cellsShown").invoke(content);
+            if (shown != cells) throw new AssertionError("Selected tab does not match pack content");
+        });
     }
 
     private void collect(View v, JSONArray out) throws Exception {

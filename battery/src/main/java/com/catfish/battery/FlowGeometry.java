@@ -8,6 +8,7 @@ final class FlowGeometry {
             SchematicGeometry.flowPath("hv"), SchematicGeometry.flowPath("dc"), SchematicGeometry.flowPath("lv"),
             SchematicGeometry.flowPath("chg")
     };
+    private static final String[] KEYS = {"hv", "dc", "lv", "chg"};
     private static final float[][] LENGTHS = new float[ROUTES.length][];
 
     static {
@@ -63,6 +64,31 @@ final class FlowGeometry {
 
     /** The points of a route (x, y interleaved), for drawing it. */
     static float[] points(int route) { return ROUTES[route].clone(); }
+
+    static float[] points(int route, SchematicGeometry.Fit fit) {
+        return SchematicGeometry.flowPath(KEYS[route], fit.sideOutset(), fit.verticalOutset());
+    }
+
+    static float length(float[] points) {
+        float length = 0;
+        for (int i = 2; i < points.length; i += 2)
+            length += (float) Math.hypot(points[i] - points[i - 2], points[i + 1] - points[i - 1]);
+        return length;
+    }
+
+    static void position(float[] points, float fraction, float[] xy) {
+        float distance = Math.max(0, Math.min(1, fraction)) * length(points);
+        for (int i = 2; i < points.length; i += 2) {
+            float segment = (float) Math.hypot(points[i] - points[i - 2], points[i + 1] - points[i - 1]);
+            if (distance <= segment || i == points.length - 2) {
+                float blend = segment == 0 ? 0 : distance / segment;
+                xy[0] = points[i - 2] + blend * (points[i] - points[i - 2]);
+                xy[1] = points[i - 1] + blend * (points[i + 1] - points[i - 1]);
+                return;
+            }
+            distance -= segment;
+        }
+    }
 
     static void position(int route, float fraction, float[] xy) {
         float[] points = ROUTES[route];

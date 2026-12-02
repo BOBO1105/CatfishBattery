@@ -8,7 +8,7 @@ This document defines the non-negotiable engineering rules for both human contri
 
 - **Standalone pure-Java app**: This is the standalone `com.catfish.battery` Android application (Java 17, `minSdk 28`, `compileSdk 33`, no Kotlin dependency). Keep Android 9 compatibility, including the P145 UI. Do not import the rest of Custom Profiles (CF).
 - **Preserve the original 3D pack UI & navigation**:
-  - Keep the original `1180x470` 3D Schematic (`PackSchematicView` / `SchematicGeometry`), sensor anchors, energy-flow paths (`FlowOverlayView`) and **Schematic / Cells** switch. The user explicitly rejected replacing it with a SOC-ring or heatmap dashboard.
+  - Keep the original `1180x470` 3D Schematic (`PackSchematicView` / `SchematicGeometry`), sensor anchors, energy-flow paths (`FlowOverlayView`) and **Schematic / Cells** navigation. These are separate top-level tabs after the shared layout update. The user explicitly rejected replacing it with a SOC-ring or heatmap dashboard.
   - Keep navigation at the top. Fit between the car's system status bar and climate dock; never hide or overlap vehicle controls.
 - **Strictly read-only vehicle access**:
   - Keep VHAL, APVP, CarPropertyManager, CAN (`canspi`), and EVCC Open API **100% read-only**. Never send vehicle-property writes, actions, variable writes, or shell commands.
@@ -60,6 +60,8 @@ For adding a new car model, **always read and follow [docs/ADDING_A_VEHICLE.md](
   and the relevant UI checks in [battery/tools/README.md](battery/tools/README.md) when UI or layout changes.
 - **Keep verification claims strictly separated**:
   - **Build / unit tests / lint passed** ≠ **Emulator / VM QA passed** ≠ **Real-car verified**. State explicitly which level was actually run and what was not tested.
+- **Run local firmware VM UI checks one device at a time**:
+  - Start only the current test VM with its GUI visible. Finish its checks, restore its temporary settings, and close it before opening the next VM. Do not start multiple test VMs together. Do not stop unrelated VMs owned by another task.
 - **Ask before external / high-impact actions**:
   - Always ask before `git push`, publishing releases, modifying repository secrets, or installing onto a real car.
 - Keep commits focused, preserve Apache-2.0 attribution (`LICENSE`, `NOTICE`, `NOTICE.md`), and update `DECISIONS.md` / `README.md` when behavior or supported vehicle status changes.

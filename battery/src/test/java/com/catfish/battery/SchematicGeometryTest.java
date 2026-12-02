@@ -5,6 +5,39 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SchematicGeometryTest {
+    @Test public void tallerWindowUsesAvailableHeightWithoutStretchingThePack() {
+        SchematicGeometry.Fit fit = SchematicGeometry.fit(2440, 950);
+        float extra = fit.verticalOutset();
+        assertTrue(extra > 30);
+        assertEquals(0, fit.sideOutset(), .001f);
+        assertEquals(2440f / 1390, fit.scale(), .001f);
+        assertEquals(0, fit.y(-extra), .001f);
+        assertEquals(950, fit.y(SchematicGeometry.HEIGHT + extra), .001f);
+        assertEquals(100 * fit.scale(), fit.x(200) - fit.x(100), .001f);
+        assertEquals(100 * fit.scale(), fit.y(200) - fit.y(100), .001f);
+        assertEquals(0, SchematicGeometry.fit(1840, 556).verticalOutset(), .001f);
+    }
+
+    @Test public void expandedSensorLegendKeepsAnchorsAndTracesSeparate() {
+        var rows = SchematicGeometry.sensors().stream().filter(s -> !s.tag()).collect(java.util.stream.Collectors.toList());
+        for (float extra : new float[]{0, 40, 80}) {
+            assertEquals(178 - extra, SchematicGeometry.sensorRowY(178, extra), .001f);
+            assertEquals(440 + extra, SchematicGeometry.sensorRowY(440, extra), .001f);
+            for (var a : rows) {
+                float[] pa = SchematicGeometry.legendTrace(a, extra);
+                assertEquals(a.anchor().x(), pa[pa.length - 2], 0);
+                assertEquals(a.anchor().y(), pa[pa.length - 1], 0);
+                for (var b : rows) {
+                    if (a == b) continue;
+                    float[] pb = SchematicGeometry.legendTrace(b, extra);
+                    for (int i = 0; i + 3 < pa.length; i += 2) for (int j = 0; j + 3 < pb.length; j += 2)
+                        assertFalse(a.name() + " crosses " + b.name() + " at " + extra,
+                                crosses(pa[i], pa[i+1], pa[i+2], pa[i+3], pb[j], pb[j+1], pb[j+2], pb[j+3]));
+                }
+            }
+        }
+    }
+
     @Test public void wideWindowUsesBothEdgesWithoutStretchingPackOrMovingAnchors() {
         SchematicGeometry.Fit f = SchematicGeometry.fit(1840, 556);
         float extra = f.sideOutset();

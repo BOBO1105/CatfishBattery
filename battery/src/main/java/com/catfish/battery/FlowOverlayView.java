@@ -28,6 +28,8 @@ final class FlowOverlayView extends View {
     private final Paint wireCore = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path[] wires = new Path[ROUTE_COUNT];
+    private final float[][] paths = new float[ROUTE_COUNT][];
+    private final float[] lengths = new float[ROUTE_COUNT];
     private final float[][] endpoints = new float[ROUTE_COUNT][4];
     private final float[] xy = new float[2];
     private final float[] travelled = new float[ROUTE_COUNT];
@@ -47,18 +49,21 @@ final class FlowOverlayView extends View {
     private int routes;
     private long lastFrameMs;
     private float breathPhase;
-    private float sideOutset;
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        sideOutset = SchematicGeometry.fit(w, h).sideOutset();
+        SchematicGeometry.Fit fit = SchematicGeometry.fit(w, h);
         for (int route = 0; route < ROUTE_COUNT; route++) {
-            float[] p = FlowGeometry.points(route);
-            if (route != FlowGeometry.DC) p[p.length - 2] += sideOutset;
+            float[] p = FlowGeometry.points(route, fit);
+            paths[route] = p;
+            lengths[route] = FlowGeometry.length(p);
             wires[route].rewind();
             wires[route].moveTo(p[0], p[1]);
             for (int i = 2; i < p.length; i += 2) wires[route].lineTo(p[i], p[i + 1]);
+            endpoints[route][0] = p[0];
+            endpoints[route][1] = p[1];
             endpoints[route][2] = p[p.length - 2];
+            endpoints[route][3] = p[p.length - 1];
         }
     }
 
@@ -86,6 +91,8 @@ final class FlowOverlayView extends View {
 
         for (int route = 0; route < ROUTE_COUNT; route++) {
             float[] p = FlowGeometry.points(route);
+            paths[route] = p;
+            lengths[route] = FlowGeometry.length(p);
             Path path = new Path();
             path.moveTo(p[0], p[1]);
             for (int i = 2; i < p.length; i += 2) path.lineTo(p[i], p[i + 1]);
@@ -244,7 +251,7 @@ final class FlowOverlayView extends View {
             drawTerminalPulse(canvas, endpoints[route][0], endpoints[route][1], color, breathPhase, powerK, moving);
             drawTerminalPulse(canvas, endpoints[route][2], endpoints[route][3], color, (breathPhase + 0.5f) % 1f, powerK, moving);
 
-            float length = FlowGeometry.length(route) + (route == FlowGeometry.DC ? 0 : sideOutset);
+            float length = lengths[route];
             float tail = Math.min(BASE_TAIL, length * 0.76f);
             float spacing = Math.max(BASE_SPACING, length * 0.52f + tail * 0.65f);
             if (!moving) {
@@ -299,8 +306,7 @@ final class FlowOverlayView extends View {
             float edge = Math.min(1f, Math.min(d, length - d) / 10f); // smooth fade in/out at wire terminals
             float ease = along * along;
             float fraction = reverse ? 1f - d / length : d / length;
-            FlowGeometry.position(route, fraction, xy);
-            if (route != FlowGeometry.DC) xy[0] += fraction * sideOutset;
+            FlowGeometry.position(paths[route], fraction, xy);
 
             if (k == 0) {
                 int bloomA = clampAlpha(Math.round((palette.night ? 185 : 130) * edge * powerK));

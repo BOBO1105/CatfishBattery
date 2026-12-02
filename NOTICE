@@ -12,3 +12,10 @@ Third-party libraries
 ---------------------
 The app links these libraries under their own licenses:
   gRPC Java (Apache License 2.0), ZXing core (Apache License 2.0).
+
+Settings menu icons
+------------------
+Lucide Icons, Copyright (c) 2026 Lucide Icons and Contributors (ISC License).
+The info icon includes Feather artwork, Copyright (c) 2013-present Cole Bemis
+(MIT License). Full notices are included in battery/src/main/assets/licenses/lucide.txt
+and packaged in the APK at assets/licenses/lucide.txt. See NOTICE.md for provenance.
