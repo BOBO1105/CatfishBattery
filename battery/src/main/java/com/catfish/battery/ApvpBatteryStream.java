@@ -60,7 +60,8 @@ final class ApvpBatteryStream implements AutoCloseable {
             306184675,306184674,306184676,308281832,308282990,306184741,306185030,308282798,
             306185657,306185799,308282952,308282950,306185797,306185645,306184632,306184633,308282806,306185647,308282987,291504192,308282946,308282944,306185807,306185808,306185842,
             308282810,306185663,CELL_U_MAX,CELL_U_MIN,CELL_T_SENSOR,CELL_T_VALUE,SENSOR_COUNT,RANGE_MODE,FULL_RANGE,RATED_REMAIN,SPEED_MS,DX11_DISPLAY_SOC,DX11_ELECTRIC_RANGE,WHL_MOT_A,WHL_MOT_V,
-            DX11_AC_CHARGE_W,DX11_V2L_POWER_W,DX11_V2L_ENERGY_KWH,DX11_ENGINE_RPM,DX11_PROPULSION_MODE,DX11_BATT_USAGE_MODE,DX11_THERM_PRECOND,DX11_POWER_LIMIT,DX11_TOTAL_CHRG_MIN};
+            DX11_AC_CHARGE_W,DX11_V2L_POWER_W,DX11_V2L_ENERGY_KWH,DX11_ENGINE_RPM,DX11_PROPULSION_MODE,DX11_BATT_USAGE_MODE,DX11_THERM_PRECOND,DX11_POWER_LIMIT,DX11_TOTAL_CHRG_MIN,
+            CapiHybridSignals.HOLD_SOC};
     private static final String[] NAMES = {"HvBattUDc","HvBattIDc1","PA_HvBattCellUIInfo_Res","PA_HvBattCellTinfo_Res","HvBattTMax","HvBattTMin","HvBattTAvg","VehBattUSysU","BattSocRaw","DcDcActvd","IDcDcActHiSide","IDcDcActLoSideIDcDcActLoSide","DCChrgSt","DCChaPwrAct",
             "HvCabinThermPwrCns","HvBattThermPwrCns","HvConvPwrAct","IsgIDc","IsgUDc","TotDrvPwrAct","BattCpEstimdRaw","HvBattCap",
             "HvSysRlyStsHvSysRlySts","OnBdChrgrSt","OnBdChrgrUAct","OnBdChrgrIAct","OnBdChrgrHndlSts1","DCChrgnHndlSts","ChrgLidAcSts","ChrgLidDCorAcDcSts","TotSingleChrgEgy","HvBattChrgnTiEstimd","RemnTiOfDrvChrg","PrpsnHvBattUsgOfChrgTarSOC","DchaUAct","DchaIAct","DischrgPwrExceedWarn","DischrgPwrExceedFlt","HvBattFullChrgCaution",
@@ -71,7 +72,8 @@ final class ApvpBatteryStream implements AutoCloseable {
             // per-sensor cell temperature as two plain signals (build 244520 has no PA_HvBattCellTinfo_Res struct)
             "HvBattCellTInfoHvBattTSnsrNr","HvBattCellTInfoHvBattSnsrT",
             "HvBattCellTNr","ShowTypOfDTESet","DstEstimdToEmptyForTarSoc1","DstEstimdToEmptyForDrvgElecPred","VehSpdLgtA","DispHvBattLvlOfChrg","DstEstimdToEmptyForDrvgElec","WhlMotSysIdc","WhlMotSysUdc",
-            "ACChaPwrAct","DchaPwrAct","DchaEgyAct","EngNSafeEngN","DispOfPrpsnMod","PrpsnHvBattUsgModAct","HvBattSupChrgThermSts","HvBattLimnIndcn","TotChrgDischTime"};
+            "ACChaPwrAct","DchaPwrAct","DchaEgyAct","EngNSafeEngN","DispOfPrpsnMod","PrpsnHvBattUsgModAct","HvBattSupChrgThermSts","HvBattLimnIndcn","TotChrgDischTime",
+            "PrpsnHvBattUsgOfChrgTarSOC"};
     private static final String CELL_TEMP_STRUCT = "PA_HvBattCellTinfo_Res";
 
     // Canonical app keys only. The APVP service always receives the name and the ID from its own DX11 table.
@@ -183,20 +185,30 @@ final class ApvpBatteryStream implements AutoCloseable {
     }
 
     static Plan plan(Map<String, Integer> table, boolean dx11) {
+        return plan(table, dx11, false);
+    }
+
+    static Plan plan(Map<String, Integer> table, boolean dx11, boolean capiHybrid) {
+        if (capiHybrid && table == null) table = Collections.emptyMap(); // no guessed E245 IDs on FS12-A1
         Plan plan = new Plan(dx11);
         boolean plainTemps = table != null && !table.containsKey(CELL_TEMP_STRUCT);
         for (int i = 0; i < IDS.length; i++) {
+            if (!capiHybrid && IDS[i] == CapiHybridSignals.HOLD_SOC) continue;
+            if (capiHybrid && !CapiHybridSignals.supported(IDS[i])) continue;
             if (dx11) {
                 if (!lynk08ScalarSupported(IDS[i]) || table == null) continue;
             } else if (IDS[i] >= DX11_DISPLAY_SOC && IDS[i] <= DX11_TOTAL_CHRG_MIN) {
-                continue;
+                if (!capiHybrid || (IDS[i] != DX11_DISPLAY_SOC && IDS[i] != DX11_ELECTRIC_RANGE
+                        && IDS[i] != DX11_ENGINE_RPM)) continue;
             }
             if (table == null) {
                 if (!plainCellTemp(i) && !tableOnly(i)) { plan.ids[i] = IDS[i]; plan.names[i] = NAMES[i]; plan.resolved++; }
                 continue;
             }
             if (plainCellTemp(i) && !plainTemps) continue;
-            String name = dx11 ? NAMES[i] : ApvpSignalConfig.carName(table, NAMES[i]);
+            String wanted = capiHybrid && IDS[i] == DX11_ELECTRIC_RANGE
+                    ? "DstEstimdToEmptyForDrvgElecIndcdDstToEmpty" : NAMES[i];
+            String name = dx11 ? wanted : ApvpSignalConfig.carName(table, wanted);
             if (dx11 && !table.containsKey(name)) name = null;
             if (name == null) { plan.missing.add(NAMES[i]); continue; }
             plan.ids[i] = table.get(name); plan.names[i] = name; plan.resolved++;
@@ -211,6 +223,7 @@ final class ApvpBatteryStream implements AutoCloseable {
         }
         if (!VehicleProfile.usesE245Protocols()) return plan(null, true); // mismatched manual override on DX11
         Map<String, Integer> table = ApvpSignalConfig.load(ApvpSignalConfig.ROOT);
+        if (VehicleProfile.readsCapiHybridTelemetry()) return plan(table, false, true);
         if (table == null) { Log.i(TAG, "No APVP signal table; using built-in signal ids"); return BUILT_IN; }
         Plan plan = plan(table);
         if (plan.resolved == 0) { Log.w(TAG, "APVP signal table has none of the battery signals; using built-in ids"); return BUILT_IN; }

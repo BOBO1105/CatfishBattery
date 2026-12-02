@@ -209,7 +209,7 @@ final class BatteryDataHub {
         PackEnergy.Reading bms = PackEnergy.latest();
         long now = System.currentTimeMillis();
         Double carSoc;
-        if (!VehicleProfile.usesE245Protocols()) {
+        if (!VehicleProfile.usesE245Protocols() || VehicleProfile.readsCapiHybridTelemetry()) {
             CarSignals.Value display = CarSignals.get(CarSignals.Q.SOC_DISPLAY);
             carSoc = display.known() ? display.v : null;
         } else {

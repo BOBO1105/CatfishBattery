@@ -118,5 +118,19 @@ final class SchematicReadings {
 
     static double knownLoad(double value) { return Double.isFinite(value) ? Math.max(0,value) : 0; }
 
+    /** On a hybrid the ISG is the generator; a partial reading is not total motor power. */
+    static double motorPower(double isg, double traction) {
+        if (VehicleProfile.hasCombustionEngine() && (!Double.isFinite(isg) || !Double.isFinite(traction)))
+            return Double.NaN;
+        return Double.isFinite(isg) && Double.isFinite(traction) ? isg + traction : Double.isFinite(isg) ? isg : traction;
+    }
+
+    /** Pack input without a plug is not necessarily regenerative braking on a hybrid. */
+    static String unpluggedInputState(double engineRpm) {
+        if (!VehicleProfile.hasCombustionEngine()) return "Regen";
+        // Engine RPM alone cannot distinguish generation from simultaneous braking; don't attribute the input.
+        return engineRpm == 0 ? "Regen" : "IN";
+    }
+
     private SchematicReadings() {}
 }

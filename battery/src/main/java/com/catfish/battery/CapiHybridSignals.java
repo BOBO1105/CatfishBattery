@@ -1,0 +1,116 @@
+package com.catfish.battery;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/** Canonical-value guards for the FS12-A1 CAPI / AdaptAPI / APVP / decoded-CAN route.
+ * Does not decode raw CAN frames, invent missing loads, or apply a static battery specification. */
+final class CapiHybridSignals {
+    static final int HOLD_SOC = 0x7F020001;
+    static final int CHARGE_TARGET = 291504192, CHARGE_ETA = 306185647, DRIVE_ETA = 308282987;
+
+    private CapiHybridSignals() { }
+
+    /** EVCC's canonical CAN aliases from the FS12-A1 export, not raw frame IDs or decoder bit positions.
+     * Bare names are ambiguous across buses. Pin each decoded property and verify its friendly name too;
+     * a changed catalog becomes unavailable instead of silently reading a different bus or signal. */
+    static final Map<String, String> CAN_REFERENCES = canReferences();
+
+    private static Map<String, String> canReferences() {
+        Map<String, String> refs = new LinkedHashMap<>();
+        refs.put("BattSocRaw", "can:bus1:0x53ece930/0");
+        refs.put("BkpOfDstTrvld", "can:bus1:0x393c79aa/0");
+        refs.put("BkpOfDstTrvldHiResl", "can:bus1:0x7cc4c289/0");
+        refs.put("CellUMax", "can:bus2:0x5764695a/0");
+        refs.put("CellUMin", "can:bus2:0x71177db5/0");
+        refs.put("ChrgLidAcSts", "can:bus2:0x4f4f6a21/0");
+        refs.put("ChrgLidDCorAcDcSts", "can:bus1:0x7b89faac/0");
+        refs.put("DCChaPwrAct", "can:bus2:0x6d34e8e0/0");
+        refs.put("DCChrgSt", "can:bus2:0x4359d462/0");
+        refs.put("DCChrgnHndlSts", "can:bus2:0x76a94bbc/0");
+        refs.put("DcDcActvd", "can:bus2:0x5b64c06d/0");
+        refs.put("DchaIAct", "can:bus2:0x291f3a78/0");
+        refs.put("DchaUAct", "can:bus2:0x31513d90/0");
+        refs.put("DischrgPwrExceedFlt", "can:bus2:0x1778eba/0");
+        refs.put("DischrgPwrExceedWarn", "can:bus2:0x48d89fdf/0");
+        refs.put("DispHvBattLvlOfChrg", "can:bus2:0x1a2cc558/0");
+        refs.put("DstEstimdToEmptyForDrvgElecIndcdDstToEmpty", "can:bus1:0x6acf52f8/0");
+        refs.put("DstEstimdToEmptyForTarSoc1", "can:bus1:0x38c13f3d/0");
+        refs.put("EngNSafeEngN", "can:bus2:0x4be1828c/0");
+        refs.put("HvBattCap", "can:bus2:0x3ac9ec9/0");
+        refs.put("HvBattCellTNr", "can:bus2:0x67180c01/0");
+        refs.put("HvBattChrgnTiEstimd", "can:bus2:0x76533868/0");
+        refs.put("HvBattEgyAvlChrg1", "can:bus2:0x794b6105/0");
+        refs.put("HvBattEgyAvlDcha1", "can:bus2:0x10fb519c/0");
+        refs.put("HvBattEgyCdn", "can:bus2:0x32515420/0");
+        refs.put("HvBattFullChrgCaution", "can:bus2:0x5d8de39a/0");
+        refs.put("HvBattIDc1", "can:bus2:0x2ab053d4/0");
+        refs.put("HvBattSoc", "can:bus2:0x37c7f27e/0");
+        refs.put("HvBattSocLimMax", "can:bus2:0x7f9f8765/0");
+        refs.put("HvBattSocLimMin", "can:bus2:0x4e6d0f58/0");
+        refs.put("HvBattTAvg", "can:bus2:0x6991da0b/0");
+        refs.put("HvBattTMax", "can:bus2:0x784e201a/0");
+        refs.put("HvBattTMin", "can:bus2:0x4a5c3dae/0");
+        refs.put("HvBattThermPwrCns", "can:bus1:0x53bf06ce/0");
+        refs.put("HvBattUDc", "can:bus2:0x18e1cd6c/0");
+        refs.put("HvBattVoltMaxSerlNr", "can:bus2:0x75611ad8/0");
+        refs.put("HvCabinThermPwrCns", "can:bus1:0x197ec026/0");
+        refs.put("HvConvPwrAct", "can:bus1:0x9368ba6/0");
+        refs.put("HvSysRlyStsHvSysRlySts", "can:bus2:0x6b1f84a1/0");
+        refs.put("IDcDcActHiSide", "can:bus2:0x70ce3d99/0");
+        refs.put("IDcDcActLoSideIDcDcActLoSide", "can:bus2:0x1b2f0794/0");
+        refs.put("IsgIDc", "can:bus1:0x592c1d9a/0");
+        refs.put("IsgUDc", "can:bus2:0x59e771fb/0");
+        refs.put("OnBdChrgrHndlSts1", "can:bus2:0x5f9c6ba/0");
+        refs.put("OnBdChrgrIAct", "can:bus2:0xc1c16cb/0");
+        refs.put("OnBdChrgrSt", "can:bus2:0x24189767/0");
+        refs.put("OnBdChrgrUAct", "can:bus2:0x6877dfff/0");
+        refs.put("PrpsnHvBattUsgOfChrgTarSOC", "can:bus1:0x629e4fe2/0");
+        refs.put("ShowTypOfDTESet", "can:bus1:0x2464b5c0/0");
+        refs.put("TotDstTrvld", "can:bus1:0x2bbd6616/0");
+        refs.put("TotSingleChrgEgy", "can:bus2:0x5494a271/0");
+        refs.put("VehBattUSysU", "can:bus4:0x37b3fa83/0");
+        refs.put("VehSpdLgtA", "can:bus4:0x6d6a961d/0");
+        refs.put("WhlMotSysIdc", "can:bus2:0x58e09378/0");
+        refs.put("WhlMotSysUdc", "can:bus2:0x3ac890a2/0");
+        return Collections.unmodifiableMap(refs);
+    }
+
+    static boolean canNameMatches(String reference, String name) {
+        return reference.equals(CAN_REFERENCES.get(name));
+    }
+
+    static boolean supported(int key) {
+        // The 30 % PrpsnHvBattUsgOfChrgTarSOC is the HYBRID_FUNC_BATTERY_SOC hold target, not plug charging.
+        // BattCpEstimdRaw belongs to the low-voltage battery; neither it nor TotDrvPwrAct has a verified HV use.
+        return key != CarSignals.EV_BATTERY_LEVEL && key != CHARGE_TARGET && key != DRIVE_ETA
+                && key != VehicleBatteryReader.BATT_CAP_ESTIMD && key != VehicleBatteryReader.TOT_DRIVE_PWR;
+    }
+
+    static boolean valid(int key, double value) {
+        if (!supported(key) || !Double.isFinite(value)) return false;
+        switch (key) {
+            case CHARGE_ETA: return whole(value, 0, 2046); // 0x7ff = unavailable, agrees with AdaptAPI -1
+            case HOLD_SOC: return value >= 0 && value <= 100;
+            case VehicleBatteryReader.DCDC_ACTIVE: return whole(value, 0, 1);
+            case VehicleBatteryReader.DC_CHARGE_STATE: return whole(value, 0, 13); // 12 Supercharging, 13 SuperchargingEnd
+            case 306185799: return whole(value, 0, 12); // OnBdChrgrSt: 10 Shutdown is not charging
+            case 306185797: return whole(value, 0, 10); // only 1..3 are AC handles; 11..13 reserved
+            case 306185645: return whole(value, 0, 5); // DCChrgnHndlSts: 4 init, 5 fault
+            case 308282952: return value >= 0 && value <= 1000; // OBC volts
+            case 308282950: return value >= 0 && value <= 1000; // OBC amps
+            case 308282946: return value >= 0 && value <= 300; // V2L volts
+            case 308282944: return value >= 0 && value <= 100; // V2L amps
+            case 308282806: return value >= 0 && value <= 300; // completed/current session kWh, not pack Wh
+            case 306185663: return whole(value, 1, VehicleProfile.MAX_CELLS);
+            case ApvpBatteryStream.SENSOR_COUNT:
+            case ApvpBatteryStream.CELL_T_SENSOR: return whole(value, 1, VehicleProfile.MAX_SENSORS);
+            default: return true; // Physical bounds are additionally enforced by each canonical reader.
+        }
+    }
+
+    private static boolean whole(double value, double low, double high) {
+        return value >= low && value <= high && value == Math.rint(value);
+    }
+}

@@ -51,7 +51,7 @@ public final class VehicleBatteryReader {
     static final int LV_BATTERY_V = 308282129;
     static final int SOC_RAW = 308282181;
     // Battery health inputs (read-only, same subscription): estimated present capacity + HV pack capacity.
-    // BattCpEstimdRaw is the numerator for a derived SOH; unit unconfirmed on this car, so expose it raw.
+    // BattCpEstimdRaw is a low-voltage battery estimate on FS12-A1, never a numerator for HV battery SOH.
     static final int BATT_CAP_ESTIMD = 306185030;
     static final int HV_BATT_CAP = 308282798;
     // DC-DC converter and DC charging, read-only on the same subscription.
@@ -94,7 +94,7 @@ public final class VehicleBatteryReader {
         @Override public void onValue(int propId, int areaId, int intValue, float floatValue, boolean isFloat) {
             if (dx11 != null) {
                 dx11.update(propId, areaId, isFloat ? (double) floatValue : intValue, isFloat);
-            } else if (VehicleProfile.usesE245Protocols()) {
+            } else if (VehicleProfile.usesE245Protocols() && !VehicleProfile.readsCapiHybridTelemetry()) {
                 acceptScalar(isFloat, propId, intValue, floatValue);
             }
         }
@@ -243,6 +243,11 @@ public final class VehicleBatteryReader {
                 soc = socAt < 0 ? null : readScalar(floats, integers, SOC_IDS[socAt], 0d, 100d);
                 EvccApiChannel.Reading ev = socAt >= 0 && evccMode ? EvccApiChannel.reading(SOC_IDS[socAt], 0, 100) : null;
                 source = ev != null ? ev.displaySource() : socAt < 0 ? "" : SOC_SOURCES[socAt];
+                if (VehicleProfile.readsCapiHybridTelemetry()) {
+                    CarSignals.Value displayed = CarSignals.get(CarSignals.Q.SOC_DISPLAY);
+                    soc = displayed.known() ? displayed.v : null;
+                    source = displayed.source;
+                }
             }
             Double cellMax = readScalar(floats, integers, CELL_MAX_V, 2d, 5d);
             Double cellMin = readScalar(floats, integers, CELL_MIN_V, 2d, 5d);
@@ -264,8 +269,8 @@ public final class VehicleBatteryReader {
             } else if (VehicleProfile.rangeRemainingIsCombined()) {
                 // RANGE_REMAINING is electric + fuel here: the electric range, EVCC first, then the VHAL cache
                 EvccApiChannel.Reading evRange = evccMode ? EvccApiChannel.reading(EV_RANGE_KM, 0, 1500) : null;
-                range = evRange != null ? Double.valueOf(evRange.value) : reading(floats, integers, EV_RANGE_KM, 0, 1500);
-                rangeSource = evRange != null ? evRange.displaySource() : range != null ? "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_EV" : "";
+                range = evRange != null ? Double.valueOf(evRange.value) : nativeRangeKm();
+                rangeSource = evRange != null ? evRange.displaySource() : nativeRangeSource();
             } else {
                 EvccApiChannel.Reading evRange = evccMode ? EvccApiChannel.reading(RANGE_KM, 0, 1500) : null;
                 Double vhalRange = evRange != null ? null : reading(floats, integers, RANGE_KM, 0, 1500);
@@ -273,7 +278,7 @@ public final class VehicleBatteryReader {
                 rangeSource = evRange != null ? evRange.displaySource()
                         : vhalRange != null ? "VHAL cache" : probedRangeKm != null ? "car_service" : "";
             }
-            // DcDcActvd: 1 = ConversionToLVSide (on); DCChrgSt: 0 = Idle, otherwise charging via DC.
+            // DcDcActvd: 1 = ConversionToLVSide; retain the DC state enum (fault/prestart is not charging).
             Double dcdcActive = readScalar(floats, integers, DCDC_ACTIVE, 0d, 255d);
             Double dcChargeState = readScalar(floats, integers, DC_CHARGE_STATE, 0d, 255d);
             // energy left: the first source CarSignals has (EVCC when enabled, BMS over CAN, then the car's VHAL value)
@@ -310,6 +315,7 @@ public final class VehicleBatteryReader {
                 result.hybridJson = dx11HybridJson(evccMode);
             } else if (VehicleProfile.readsE245HybridTelemetry()) {
                 result.hybridJson = e245HybridJson(floats, integers);
+                if (VehicleProfile.readsCapiHybridTelemetry()) result.telemetrySources = capiHybridSources();
             }
             return result;
         } catch (Exception e) {
@@ -355,6 +361,11 @@ public final class VehicleBatteryReader {
                 return;
             }
         } else if (!VehicleProfile.usesE245Protocols() || !isTrackedScalar(propertyId)) return;
+        if (VehicleProfile.readsCapiHybridTelemetry() && !CapiHybridSignals.valid(propertyId, value)) {
+            observedScalars.remove(propertyId);
+            observedAtMs.remove(propertyId);
+            return;
+        }
         if (Double.isFinite(value)) {
             if (propertyId == HV_BATT_CAP) VehicleProfile.observeCapacity(value);
             if (propertyId == ApvpBatteryStream.SENSOR_COUNT) VehicleProfile.observeSensorCount((int) value);
@@ -384,7 +395,7 @@ public final class VehicleBatteryReader {
                 propertyId == ApvpBatteryStream.CELL_U_MAX || propertyId == ApvpBatteryStream.CELL_U_MIN ||
                 propertyId == ApvpBatteryStream.SENSOR_COUNT || propertyId == ApvpBatteryStream.RANGE_MODE ||
                 propertyId == ApvpBatteryStream.FULL_RANGE || propertyId == ApvpBatteryStream.RATED_REMAIN ||
-                propertyId == ApvpBatteryStream.SPEED_MS ||
+                propertyId == ApvpBatteryStream.SPEED_MS || propertyId == CapiHybridSignals.HOLD_SOC ||
                 (propertyId >= ApvpBatteryStream.DX11_DISPLAY_SOC && propertyId <= ApvpBatteryStream.DX11_TOTAL_CHRG_MIN);
     }
 
@@ -625,6 +636,7 @@ public final class VehicleBatteryReader {
     private synchronized Double reading(Map<Integer, ?> floats, Map<Integer, ?> integers, int id,
                                         double low, double high) {
         Double found = value(observedScalars, id, low, high);
+        if (VehicleProfile.readsCapiHybridTelemetry()) return found; // never reuse unverified E245 vendor VHAL IDs
         if (found == null) found = value(floats, id, low, high);
         if (found == null) found = value(integers, id, low, high);
         return found;
@@ -844,11 +856,64 @@ public final class VehicleBatteryReader {
             putOpt(o, "fuelRangeKm", fuelRange);
             putOpt(o, "fuelPct", fuelPct);
             putOpt(o, "engineRpm", readApvpScalar(ApvpBatteryStream.DX11_ENGINE_RPM, 0, 10000));
+            if (VehicleProfile.readsCapiHybridTelemetry()) putOpt(o, "hybridHoldSoc",
+                    readApvpScalar(CapiHybridSignals.HOLD_SOC, 0, 100));
         } catch (org.json.JSONException ignored) { }
         return o.toString();
     }
 
+    /** Actual property provenance for source-scoped hybrid telemetry (the Data page must not label it VHAL). */
+    private String capiHybridSources() throws org.json.JSONException {
+        org.json.JSONObject out = new org.json.JSONObject();
+        CarSignals.Value displayed = CarSignals.get(CarSignals.Q.SOC_DISPLAY);
+        if (displayed.known()) out.put("socCar", displayed.source);
+        capiHybridSource(out, "hvBattCap", HV_BATT_CAP, 0, 1000000);
+        capiHybridSource(out, "battVoltageV", BATT_VOLTAGE_V, 0, 1000);
+        capiHybridSource(out, "battCurrentA", BATT_CURRENT_A, -1000, 1000);
+        capiHybridSource(out, "cellMaxV", ApvpBatteryStream.CELL_U_MAX, 2, 5);
+        capiHybridSource(out, "cellMinV", ApvpBatteryStream.CELL_U_MIN, 2, 5);
+        capiHybridSource(out, "sensors", ApvpBatteryStream.SENSOR_COUNT, 1, VehicleProfile.MAX_SENSORS);
+        capiHybridSource(out, "battTempMaxC", HV_TEMP_MAX_C, -40, 120);
+        capiHybridSource(out, "battTempMinC", HV_TEMP_MIN_C, -40, 120);
+        capiHybridSource(out, "battTempAvgC", HV_TEMP_AVG_C, -40, 120);
+        capiHybridSource(out, "sohPct", EvccApiChannel.CAN_SOH_PCT, 0.1, 100);
+        capiHybridSource(out, "roomWh", EvccApiChannel.CAN_ROOM_WH, 0, 163800);
+        capiHybridSource(out, "bms", EvccApiChannel.CAN_ENERGY_LEFT, 0, 163800);
+        capiHybridSource(out, "socWindow", EvccApiChannel.CAN_SOC_MIN, 0, 20);
+        capiHybridSource(out, "combinedRangeKm", RANGE_KM, 0, 3000);
+        capiHybridSource(out, "fuelRangeKm", FUEL_RANGE_KM, 0, 2000);
+        capiHybridSource(out, "fuelPct", FUEL_PERCENT, 0, 100);
+        capiHybridSource(out, "engineRpm", ApvpBatteryStream.DX11_ENGINE_RPM, 0, 10000);
+        capiHybridSource(out, "hybridHoldSoc", CapiHybridSignals.HOLD_SOC, 0, 100);
+        capiHybridSource(out, "lvBatteryV", LV_BATTERY_V, 6, 20);
+        capiHybridSource(out, "socRaw", SOC_RAW, 0, 100);
+        capiHybridSource(out, "dcdcHiA", DCDC_HI_A, 0, 50);
+        capiHybridSource(out, "dcdcLoA", DCDC_LO_A, 0, 300);
+        capiHybridSource(out, "dcdcW", DCDC_W, 0, 10000);
+        capiHybridSource(out, "dcdcOn", DCDC_ACTIVE, 0, 1);
+        capiHybridSource(out, "dcChargeState", DC_CHARGE_STATE, 0, 13);
+        capiHybridSource(out, "dcChargeKw", DC_CHARGE_KW, 0, 400);
+        capiHybridSource(out, "isgVoltageV", ISG_VOLTAGE_V, 0, 1000);
+        capiHybridSource(out, "isgCurrentA", ISG_CURRENT_A, -1000, 1000);
+        capiHybridSource(out, "whlMotV", ApvpBatteryStream.WHL_MOT_V, 0, 1000);
+        capiHybridSource(out, "whlMotA", ApvpBatteryStream.WHL_MOT_A, -1000, 1000);
+        capiHybridSource(out, "cabinThermW", CABIN_THERM_W, 0, 40000);
+        capiHybridSource(out, "battThermW", BATT_THERM_W, 0, 40000);
+        for (int i = 0; i < FLOW_IDS.length; i++) capiHybridSource(out, FLOW_KEYS[i], FLOW_IDS[i], -1e9, 1e9);
+        if (!EvccApiChannel.cells().isEmpty() || VehicleProfile.seenCells() > 0)
+            out.put("seenCells", "APVP PA_HvBattCellUIInfo_Res frame 0");
+        return out.toString();
+    }
+
+    private void capiHybridSource(org.json.JSONObject out, String field, int key, double low, double high)
+            throws org.json.JSONException {
+        EvccApiChannel.Reading ev = EvccApiChannel.reading(key, low, high);
+        if (ev != null) out.put(field, ev.displaySource());
+        else if (apvpValue(key, low, high) != null) out.put(field, "APVP");
+    }
+
     synchronized Double nativeRangeKm() {
+        if (VehicleProfile.readsCapiHybridTelemetry()) return apvpValue(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 0, 1500);
         if (VehicleProfile.rangeRemainingIsCombined()) return reading(VhalStream.floats(), VhalStream.ints(), EV_RANGE_KM, 0d, 1500d);
         if (dx11 != null) return dx11Number(RANGE_KM, 0, 1500, false);
         Double v = reading(VhalStream.floats(), VhalStream.ints(), RANGE_KM, 0d, 1500d);
@@ -856,6 +921,8 @@ public final class VehicleBatteryReader {
     }
 
     synchronized String nativeRangeSource() {
+        if (VehicleProfile.readsCapiHybridTelemetry()) return nativeRangeKm() != null
+                ? "APVP DstEstimdToEmptyForDrvgElecIndcdDstToEmpty" : "";
         if (VehicleProfile.rangeRemainingIsCombined())
             return reading(VhalStream.floats(), VhalStream.ints(), EV_RANGE_KM, 0d, 1500d) != null ? "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_EV" : "";
         if (dx11 != null) return dx11Reading(RANGE_KM, 0, 1500, false).source;
@@ -943,7 +1010,7 @@ public final class VehicleBatteryReader {
                 dcdcHiA, dcdcLoA, dcChargeKw;
         /** HvCabinThermPwrCns, HvBattThermPwrCns, HvConvPwrAct (W); IsgIDc (A), IsgUDc (V); TotDrvPwrAct raw (log only). */
         public final Double cabinThermW, battThermW, dcdcW, isgCurrentA, isgVoltageV, totDrivePwr;
-        /** BattCpEstimdRaw (present capacity estimate, raw) and HvBattCap; SOH = battCapEstimd / nominal. */
+        /** Raw battery estimate (not HV SOH) and the HV battery's rated capacity in Ah. */
         public final Double battCapEstimd, hvBattCap;
         /** Pre-serialised energy-flow scalars (see FLOW_KEYS) plus per-card ageMs; "{}" when the APVP stream is down. */
         public final String flowJson;

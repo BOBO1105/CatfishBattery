@@ -70,6 +70,8 @@ final class CarSignals {
         // the cluster's SOC: the BMS SOC inside the BMS's window (one decimal), else the car's whole-number figure
         put(Q.SOC_DISPLAY,
                 new Source("HvBattSoc in the BMS window (CAN 0x293)", () -> VehicleProfile.displaySoc(value(Q.SOC_BMS))),
+                new Source("APVP DispHvBattLvlOfChrg", () -> VehicleProfile.readsCapiHybridTelemetry()
+                        ? apvp(ApvpBatteryStream.DX11_DISPLAY_SOC, 0, 100) : Double.NaN),
                 new Source("VHAL TYPE_EV_BATTERY_PERCENTAGE", () -> vhalFloat(TYPE_EV_BATTERY_PERCENTAGE, 1)),
                 new Source("VHAL DispHvBattLvlOfChrg", () -> vhalFloat(DISP_HV_BATT_LVL, 1)));
         put(Q.ENERGY_LEFT,
@@ -78,7 +80,8 @@ final class CarSignals {
                     return r != null && r.fresh(System.currentTimeMillis()) ? r.leftWh : Double.NaN;
                 }),
                 // the Galaxy E5 keeps it at 0: a zero with charge in the pack means "not reported"
-                new Source("VHAL EV_BATTERY_LEVEL", () -> positive(vhalFloat(EV_BATTERY_LEVEL, 1))));
+                new Source("VHAL EV_BATTERY_LEVEL", () -> VehicleProfile.batteryLevelIsUnreported()
+                        ? Double.NaN : positive(vhalFloat(EV_BATTERY_LEVEL, 1))));
         put(Q.USABLE,
                 new Source("CAN 0x286 + 0x298", () -> {
                     PackEnergy.Reading r = PackEnergy.latest();
@@ -212,6 +215,7 @@ final class CarSignals {
                 // Ignore a bare 0 when room-to-full is absent (E245 APVP reports HvBattEgyAvlDcha1 = 0).
                 Value can = evccValue(EvccApiChannel.reading(EvccApiChannel.CAN_ENERGY_LEFT, 1, 163_800), 1, false);
                 if (can.known()) return can;
+                if (VehicleProfile.batteryLevelIsUnreported()) return Value.NONE;
                 return evccValue(EvccApiChannel.reading(EV_BATTERY_LEVEL, 0.001, 200_000), 1, false);
             }
             case USABLE: {
@@ -313,11 +317,13 @@ final class CarSignals {
     private static double positive(double v) { return v > 0 ? v : Double.NaN; }
 
     private static double vhalFloat(int id, double scale) {
+        if (VehicleProfile.readsCapiHybridTelemetry()) return Double.NaN;
         Float f = VhalStream.floats().get(id);
         return f == null || !Float.isFinite(f) ? Double.NaN : f * scale;
     }
 
     private static double vhalInt(int id) {
+        if (VehicleProfile.readsCapiHybridTelemetry()) return Double.NaN;
         Integer i = VhalStream.ints().get(id);
         return i == null ? Double.NaN : i;
     }

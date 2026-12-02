@@ -24,6 +24,7 @@ final class VehicleProfile {
         EX5_EMI("吉利 EX5 EM-i", "Geely EX5 EM-i", "P145"),
         // 2026 Galaxy Starship 7 EM-i (China; the EX5 EM-i abroad): a plug-in hybrid on the E245 data paths
         STARSHIP_7("银河星舰 7", "Galaxy Starship 7", "P145"),
+        GALAXY_L6_EMI("银河 L6 EM-i", "Galaxy L6 EM-i", "FS12-A1"),
         EX2("吉利 EX2", "Geely EX2", "E22"),
         LYNK_08("领克 08", "Lynk & Co 08", "DX11"),
         // 2026 Lynk & Co 08 EM-P (DX11-A1, GEEA 3.0): an E245-family data car, not the 2023 DX11's protocol
@@ -86,6 +87,9 @@ final class VehicleProfile {
         // only the build checked on a car (2026-12-02: Build.MODEL P145-A1-E04, Build.PRODUCT DHU650G, INFO_MODEL
         // 512068); other P145 builds stay generic until one is checked
         if (m.equals(STARSHIP_7_BUILD)) return new Identification(Model.STARSHIP_7, "Build.MODEL");
+        // Owner-supplied diagnostic, 2026-12-02: Android 9 FS12-A1 / IHU040G. The head-unit product is not
+        // a vehicle platform code; do not rename all P145 / EX5 EM-i cars as the reference APK did.
+        if (m.equals("fs12-a1")) return new Identification(Model.GALAXY_L6_EMI, "Build.MODEL");
         if (oldDx11Code(m)) return new Identification(Model.LYNK_08, "Build.MODEL");
         if (platform == VehiclePlatform.LYNK_08) return new Identification(Model.LYNK_08, "Build.PRODUCT");
         if (m.equals("e245")) return new Identification(Model.GALAXY_E5, "Build.MODEL");
@@ -333,6 +337,9 @@ final class VehicleProfile {
 
     /** The cluster's SOC for a BMS SOC (one decimal more than the cluster); NaN until the window is known. */
     static double displaySoc(double bmsSoc) {
+        // FS12-A1 reports 47 % on the cluster with BMS 47.4 %. Mapping through its 3..100 window would
+        // incorrectly show 45.8 %. Use the explicit cluster signal, without inventing fractional precision.
+        if (readsCapiHybridTelemetry()) return Double.NaN;
         if (bmsSocIsDisplayedSoc()) return Double.isFinite(bmsSoc) ? Math.max(0, Math.min(100, bmsSoc)) : Double.NaN;
         double min = socMin, max = socMax;
         if (!Double.isFinite(bmsSoc) || !(max > min)) return Double.NaN;
@@ -366,7 +373,8 @@ final class VehicleProfile {
 
     /** A China-market car: prices in CNY by default. */
     private static boolean chinaMarket() {
-        return !usesE245Protocols() || model == Model.GALAXY_E5 || model == Model.STARSHIP_7 || model == Model.LYNK_08_2026;
+        return !usesE245Protocols() || model == Model.GALAXY_E5 || model == Model.STARSHIP_7 || model == Model.LYNK_08_2026
+                || model == Model.GALAXY_L6_EMI;
     }
 
     /** The 2026 Galaxy Starship 7 EM-i on the E245 data paths: a plug-in hybrid (see the capabilities below). */
@@ -389,6 +397,8 @@ final class VehicleProfile {
 
     static Route routeFor(Model detected, Model selected, boolean familyOnly) {
         if (otherDx11Generation || (familyOnly && selected == null)) return Route.UNMATCHED;
+        if (detected == Model.GALAXY_L6_EMI && selected != null && selected != Model.GALAXY_L6_EMI)
+            return Route.UNMATCHED;
         // a 2026 Lynk 08 never reads through the 2023 DX11's vendor ids, even when that model is picked by hand
         if (detected == Model.LYNK_08_2026 && selected == Model.LYNK_08) return Route.UNMATCHED;
         if ((selected == null ? detected : selected) == Model.LYNK_08) return Route.DX11;
@@ -400,7 +410,12 @@ final class VehicleProfile {
     static boolean usesE245Protocols() { return route() == Route.E245; }
     static boolean supportsCanOdometerOverride() { return usesLynk08Signals(); }
     static boolean hasNativeCarPropertyReadings() { return usesLynk08Signals(); }
-    static boolean hasNativeCanStream() { return usesE245Protocols(); }
+    // FS12-A1 is integrated through EVCC's decoded CAN source. Its raw frame layout has not been checked;
+    // never apply the E245 odometer / BMS bit positions just because some signal names coincide.
+    static boolean hasNativeCanStream() { return usesE245Protocols() && !readsCapiHybridTelemetry(); }
+    static boolean readsCapiHybridTelemetry() { return usesE245Protocols() && model() == Model.GALAXY_L6_EMI; }
+    /** FS12-A1 CAPI reports a placeholder 150000 Wh for both capacity and energy left. */
+    static boolean batteryLevelIsUnreported() { return readsCapiHybridTelemetry(); }
     static boolean reportsPackCapacity() { return usesLynk08Signals(); }
 
     /** Positive pack current = discharge out of the pack, negative = charge/regen in (verified live on E245 and DX11). */
@@ -426,7 +441,7 @@ final class VehicleProfile {
      * The pages leave out what the car does not give instead of showing "--" (owner, 2026-12-02, on the Lynk 08: what
      * cannot be had is not shown at all). A value that comes later (a charge, a fit, a measurement) appears then.
      */
-    static boolean hidesUnavailableReadings() { return usesLynk08Signals() || geea3Hybrid(); }
+    static boolean hidesUnavailableReadings() { return usesLynk08Signals() || geea3Hybrid() || readsCapiHybridTelemetry(); }
 
     /** The Cells view (cell voltages and sensor temperatures) has something to show on this car. */
     static boolean showsCellsView() { return !bmsDetailNotReported(); }
@@ -441,19 +456,19 @@ final class VehicleProfile {
     }
 
     /** A plug-in hybrid: the engine can drive the wheels or charge the pack, so driving use counts electric km only. */
-    static boolean hasCombustionEngine() { return usesLynk08Signals() || geea3Hybrid(); }
+    static boolean hasCombustionEngine() { return usesLynk08Signals() || geea3Hybrid() || readsCapiHybridTelemetry(); }
 
     /**
      * VHAL RANGE_REMAINING is the combined electric + fuel range (Starship 7: 319 = 198 electric + 121 fuel,
      * 2026-12-02): the electric range is SENSOR_TYPE_ENDURANCE_MILEAGE_EV, and the combined one is shown as such.
      */
-    static boolean rangeRemainingIsCombined() { return geea3Hybrid(); }
+    static boolean rangeRemainingIsCombined() { return geea3Hybrid() || readsCapiHybridTelemetry(); }
 
     /**
      * The rated-condition range and the range at the charge target (DstEstimdToEmptyForDrvgElecPred / ForTarSoc1)
      * read 0 here whatever the charge (APVP and CAN, 2026-12-02): a 0 is "not given", not an empty pack.
      */
-    static boolean zeroRangeIsUnreported() { return geea3Hybrid(); }
+    static boolean zeroRangeIsUnreported() { return geea3Hybrid() || readsCapiHybridTelemetry(); }
 
     /** The car's own DBC puts TotDstTrvld in ZCU_CANFD2 0x3F (0x103 there is a head-unit settings frame). */
     static boolean totDistanceInZcu2Frame3F() { return geea3Hybrid(); }
@@ -471,7 +486,7 @@ final class VehicleProfile {
     static boolean bmsSocIsDisplayedSoc() { return geea3Hybrid(); }
 
     /** Fuel level and range, combined range and engine speed are read on the E245 paths (VHAL + APVP). */
-    static boolean readsE245HybridTelemetry() { return geea3Hybrid(); }
+    static boolean readsE245HybridTelemetry() { return geea3Hybrid() || readsCapiHybridTelemetry(); }
 
     /**
      * The odometer comes in whole km only (no CAN 0.1 km feed): trips refine it by integrating the speed between the

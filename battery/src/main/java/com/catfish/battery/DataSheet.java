@@ -150,10 +150,8 @@ final class DataSheet {
         row("Car SOC", "车机 SOC", f(n(d, "socCar"), 0, " %"), source("socCar", "VHAL TYPE_EV_BATTERY_PERCENTAGE"), "As reported by the head unit", "取自车机上报值");
         row("SOC window", "SOC 窗口", VehicleProfile.bmsDetailNotReported() ? "" : join(" – ", f(n(win, "min"), 1, " %"), f(n(win, "max"), 1, " %")),
                 source("socWindow", "CAN 0x293 HvBattSocLimMin / Max"),
-                VehicleProfile.bmsSocIsDisplayedSoc() ? "The part of the BMS SOC the car may use; the cluster shows the BMS SOC itself"
-                        : "The part of the BMS SOC the car may use; the cluster's 0–100 % maps onto it",
-                VehicleProfile.bmsSocIsDisplayedSoc() ? "车辆可以使用的 BMS SOC 范围；表显 SOC 即 BMS SOC"
-                        : "车辆可以使用的 BMS SOC 范围；表显 0–100 % 对应这一段");
+                "The part of the BMS SOC the car may use; displayed SOC follows the vehicle's verified signal",
+                "车辆可以使用的 BMS SOC 范围；表显 SOC 使用该车已确认的信号");
 
         group("Battery pack", "电池包");
         row("Cells in series", "串数", n(v, "seenCells") > 0 ? f(n(v, "seenCells"), 0, "") : "", source("seenCells", "PA_HvBattCellUIInfo_Res frame 0"), "Reported by the BMS", "BMS 上报");
@@ -229,7 +227,7 @@ final class DataSheet {
             row("Fuel range", "燃油续航", f(n(hy, "fuelRangeKm"), 0, " km"), source("fuelRangeKm", "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL"),
                     "Estimated remaining range on fuel", "车机估算的剩余燃油续航");
             row("Combined range", "综合续航", f(n(hy, "combinedRangeKm"), 0, " km"), source("combinedRangeKm", "VHAL RANGE_REMAINING"),
-                    "Combined electric and fuel range reported by VHAL RANGE_REMAINING", "VHAL RANGE_REMAINING 上报的油电综合续航");
+                    "Combined electric and fuel range reported by the vehicle", "车辆上报的油电综合续航");
         }
         row("Range display mode", "续航显示模式", mode == 1 ? t("Rated", "标称") : mode == 2 ? t("Dynamic", "动态") : "", src(sig, "RANGE_MODE"), "1 = rated, 2 = dynamic", "1 = 标称，2 = 动态");
         row("Rated-condition range", "标准工况续航", f(sigV(sig, "RANGE_RATED"), 0, " km"), src(sig, "RANGE_RATED"), "Remaining range under rated conditions, in either mode", "按标准工况算的剩余续航，两种模式下都有");
@@ -322,7 +320,7 @@ final class DataSheet {
         group("Loads", "负载");
         double isgV = n(d, "isgVoltageV"), isgA = n(d, "isgCurrentA"), isg = isgV * isgA;
         double whlV = n(flow, "whlMotV"), whlA = n(flow, "whlMotA"), whl = n(flow, "whlMotW");
-        double motor = Double.isFinite(isg) && Double.isFinite(whl) ? isg + whl : Double.isFinite(isg) ? isg : whl;
+        double motor = SchematicReadings.motorPower(isg, whl);
         row("Motor", "电机", f(motor, 0, " W"), sources(Double.isFinite(whl) ? "IsgUDc × IsgIDc + WhlMotSysUdc × WhlMotSysIdc" : "IsgUDc × IsgIDc",
                 "isgVoltageV", "isgCurrentA", "whlMotV", "whlMotA"), "Inverter voltage × current", "电机控制器电压 × 电流");
         if (hy != null) {

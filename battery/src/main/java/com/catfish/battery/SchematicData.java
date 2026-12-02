@@ -99,7 +99,7 @@ final class SchematicData {
         double conv = Double.isFinite(converter) ? converter : derived;
         double isg = number(current,"isgVoltageV",0,1000) * number(current,"isgCurrentA",-1000,1000);
         double whl = number(flow,"whlMotW",-1_000_000,1_000_000);
-        double motor = Double.isFinite(isg) && Double.isFinite(whl) ? isg + whl : Double.isFinite(isg) ? isg : whl;
+        double motor = SchematicReadings.motorPower(isg, whl);
         double cabin = number(current,"cabinThermW",0,40000);
         double thermal = number(current,"battThermW",0,40000);
         // a car that gives no cabin / battery thermal load (VehicleProfile.thermalPowerNotReported): those rows are left
@@ -136,8 +136,9 @@ final class SchematicData {
         packTag = packTag(data) + (Double.isFinite(shown) && Double.isFinite(bmsSoc) ? " \u00b7 BMS " + UiFormat.fixed(bmsSoc,1," %") : "");
         packVA = UiFormat.fixed(volts,1," V") + " · " + UiFormat.fixed(amps,1," A");
         double v2lW = number(flow,"v2lV",0,300) * number(flow,"v2lA",0,100);
+        String unpluggedInput = SchematicReadings.unpluggedInputState(number(hy,"engineRpm",0,10000));
         loadsTitle = inlet == SchematicReadings.INLET_V2L ? I18n.t("Power out") + " \u00b7 V2L " + UiFormat.power(v2lW)
-                : !knownDirection ? UiFormat.MISSING : I18n.t(into && !plugged ? "Regen" : out || charging ? "In use" : "Idle")
+                : !knownDirection ? UiFormat.MISSING : I18n.t(into && !plugged ? unpluggedInput : out || charging ? "In use" : "Idle")
                 + (hvOn && Double.isFinite(watts) ? " · " + UiFormat.power(Math.abs(watts)) : "");
         dcState = dcdcOn instanceof Boolean ? (dcOn ? "ON" : "OFF") : UiFormat.MISSING;
         lvState = dcdcOn instanceof Boolean ? (dcOn ? "charging" : "discharging") : UiFormat.MISSING;
@@ -228,7 +229,7 @@ final class SchematicData {
         packKw = watts / 1000;
         packKwText = Double.isNaN(packKw) ? UiFormat.MISSING
                 : (packKw >= .05 ? "+" : packKw <= -.05 ? "\u2212" : "") + String.format(java.util.Locale.US,"%.1f",Math.abs(packKw));
-        powerState = charging ? "Charging" : !knownDirection || Double.isNaN(watts) ? "" : into && !plugged ? "Regen" : out ? "In use" : "Idle";
+        powerState = charging ? "Charging" : !knownDirection || Double.isNaN(watts) ? "" : into && !plugged ? unpluggedInput : out ? "In use" : "Idle";
         double maxNo = number(flow,"cellMaxNo",1,cellCount);
         highCell = Double.isNaN(maxNo) ? 0 : (int) maxNo; // the BMS's highest cell (HvBattVoltMaxSerlNr)
         highCellV = UiFormat.fixed(number(current,"cellMaxV",2,5),3," V");

@@ -212,6 +212,8 @@ final class EvccApiChannel {
      */
     private static final List<Binding> HYBRID_BINDINGS = buildHybridBindings();
     private static final Map<Integer, Binding> HYBRID_BY_KEY = index(HYBRID_BINDINGS);
+    private static final List<Binding> CAPI_HYBRID_BINDINGS = buildCapiHybridBindings();
+    private static final Map<Integer, Binding> CAPI_HYBRID_BY_KEY = index(CAPI_HYBRID_BINDINGS);
 
     // DX11 is a plug-in hybrid. Its standard RANGE_REMAINING is the combined fuel/electric range.
     // APVP IDs also shift between builds, so use its names and subscribe only within their source.
@@ -377,6 +379,81 @@ final class EvccApiChannel {
         return Collections.unmodifiableList(b);
     }
 
+    /** FS12-A1: CAPI standard properties, AdaptAPI cluster values, APVP arrays and decoded CAN BMS data.
+     * All selectors are source/area scoped. In particular AdaptAPI fuel percentage is area 1, and its IDs
+     * are not the E245 vendor VHAL IDs. No raw CAN frame layout or pack dimensions are inferred here. */
+    private static List<Binding> buildCapiHybridBindings() {
+        List<Binding> out = new ArrayList<>();
+        List<Binding> base = new ArrayList<>(BINDINGS);
+        base.addAll(HYBRID_BINDINGS);
+        for (Binding b : base) {
+            List<PropertySelector> selectors = new ArrayList<>();
+            if (!CapiHybridSignals.supported(b.key) || b.key == CarSignals.PERF_VEHICLE_SPEED
+                    || b.key == CarSignals.TYPE_CHARGING_ENDURANCE_MILEAGE) continue;
+            if (b.key == CarSignals.TYPE_EV_BATTERY_PERCENTAGE) {
+                selectors.add(scopedName("TYPE_EV_BATTERY_PERCENTAGE", Source.ADAPT_API, 0));
+                selectors.add(scopedName("DispHvBattLvlOfChrg", Source.APVP, 0));
+                addCapiCan(selectors, "DispHvBattLvlOfChrg");
+            } else if (b.key == VehicleBatteryReader.EV_RANGE_KM) {
+                selectors.add(scopedName("SENSOR_TYPE_ENDURANCE_MILEAGE_EV", Source.ADAPT_API, 0));
+                selectors.add(scopedName("DstEstimdToEmptyForDrvgElecIndcdDstToEmpty", Source.APVP, 0));
+                addCapiCan(selectors, "DstEstimdToEmptyForDrvgElecIndcdDstToEmpty");
+            } else if (b.key == VehicleBatteryReader.FUEL_RANGE_KM) {
+                selectors.add(scopedName("SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL", Source.ADAPT_API, 0));
+            } else if (b.key == VehicleBatteryReader.FUEL_PERCENT) {
+                selectors.add(scopedName("TYPE_FUEL_PERCENTAGE", Source.ADAPT_API, 1));
+            } else if (b.key == CarSignals.CURRENT_GEAR || b.key == CarSignals.GEAR_SELECTION
+                    || b.key == CarSignals.PERF_ODOMETER || b.key == VehicleBatteryReader.RANGE_KM) {
+                for (PropertySelector s : b.selectors) if (!s.name.isEmpty()) selectors.add(scopedName(s.name, Source.CAPI, 0));
+            } else {
+                // Keep CAN-first BMS energy/health and odometer, APVP-first ordinary scalars/structs.
+                for (PropertySelector s : b.canSelectors) addCapiCan(selectors, s.name);
+                for (PropertySelector s : b.selectors) if (!s.name.isEmpty()) selectors.add(scopedName(s.name, Source.APVP, 0));
+                for (PropertySelector s : b.selectors) if (!s.name.isEmpty() && !s.name.startsWith("PA_")
+                        && b.key != ApvpBatteryStream.CELL_T_SENSOR && b.key != ApvpBatteryStream.CELL_T_VALUE) {
+                    addCapiCan(selectors, s.name);
+                }
+            }
+            if (!selectors.isEmpty()) out.add(bind(b.key, selectors, Collections.emptyList()));
+        }
+        List<PropertySelector> hold = new ArrayList<>(Arrays.asList(
+                scopedName("HYBRID_FUNC_BATTERY_SOC", Source.ADAPT_API, 0),
+                scopedName("PrpsnHvBattUsgOfChrgTarSOC", Source.APVP, 0)));
+        addCapiCan(hold, "PrpsnHvBattUsgOfChrgTarSOC");
+        out.add(bind(CapiHybridSignals.HOLD_SOC, hold, Collections.emptyList()));
+        return Collections.unmodifiableList(out);
+    }
+
+    private static void addCapiCan(List<PropertySelector> selectors, String name) {
+        String reference = CapiHybridSignals.CAN_REFERENCES.get(name);
+        if (reference == null) return;
+        PropertySelector s = scopedName(reference, Source.CAN, 0);
+        if (!selectors.contains(s)) selectors.add(s);
+    }
+
+    private static PropertySelector scopedName(String name, String source, int area) {
+        return new PropertySelector(null, name, source, area, null);
+    }
+
+    /** Accept only our selected source, name and area, including callbacks which omit requestedSelector. */
+    private static PropertySelector capiHybridSelector(PropertyRecord rec) {
+        PropertyDescriptor d = rec.descriptor;
+        PropertySelector requested = rec.requestedSelector;
+        for (Binding b : CAPI_HYBRID_BINDINGS) for (PropertySelector s : b.selectors) {
+            if (requested != null && !s.equals(requested)) continue;
+            if (!rec.resolvedSource.isEmpty() && !s.source.equals(rec.resolvedSource)) continue;
+            if (d != null && (!s.source.equals(d.source) || s.areaId != d.areaId || !dx11NameMatches(s, d))) continue;
+            // Errors may omit the descriptor; a matching request must still invalidate its previous value.
+            // A successful CAN value, however, requires both the qualified reference and friendly name.
+            if (Source.CAN.equals(s.source) && (d == null ? EvccApiProtocol.isUsable(rec)
+                    : !CapiHybridSignals.canNameMatches(s.name, d.name))) continue;
+            if (requested == null && d == null) continue;
+            if (staleDx11Source(s.source, d)) continue;
+            return s;
+        }
+        return null;
+    }
+
     private static Binding bind(int key, List<PropertySelector> selectors, List<PropertySelector> geelySelectors) {
         return new Binding(key, Collections.emptyList(), Collections.unmodifiableList(selectors), Collections.unmodifiableList(geelySelectors));
     }
@@ -463,6 +540,7 @@ final class EvccApiChannel {
 
     /** The binding of an internal key, the hybrid ones included. */
     private static Binding bindingFor(int key) {
+        if (VehicleProfile.readsCapiHybridTelemetry()) return CAPI_HYBRID_BY_KEY.get(key);
         Binding b = BINDING_BY_KEY.get(key);
         return b != null ? b : HYBRID_BY_KEY.get(key);
     }
@@ -669,6 +747,10 @@ final class EvccApiChannel {
             return selectors == null ? null : findReading(selectors, lo, hi);
         }
         if (!VehicleProfile.usesE245Protocols()) return null;
+        if (VehicleProfile.readsCapiHybridTelemetry()) {
+            Binding b = CAPI_HYBRID_BY_KEY.get(key);
+            return b == null ? null : findReading(b.selectors, lo, hi);
+        }
         Binding b = BINDING_BY_KEY.get(key);
         if (b == null && VehicleProfile.readsE245HybridTelemetry()) b = HYBRID_BY_KEY.get(key);
         if (b == null) return null;
@@ -1062,6 +1144,12 @@ final class EvccApiChannel {
             return selectors;
         }
         if (!VehicleProfile.usesE245Protocols()) return Collections.emptyList();
+        if (VehicleProfile.readsCapiHybridTelemetry()) {
+            List<PropertySelector> out = new ArrayList<>();
+            for (Binding b : CAPI_HYBRID_BINDINGS) for (PropertySelector s : b.selectors)
+                if ((states.isEmpty() || anySourceActive(states, s.source)) && !out.contains(s)) out.add(s);
+            return Collections.unmodifiableList(out);
+        }
         boolean includeCan = states.isEmpty() || anySourceActive(states, Source.CAN);
         boolean includeGeely = states.isEmpty() || anySourceActive(states, Source.GEELY_CAPI, Source.GEELY_AIDL);
         List<PropertySelector> out = new ArrayList<>();
@@ -1286,9 +1374,9 @@ final class EvccApiChannel {
             prev = SOURCE_STATES.put(ss.source, ss);
             retryModel = Source.VHAL.equals(ss.source) && modelSourceChanged(prev, ss);
         }
-        boolean dx11Reset = VehicleProfile.usesLynk08Signals() && prev != null
+        boolean scopedReset = (VehicleProfile.usesLynk08Signals() || VehicleProfile.readsCapiHybridTelemetry()) && prev != null
                 && (!Status.AVAILABLE.equals(ss.state) || prev.sourceGeneration != ss.sourceGeneration);
-        if (Status.UNAVAILABLE.equals(ss.state) || dx11Reset) invalidateSourceValues(ss.source);
+        if (Status.UNAVAILABLE.equals(ss.state) || scopedReset) invalidateSourceValues(ss.source);
         if (Status.AVAILABLE.equals(ss.state)) {
             boolean cameUp = prev == null || !Status.AVAILABLE.equals(prev.state) || prev.sourceGeneration != ss.sourceGeneration;
             if ((cameUp || retryModel) && myEpoch > 0) {
@@ -1435,8 +1523,15 @@ final class EvccApiChannel {
         }
         if (!VehicleProfile.usesE245Protocols()) return;
         PropertySelector sel = rec.requestedSelector;
-        Integer key = sel == null ? null : SELECTOR_TO_KEY.get(sel);
-        if (key == null && rec.descriptor != null) {
+        Integer key = null;
+        if (VehicleProfile.readsCapiHybridTelemetry()) {
+            sel = capiHybridSelector(rec);
+            if (sel == null) return;
+            for (Binding b : CAPI_HYBRID_BINDINGS) if (b.selectors.contains(sel)) { key = b.key; break; }
+        } else {
+            key = sel == null ? null : SELECTOR_TO_KEY.get(sel);
+        }
+        if (key == null && !VehicleProfile.readsCapiHybridTelemetry() && rec.descriptor != null) {
             if (!rec.descriptor.name.isEmpty()) key = NAME_TO_KEY.get(rec.descriptor.name.toLowerCase(Locale.ROOT));
             if (key == null) key = ID_TO_KEY.get(rec.descriptor.canonicalId & 0xFFFF_FFFFL);
             if (key == null) {
@@ -1492,9 +1587,10 @@ final class EvccApiChannel {
         }
 
         double num = EvccApiProtocol.parseDouble(rec.value);
-        if (!Double.isFinite(num)) {
+        if (!Double.isFinite(num) || (VehicleProfile.readsCapiHybridTelemetry() && !CapiHybridSignals.valid(key, num))) {
             if (sel != null) BY_SELECTOR.remove(sel);
-            DIAG_BY_KEY.put(key, new PropDiag(Status.UNSUPPORTED, resolvedSrc, propName, "Non-numeric value"));
+            DIAG_BY_KEY.put(key, new PropDiag(Status.UNSUPPORTED, resolvedSrc, propName,
+                    Double.isFinite(num) ? "Invalid signal value" : "Non-numeric value"));
             return;
         }
 
@@ -1776,6 +1872,9 @@ final class EvccApiChannel {
                     v -> UiFormat.fixed(v, 1, " %"), evcc));
             out.add(scalarRow("Battery pack", "Reported pack capacity", r, Lynk08Vhal.CAPACITY_WH, 1000, 300_000,
                     "VHAL INFO_EV_BATTERY_CAPACITY", v -> UiFormat.fixed(v / 1000, 2, " kWh"), evcc));
+        } else if (VehicleProfile.readsCapiHybridTelemetry()) {
+            out.add(signalRow("Charge level", "Car SOC", CarSignals.Q.SOC_DISPLAY, CarSignals.TYPE_EV_BATTERY_PERCENTAGE,
+                    v -> UiFormat.fixed(v, 0, " %"), evcc));
         } else {
             out.add(scalarRow("Charge level", "Car SOC", r, CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100,
                     "VHAL TYPE_EV_BATTERY_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));
@@ -1812,6 +1911,9 @@ final class EvccApiChannel {
                     "APVP WhlMotSysUdc", v -> UiFormat.fixed(v, 1, " V"), evcc));
             out.add(scalarRow("Hybrid", "Traction motor current", r, ApvpBatteryStream.WHL_MOT_A, -1000, 1000,
                     "APVP WhlMotSysIdc", v -> UiFormat.fixed(v, 1, " A"), evcc));
+            if (VehicleProfile.readsCapiHybridTelemetry())
+                out.add(scalarRow("Hybrid", "Hybrid hold target SOC", r, CapiHybridSignals.HOLD_SOC, 0, 100,
+                        "", v -> UiFormat.fixed(v, 0, " %"), evcc));
         }
         // DC-DC, loads & charging
         if (VehicleProfile.usesLynk08Signals()) {
@@ -1842,7 +1944,8 @@ final class EvccApiChannel {
         }
         out.add(scalarRow("DC-DC and 12 V", "DC-DC", r, VehicleBatteryReader.DCDC_ACTIVE, 0, 255, "APVP DcDcActvd", v -> I18n.t(v != 0 ? "On" : "Off"), evcc));
         out.add(scalarRow("DC-DC and 12 V", "12 V voltage", r, VehicleBatteryReader.LV_BATTERY_V, 6, 20, "APVP VehBattUSysU", v -> UiFormat.fixed(v, 1, " V"), evcc));
-        out.add(scalarRow("Loads", "Motor current", r, VehicleBatteryReader.ISG_CURRENT_A, -1000, 1000, "APVP IsgIDc", v -> UiFormat.fixed(v, 1, " A"), evcc));
+        out.add(scalarRow("Loads", VehicleProfile.hasCombustionEngine() ? "Generator current" : "Motor current",
+                r, VehicleBatteryReader.ISG_CURRENT_A, -1000, 1000, "APVP IsgIDc", v -> UiFormat.fixed(v, 1, " A"), evcc));
         out.add(scalarRow("Loads", "Cabin climate", r, VehicleBatteryReader.CABIN_THERM_W, 0, 40000, "APVP HvCabinThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
         out.add(scalarRow("Loads", "Battery thermal", r, VehicleBatteryReader.BATT_THERM_W, 0, 40000, "APVP HvBattThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
         out.add(scalarRow("Charging", "DC charge power", r, VehicleBatteryReader.DC_CHARGE_KW, 0, 400, "APVP DCChaPwrAct", v -> UiFormat.fixed(v, 1, " kW"), evcc));
