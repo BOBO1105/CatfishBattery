@@ -827,7 +827,7 @@ final class PackSchematicView extends View {
         if (!UiFormat.MISSING.equals(data.lvState)) pill(canvas,I18n.t(data.lvState),RIGHT-16,LOW_T+25,lvCharging ? palette.good : muted(),lvCharging);
         // voltage and SOC with where each comes from, and a battery filled to the SOC
         figure(canvas,LV_L+16,I18n.t("Voltage"),data.lvVoltage,data.lvVoltNote,bandInk(data.lvBand,ink()));
-        figure(canvas,LV_L+146,"SOC",data.lvSoc,I18n.t("battery sensor"),ink());
+        figure(canvas,LV_L+146,"SOC",data.lvSoc,data.lvSocNote,ink());
         drawLvBattery(canvas,LV_GLYPH_RIGHT,LV_GLYPH_CY,data.lvSocShare,lvCharging);
     }
 

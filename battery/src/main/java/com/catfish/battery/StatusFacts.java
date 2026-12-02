@@ -60,18 +60,23 @@ final class StatusFacts {
         double nominalWh = kwh == null ? Double.NaN : kwh * 1000;
         Double left = num(bmsData, "leftWh"), room = num(bmsData, "roomWh");
         double usableWh = left != null && room != null ? left + room : num(v, "usableWh") == null ? Double.NaN : num(v, "usableWh");
+        // no BMS energy on this car: the energy per SOC point measured on drives x 100, an estimate
+        Double perSoc = num(v, "measuredWhPerSoc");
+        boolean usableMeasured = !Double.isFinite(usableWh) && VehicleProfile.bmsDetailNotReported() && perSoc != null;
+        if (usableMeasured) usableWh = perSoc * 100;
         Double reported = num(data, "energyWh"), estimate = num(data, "energyEstWh");
         double remainingWh = reported != null ? reported : estimate != null ? estimate : Double.NaN;
         boolean estimated = reported == null && estimate != null;
         Double sohPct = num(bmsData, "sohPct") != null ? num(bmsData, "sohPct") : num(soh, "pct");
         Double reportedKwh = num(v, "reportedKwh");
+        if (!Double.isFinite(nominalWh) && reportedKwh != null) nominalWh = reportedKwh * 1000;
         nominal = kwhText(reportedKwh != null ? reportedKwh * 1000 : nominalWh, "");
         nominalNote = seen != null && seen > 0 && ah != null ? I18n.f("%d cells × %.1f Ah", (int) Math.round(seen), ah)
                 : ah != null ? UiFormat.fixed(ah, 1, " Ah") : UiFormat.MISSING;
-        usable = kwhText(usableWh, "");
+        usable = kwhText(usableWh, usableMeasured ? "≈ " : "");
         String ofNominal = Double.isFinite(nominalWh) && Double.isFinite(usableWh) ? I18n.f("%.0f %% of nominal", 100 * usableWh / nominalWh) : "";
         String sohText = sohPct != null ? "SOH " + UiFormat.fixed(sohPct, 1, " %") : "";
-        usableNote = join(ofNominal, sohText);
+        usableNote = join(ofNominal, usableMeasured ? I18n.t("measured on drives") : sohText);
         remaining = kwhText(remainingWh, estimated ? "≈ " : "");
         String ofUsable = Double.isFinite(usableWh) && Double.isFinite(remainingWh) ? I18n.f("%.0f %% of usable", 100 * remainingWh / usableWh) : "";
         remainingNote = join(ofUsable, estimated ? I18n.t("estimate") : "");

@@ -379,6 +379,26 @@ final class VehicleProfile {
     /** EX5/E245-specific pack defaults (118 cells, 12 named temperature sensor positions, per-cell view layout). */
     static boolean hasEx5PackDrawing() { return usesE245Protocols(); }
 
+    /**
+     * The car exposes no BMS detail at all: no cell voltages, pack temperatures, SOH, BMS SOC or window, BMS energy
+     * left or room to full. The DX11 (2023 Lynk & Co 08 EM-P) has none of them in its APVP table (VDDM: pack volts,
+     * amps, Ah only), its VHAL or a CAN feed (no canspi broker on the head unit; checked on the car, 2026-12-02). The
+     * pages then say "not reported by this car" instead of a "--" that reads as "waiting".
+     */
+    static boolean bmsDetailNotReported() { return usesLynk08Signals(); }
+
+    /** The car has no 12 V battery sensor SOC (the DX11 reports the 12 V system voltage only). */
+    static boolean lvSocNotReported() { return usesLynk08Signals(); }
+
+    /** A plug-in hybrid: the engine can drive the wheels or charge the pack, so driving use counts electric km only. */
+    static boolean hasCombustionEngine() { return usesLynk08Signals(); }
+
+    /**
+     * The odometer comes in whole km only (no CAN 0.1 km feed): trips refine it by integrating the speed between the
+     * counter's steps (OdometerRefiner).
+     */
+    static boolean refinesOdometerBySpeed() { return usesLynk08Signals(); }
+
     /** Cells to draw: the count the BMS reported, else 118 (the EX5 drawing) until the first struct. */
     static int cellCount() {
         int seen = seenCells;
@@ -453,6 +473,7 @@ final class VehicleProfile {
                 + ",\"kwh\":" + (usesE245Protocols() && Double.isFinite(kwh) ? Math.round(kwh * 100) / 100d : "null")
                 + ",\"reportedKwh\":" + (Double.isFinite(reportedWh) ? reportedWh / 1000 : "null")
                 + ",\"ratedKm\":" + (ratedKm > 0 ? ratedKm : "null") + ",\"usableWh\":" + (usableWh > 0 ? usableWh : "null")
+                + ",\"measuredWhPerSoc\":" + (whPerSocMeasured() ? Math.round(flowWhPerSoc * 10) / 10d : "null")
                 + ",\"modelSource\":\"" + modelSource + "\",\"modelAuto\":" + !modelManual() + "}";
     }
 

@@ -143,11 +143,13 @@ final class CarSignals {
                 return speed.known() ? new Value(Math.abs(kmh(speed.v)), speed.source) : Value.NONE;
             }
             case ODOMETER: {
-                // Prefer EVCC CAN 0.1 km when active; fall back to VHAL PERF_ODOMETER (1 km).
+                // Prefer EVCC CAN 0.1 km when active; else VHAL PERF_ODOMETER (1 km) with the tenth from the speed
+                // integrated since the counter's last step (OdometerRefiner).
                 Value can = evccValue(EvccApiChannel.reading(EvccApiChannel.CAN_ODOMETER, 0, 2_000_000), 1, false);
                 if (can.known()) return can;
-                Value vhal = lynk08Value(PERF_ODOMETER, 0, 2_000_000);
-                return vhal.known() ? new Value(Math.floor(vhal.v), vhal.source) : Value.NONE;
+                Value vhal = wholeKmOdometer();
+                if (!vhal.known() || !VehicleProfile.refinesOdometerBySpeed() || !OdometerRefiner.SHARED.anchored()) return vhal;
+                return new Value(OdometerRefiner.SHARED.refined(vhal.v), vhal.source + " + " + SPEED_INTEGRATED);
             }
             case RANGE_MODE:
                 return lynk08Value(ApvpBatteryStream.RANGE_MODE, 1, 2);
@@ -160,6 +162,20 @@ final class CarSignals {
                 // DX11 reports combined fuel + electric RANGE_REMAINING and a placeholder EV_BATTERY_LEVEL.
                 return Value.NONE;
         }
+    }
+
+    /** Source note of a whole-km odometer refined by the integrated speed. */
+    static final String SPEED_INTEGRATED = "∫ PERF_VEHICLE_SPEED";
+
+    /**
+     * The DX11's whole-km odometer (VHAL PERF_ODOMETER, floored), NONE when a CAN 0.1 km value is available or on other
+     * cars: what OdometerRefiner refines.
+     */
+    static Value wholeKmOdometer() {
+        if (!VehicleProfile.usesLynk08Signals()) return Value.NONE;
+        if (evccValue(EvccApiChannel.reading(EvccApiChannel.CAN_ODOMETER, 0, 2_000_000), 1, false).known()) return Value.NONE;
+        Value vhal = lynk08Value(PERF_ODOMETER, 0, 2_000_000);
+        return vhal.known() ? new Value(Math.floor(vhal.v), vhal.source) : Value.NONE;
     }
 
     private static Value lynk08Value(int key, double low, double high) {

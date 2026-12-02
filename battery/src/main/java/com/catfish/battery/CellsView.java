@@ -93,7 +93,8 @@ final class CellsView extends View {
         if (!VehicleProfile.hasEx5PackDrawing() && model.modules.isEmpty()) {
             head.setTextSize(s.px(26));
             head.setColor(s.muted);
-            String waiting = I18n.t("Individual cell voltages not reported");
+            String waiting = I18n.t(VehicleProfile.bmsDetailNotReported() ? "This car does not report cell voltages"
+                    : "Individual cell voltages not reported");
             c.drawText(waiting, (w - head.measureText(waiting)) / 2, modsBottom / 2, head);
         }
         // the BMS strip on the front edge
@@ -119,11 +120,14 @@ final class CellsView extends View {
         head.setTextSize(s.px(22));
         head.setColor(s.text);
         float base = infoTop + headH - s.px(8);
-        c.drawText(I18n.t("Sensor temperatures"), 0, base, head);
-        small.setTextSize(s.px(19));
-        small.setColor(s.muted2);
-        String note = I18n.t("Collected passively as the vehicle cycles its sensors.");
-        c.drawText(note, w - small.measureText(note), base, small);
+        // no sensor row at all on a car that reports no pack temperatures (the message above says so)
+        if (!VehicleProfile.bmsDetailNotReported()) {
+            c.drawText(I18n.t("Sensor temperatures"), 0, base, head);
+            small.setTextSize(s.px(19));
+            small.setColor(s.muted2);
+            String note = I18n.t("Collected passively as the vehicle cycles its sensors.");
+            c.drawText(note, w - small.measureText(note), base, small);
+        }
         int k = Math.max(1, model.sensors.size()); // as many tiles as the pack has sensors (12 on the EX5 / Galaxy E5)
         float tw = (w - gap * (k - 1)) / k;
         for (int i = 0; i < model.sensors.size(); i++) {

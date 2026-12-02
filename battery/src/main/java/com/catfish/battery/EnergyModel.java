@@ -30,6 +30,11 @@ final class EnergyModel {
         final double odoStart, odoEnd, usedWh, regenWh, climateWh, thermWh, leftStart, leftEnd, socStart, socEnd;
         /** The car's rated-condition remaining range (km) at the start and end; NaN where it did not say. */
         final double ratedStart, ratedEnd;
+        /**
+         * Plug-in hybrid: km driven and net pack Wh (out − in) while the engine ran or may have run; 0 on cars without
+         * one and on rows written before 1.9.4. Driving use rests on the rest (evKm, evNetWh).
+         */
+        final double engineKm, engineNetWh;
 
         Trip(long start, long end, double odoStart, double odoEnd, double usedWh, double regenWh, double climateWh,
              double thermWh, double leftStart, double leftEnd, double socStart, double socEnd) {
@@ -39,10 +44,19 @@ final class EnergyModel {
 
         Trip(long start, long end, double odoStart, double odoEnd, double usedWh, double regenWh, double climateWh,
              double thermWh, double leftStart, double leftEnd, double socStart, double socEnd, double ratedStart, double ratedEnd) {
+            this(start, end, odoStart, odoEnd, usedWh, regenWh, climateWh, thermWh, leftStart, leftEnd, socStart, socEnd,
+                    ratedStart, ratedEnd, 0, 0);
+        }
+
+        Trip(long start, long end, double odoStart, double odoEnd, double usedWh, double regenWh, double climateWh,
+             double thermWh, double leftStart, double leftEnd, double socStart, double socEnd, double ratedStart, double ratedEnd,
+             double engineKm, double engineNetWh) {
             this.start = start; this.end = end; this.odoStart = odoStart; this.odoEnd = odoEnd;
             this.usedWh = usedWh; this.regenWh = regenWh; this.climateWh = climateWh; this.thermWh = thermWh;
             this.leftStart = leftStart; this.leftEnd = leftEnd; this.socStart = socStart; this.socEnd = socEnd;
             this.ratedStart = ratedStart; this.ratedEnd = ratedEnd;
+            this.engineKm = Double.isFinite(engineKm) && engineKm > 0 ? engineKm : 0;
+            this.engineNetWh = Double.isFinite(engineNetWh) ? engineNetWh : 0;
         }
 
         /**
@@ -61,11 +75,14 @@ final class EnergyModel {
             return !(kmPer100Soc > 0 && Double.isFinite(socStart) && Double.isFinite(socEnd));
         }
 
-        /** km driven / rated km used; NaN under ACHIEVE_TRIP_KM or without a rated drop. */
+        /** km driven / rated km used; NaN under ACHIEVE_TRIP_KM, without a rated drop, or with the engine in it. */
         double achievement(double kmPer100Soc) {
             double drop = ratedDrop(kmPer100Soc);
-            return km() >= ACHIEVE_TRIP_KM && drop > 0 ? km() / drop : Double.NaN;
+            return km() >= ACHIEVE_TRIP_KM && drop > 0 && !engineRan() ? km() / drop : Double.NaN;
         }
+
+        /** The engine ran for part of the drive (over ENGINE_KM_MIN): its SOC drop no longer measures electric km. */
+        boolean engineRan() { return engineKm > ENGINE_KM_MIN; }
 
         boolean hasDistance() { return Double.isFinite(odoStart) && Double.isFinite(odoEnd) && odoStart >= 0 && odoEnd >= odoStart; }
 
@@ -74,20 +91,26 @@ final class EnergyModel {
         /** Measured at the pack: energy out minus regen back in. */
         double netWh() { return usedWh - regenWh; }
 
+        /** km on electricity alone: the distance less the part the engine ran for (never below 0). */
+        double evKm() { return Math.max(0, km() - Math.min(engineKm, km())); }
+
+        /** Net pack energy of the electric km: the part used while the engine ran is left out. */
+        double evNetWh() { return netWh() - engineNetWh; }
+
         String csv() {
-            return String.format(Locale.ROOT, "%d,%d,%s,%s,%.0f,%.0f,%.0f,%.0f,%s,%s,%s,%s,%s,%s", start, end, odometer(odoStart), odometer(odoEnd),
+            return String.format(Locale.ROOT, "%d,%d,%s,%s,%.0f,%.0f,%.0f,%.0f,%s,%s,%s,%s,%s,%s,%s,%s", start, end, odometer(odoStart), odometer(odoEnd),
                     usedWh, regenWh, climateWh, thermWh, n(leftStart, 0), n(leftEnd, 0), n(socStart, 2), n(socEnd, 2),
-                    n(ratedStart, 0), n(ratedEnd, 0));
+                    n(ratedStart, 0), n(ratedEnd, 0), engineKm > 0 ? n(engineKm, 2) : "", engineNetWh != 0 ? n(engineNetWh, 0) : "");
         }
 
         static Trip parse(String line) {
             String[] p = line.split(",", -1);
             if (p.length < 12) return null;
             try {
-                // rows written before 1.8 have 12 columns: no rated remaining range
+                // rows written before 1.8 have 12 columns: no rated remaining range; before 1.9.4, 14: no engine split
                 return new Trip(Long.parseLong(p[0]), Long.parseLong(p[1]), d(p[2]), d(p[3]), d(p[4]), d(p[5]), d(p[6]),
                         d(p[7]), d(p[8]), d(p[9]), d(p[10]), d(p[11]), p.length > 12 ? d(p[12]) : Double.NaN,
-                        p.length > 13 ? d(p[13]) : Double.NaN);
+                        p.length > 13 ? d(p[13]) : Double.NaN, p.length > 14 ? d(p[14]) : 0, p.length > 15 ? d(p[15]) : 0);
             } catch (NumberFormatException header) { return null; }
         }
     }
@@ -122,16 +145,21 @@ final class EnergyModel {
 
     static final class Summary {
         double km, netWh, usedWh, regenWh, climateWh, parkHours, parkWh, parkSocDrop;
+        /** Electric km and their net pack energy: the consumption figures rest on these (all km on a car without engine). */
+        double evKm, evNetWh;
         /** Trips with a rated drop only: their km and the rated km they used. */
         double achieveKm, ratedKmUsed;
         boolean parkEstimated, ratedCoarse;
         final List<Trip> trips = new ArrayList<>(); // overlapping the window, newest first
 
-        /** kWh/100km while driving; NaN under DRIVE_MIN_KM. */
-        double driveKwh100() { return km >= DRIVE_MIN_KM ? netWh / km / 10 : Double.NaN; }
+        /** kWh/100km while driving on electricity; NaN under DRIVE_MIN_KM of it. */
+        double driveKwh100() { return evKm >= DRIVE_MIN_KM ? evNetWh / evKm / 10 : Double.NaN; }
 
-        /** Driving plus parking per 100 km; NaN under DRIVE_MIN_KM. */
-        double totalKwh100() { return km >= DRIVE_MIN_KM ? (netWh + parkWh) / km / 10 : Double.NaN; }
+        /** Driving plus parking per 100 electric km; NaN under DRIVE_MIN_KM of it. */
+        double totalKwh100() { return evKm >= DRIVE_MIN_KM ? (evNetWh + parkWh) / evKm / 10 : Double.NaN; }
+
+        /** km the engine ran for (0 without an engine). */
+        double engineKm() { return Math.max(0, km - evKm); }
 
         /** kWh per day parked; NaN under PARK_MIN_H. */
         double parkKwhDay() { return parkHours >= PARK_MIN_H ? parkWh / parkHours * 24 / 1000 : Double.NaN; }
@@ -176,11 +204,13 @@ final class EnergyModel {
             if (f <= 0) continue;
             s.km += f * t.km();
             s.netWh += f * t.netWh();
+            s.evKm += f * t.evKm();
+            s.evNetWh += f * t.evNetWh();
             s.usedWh += f * t.usedWh;
             s.regenWh += f * t.regenWh;
             s.climateWh += f * t.climateWh;
             double drop = t.ratedDrop(kmPer100Soc);
-            if (Double.isFinite(drop) && t.hasDistance()) {
+            if (Double.isFinite(drop) && t.hasDistance() && !t.engineRan()) {
                 s.achieveKm += f * t.km();
                 s.ratedKmUsed += f * drop;
                 s.ratedCoarse |= t.ratedCoarse(kmPer100Soc);
@@ -203,6 +233,8 @@ final class EnergyModel {
 
     /** SOC points of driving the per-point energy rests on, newest first, and the least it needs. */
     static final double FLOW_SOC_POINTS = 40, FLOW_SOC_MIN = 5;
+    /** Engine km a trip may carry and still count for the range achievement (a start-up blip). */
+    static final double ENGINE_KM_MIN = 0.2;
 
     /**
      * Pack energy per SOC point over the newest drives: Σ (used − regen) / Σ SOC drop over trips that lost at least half a
@@ -269,17 +301,21 @@ final class EnergyModel {
                 a.climateWh + b.climateWh, a.thermWh + b.thermWh, Double.isFinite(a.leftStart) ? a.leftStart : b.leftStart,
                 Double.isFinite(b.leftEnd) ? b.leftEnd : a.leftEnd, Double.isFinite(a.socStart) ? a.socStart : b.socStart,
                 Double.isFinite(b.socEnd) ? b.socEnd : a.socEnd, Double.isFinite(a.ratedStart) ? a.ratedStart : b.ratedStart,
-                Double.isFinite(b.ratedEnd) ? b.ratedEnd : a.ratedEnd);
+                Double.isFinite(b.ratedEnd) ? b.ratedEnd : a.ratedEnd, a.engineKm + b.engineKm, a.engineNetWh + b.engineNetWh);
     }
 
-    /** Driving consumption over the last REAL_KM, newest trips first (short trips included: the km carries them). */
+    /**
+     * Driving consumption over the last REAL_KM on electricity, newest trips first (short trips included: the km carries
+     * them). On a plug-in hybrid the km the engine ran for and their pack energy are left out: they would put the
+     * consumption too low and the real range too high.
+     */
     static Recent recent(List<Trip> trips, long now) {
         double km = 0, wh = 0;
         for (int i = trips.size() - 1; i >= 0 && km < REAL_KM; i--) {
             Trip t = trips.get(i);
             if (now - t.end > REAL_MAX_AGE_MS) break;
-            km += t.km();
-            wh += t.netWh();
+            km += t.evKm();
+            wh += t.evNetWh();
         }
         return new Recent(km > 0 ? wh / km : Double.NaN, km);
     }

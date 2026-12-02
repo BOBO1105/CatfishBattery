@@ -163,8 +163,10 @@ final class EnergyPage extends FrameLayout {
         double kmPer100Soc = VehicleProfile.ratedKmPer100Soc();
         for (int i = 0; i < Math.min(MAX_TRIPS, s.trips.size()); i++) {
             EnergyModel.Trip t = s.trips.get(i);
-            double km = t.km(), hours = (t.end - t.start) / 3_600_000d;
-            String use = km < EnergyModel.SHORT_TRIP_KM ? I18n.t("Too short") : UiFormat.fixed(t.netWh() / km / 10, 1, " kWh/100km");
+            double km = t.km(), evKm = t.evKm(), hours = (t.end - t.start) / 3_600_000d;
+            // a plug-in hybrid's use counts the electric km only; a drive mostly on the engine has none to show
+            String use = evKm >= EnergyModel.SHORT_TRIP_KM ? UiFormat.fixed(t.evNetWh() / evKm / 10, 1, " kWh/100km")
+                    : t.engineRan() && km >= EnergyModel.SHORT_TRIP_KM ? I18n.t("Engine on") : I18n.t("Too short");
             String speed = hours > 0 && km > 0 ? UiFormat.fixed(km / hours, 0, " km/h") : UiFormat.MISSING;
             String climate = t.usedWh > 0 ? UiFormat.fixed(100 * t.climateWh / t.usedWh, 0, " %") : UiFormat.MISSING;
             double a = t.achievement(kmPer100Soc);
@@ -192,9 +194,12 @@ final class EnergyPage extends FrameLayout {
 
     private void renderTotals(EnergyModel.Summary s) {
         double drive = s.driveKwh100(), total = s.totalKwh100(), park = s.parkKwhDay();
-        String collectingKm = I18n.f("Collecting · %.1f / %.0f km", s.km, EnergyModel.DRIVE_MIN_KM);
+        boolean hybrid = VehicleProfile.hasCombustionEngine();
+        String collectingKm = I18n.f(hybrid ? "Collecting · %.1f / %.0f electric km" : "Collecting · %.1f / %.0f km",
+                s.evKm, EnergyModel.DRIVE_MIN_KM);
         tile(0, Double.isFinite(drive) ? UiFormat.fixed(drive, 1, "") : I18n.t("Collecting"),
-                Double.isFinite(drive) ? I18n.f("kWh/100km · %.0f km driven", s.km) : collectingKm, false);
+                Double.isFinite(drive) ? (hybrid ? I18n.f("kWh/100km · %.0f km electric, %.0f km with the engine", s.evKm, s.engineKm())
+                        : I18n.f("kWh/100km · %.0f km driven", s.km)) : collectingKm, false);
         tile(1, Double.isFinite(total) ? (s.parkEstimated ? "≈ " : "") + UiFormat.fixed(total, 1, "") : I18n.t("Collecting"),
                 Double.isFinite(total) ? I18n.t("kWh/100km, parking spread over the distance") : collectingKm, false);
         double socDay = s.parkSocDay();

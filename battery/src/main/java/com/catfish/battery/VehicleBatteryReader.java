@@ -842,6 +842,16 @@ public final class VehicleBatteryReader {
         return powerKw(readApvpScalar(BATT_VOLTAGE_V, 0d, 1000d), readApvpScalar(BATT_CURRENT_A, -1000d, 1000d));
     }
 
+    /**
+     * Whether the engine may be putting energy in now, for the one-second split of driving use: false on a car without
+     * one; on a plug-in hybrid true while EngNSafeEngN (APVP) is above 0 rpm or unknown. Cheap, cached values only.
+     */
+    synchronized boolean engineMayRun() {
+        if (!VehicleProfile.hasCombustionEngine()) return false;
+        Double rpm = dx11Number(ApvpBatteryStream.DX11_ENGINE_RPM, 0, 10000, EvccApiChannel.useEvcc());
+        return rpm == null || rpm > 0;
+    }
+
     static Double powerKw(Double voltageV, Double currentA) {
         if (voltageV == null || currentA == null) return null;
         double power = voltageV * currentA / 1000d;

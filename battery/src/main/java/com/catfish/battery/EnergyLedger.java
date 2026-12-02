@@ -23,7 +23,7 @@ import java.util.List;
 final class EnergyLedger {
     private static final String TAG = "CatfishEnergy";
     static final long GAP_MS = 60_000L, MAX_STEP_MS = 30_000L;
-    static final String TRIP_HEADER = "start_ts,end_ts,odo_start,odo_end,used_wh,regen_wh,climate_wh,therm_wh,left_start_wh,left_end_wh,soc_start,soc_end,rated_start_km,rated_end_km";
+    static final String TRIP_HEADER = "start_ts,end_ts,odo_start,odo_end,used_wh,regen_wh,climate_wh,therm_wh,left_start_wh,left_end_wh,soc_start,soc_end,rated_start_km,rated_end_km,engine_km,engine_net_wh";
     static final String PARK_HEADER = "start_ts,end_ts,parked_ms,online_wh,offline_wh,estimated,soc_start,soc_end";
     /** A charge across a gap adds energy: more than this back in the pack means the gap was a charge, not parking. */
     static final double CHARGE_WH = 300;
@@ -65,6 +65,26 @@ final class EnergyLedger {
             return this;
         }
 
+        /** Plug-in hybrid: net pack Wh and km of the step while the engine ran or may have run; NaN = not split. */
+        double engineNetWh = Double.NaN, engineKm = Double.NaN;
+
+        Sample withEngine(double netWh, double km) {
+            this.engineNetWh = netWh;
+            this.engineKm = km;
+            return this;
+        }
+
+        /**
+         * {net Wh, km} of the step that the engine had a part in. Without the one-second split on a car with an engine
+         * the whole step counts as engine (unknown is not electric); none on a car without one.
+         */
+        double[] engine(long stepMs, double[] energy) {
+            if (!VehicleProfile.hasCombustionEngine()) return new double[] { 0, 0 };
+            if (Double.isFinite(engineNetWh) && Double.isFinite(engineKm)) return new double[] { engineNetWh, engineKm };
+            double km = Double.isFinite(speedKmh) && stepMs > 0 ? speedKmh * stepMs / 3_600_000d : 0;
+            return new double[] { energy[0] - energy[1], km };
+        }
+
         /** {out, in} Wh for the step: the integrator's when it covered it, else this sample's power over {@code stepMs}. */
         double[] energy(long stepMs) {
             if (!VehicleProfile.hasVerifiedCurrentDirection()) return new double[]{0, 0};
@@ -79,12 +99,13 @@ final class EnergyLedger {
     private static final class OpenTrip {
         long start, end;
         double odoStart = Double.NaN, odoEnd = Double.NaN, used, regen, climate, therm, leftStart = Double.NaN,
-                leftEnd = Double.NaN, socStart = Double.NaN, socEnd = Double.NaN, ratedStart = Double.NaN, ratedEnd = Double.NaN;
+                leftEnd = Double.NaN, socStart = Double.NaN, socEnd = Double.NaN, ratedStart = Double.NaN, ratedEnd = Double.NaN,
+                engineKm, engineNet;
 
         EnergyModel.Trip frozen() {
             boolean direction = VehicleProfile.hasVerifiedCurrentDirection();
             return new EnergyModel.Trip(start, end, odoStart, odoEnd, direction ? used : Double.NaN, direction ? regen : Double.NaN, climate, therm, leftStart, leftEnd, socStart, socEnd,
-                    ratedStart, ratedEnd);
+                    ratedStart, ratedEnd, engineKm, direction ? engineNet : 0);
         }
     }
 
@@ -109,7 +130,7 @@ final class EnergyLedger {
     private OpenPark park;
     /** A stop inside the open trip, not yet STOP_MS long: folded into the trip on moving off, else it becomes the park. */
     private OpenPark stop;
-    private double stopRegen, stopClimate, stopTherm;
+    private double stopRegen, stopClimate, stopTherm, stopEngineKm, stopEngineNet;
     private long lastTs;
     private double lastLeft = Double.NaN, lastSoc = Double.NaN, lastOdo = Double.NaN;
     private int sinceSave;
@@ -155,9 +176,11 @@ final class EnergyLedger {
             } else if (stop != null) {
                 foldStop(); // moving off within STOP_MS: the stop was part of the drive
             }
-            double[] e = s.energy(step);
+            double[] e = s.energy(step), eng = s.engine(step, e);
             trip.used += e[0];
             trip.regen += e[1];
+            trip.engineNet += eng[0];
+            trip.engineKm += eng[1];
             if (Double.isFinite(s.cabinW)) trip.climate += s.cabinW * step / 3_600_000d;
             if (Double.isFinite(s.thermW)) trip.therm += s.thermW * step / 3_600_000d;
             trip.end = s.ts;
@@ -173,11 +196,13 @@ final class EnergyLedger {
             if (stop == null) {
                 stop = new OpenPark();
                 stop.start = s.ts; stop.end = s.ts; stop.socStart = trip.socEnd; stop.socEnd = trip.socEnd;
-                stopRegen = stopClimate = stopTherm = 0;
+                stopRegen = stopClimate = stopTherm = stopEngineKm = stopEngineNet = 0;
             }
-            double[] e = s.energy(step);
+            double[] e = s.energy(step), eng = s.engine(step, e);
             stop.online += e[0];
             stopRegen += e[1];
+            stopEngineNet += eng[0];
+            stopEngineKm += eng[1];
             if (Double.isFinite(s.cabinW)) stopClimate += s.cabinW * step / 3_600_000d;
             if (Double.isFinite(s.thermW)) stopTherm += s.thermW * step / 3_600_000d;
             stop.parkedMs += step;
@@ -276,6 +301,8 @@ final class EnergyLedger {
         trip.regen += stopRegen;
         trip.climate += stopClimate;
         trip.therm += stopTherm;
+        trip.engineNet += stopEngineNet;
+        trip.engineKm += stopEngineKm;
         stop = null;
     }
 
@@ -389,6 +416,7 @@ final class EnergyLedger {
                     trip.used = t.usedWh; trip.regen = t.regenWh; trip.climate = t.climateWh; trip.therm = t.thermWh;
                     trip.leftStart = t.leftStart; trip.leftEnd = t.leftEnd; trip.socStart = t.socStart; trip.socEnd = t.socEnd;
                     trip.ratedStart = t.ratedStart; trip.ratedEnd = t.ratedEnd;
+                    trip.engineKm = t.engineKm; trip.engineNet = t.engineNetWh;
                 }
             } else if (line.startsWith("park,")) {
                 EnergyModel.Park p = EnergyModel.Park.parse(line.substring(5));

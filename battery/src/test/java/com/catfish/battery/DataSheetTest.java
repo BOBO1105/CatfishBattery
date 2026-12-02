@@ -83,10 +83,40 @@ public class DataSheetTest {
         assertEquals(UiFormat.MISSING, EnergyPage.tripDistance(new EnergyModel.Trip(1, 2, 323, 321, 0, 0, 0, 0, 0, 0, 0, 0)));
         assertEquals("read current", find(rows, "Pack current").source);
         assertEquals("Positive = out of the pack", find(rows, "Pack current").how);
-        assertEquals(UiFormat.MISSING, find(rows, "Usable energy").value);
-        assertEquals(UiFormat.MISSING, find(rows, "Cells in series").value);
+        assertEquals(UiFormat.MISSING, find(rows, "Usable energy").value); // not measured on drives yet
+        assertEquals("Not reported by this car", find(rows, "Cells in series").value);
         assertEquals("", find(rows, "State of health").source);
         assertTrue(!DataSheet.csv(rows, "test").contains("0x293"));
+    }
+
+    @Test public void aLynk08SaysWhatItNeverReportsAndEstimatesTheEnergyFromDrives() throws Exception {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        VehicleProfile.observeNominalWh(42_940);
+        VehicleProfile.setMeasuredWhPerSoc(395);
+        I18n.setZh(true);
+        JSONObject d = new JSONObject().put("vehicle", new JSONObject(VehicleProfile.json()))
+                .put("energyEstWh", 26_400).put("telemetrySources", new JSONObject())
+                .put("signals", new JSONObject().put("ODOMETER", new JSONObject().put("v", 73247.4)
+                        .put("src", "VHAL PERF_ODOMETER + " + CarSignals.SPEED_INTEGRATED)));
+        List<DataSheet.Row> rows = DataSheet.rows(d, true);
+        for (String item : new String[] { "BMS SOC", "SOC 窗口", "串数", "最高单体", "最低单体", "单体压差", "温度 最高 / 最低 / 平均",
+                "温度传感器", "健康度 SOH", "可充入电量", "BMS 数据时间", "12 V 蓄电池 SOC" })
+            assertEquals(item, "本车不上报", find(rows, item).value);
+        assertEquals("≈ 26.40 kWh", find(rows, "剩余电量").value);
+        assertEquals("行驶实测", find(rows, "剩余电量").source);
+        assertEquals("≈ 39.50 kWh", find(rows, "可用总电量").value);
+        assertEquals("≈ 92.0 %", find(rows, "可用 / 车机报告容量").value);
+        assertEquals("≈ 395 Wh", find(rows, "每 1 % SOC 电量").value);
+        assertEquals("73247.4 km", find(rows, "总里程").value);
+        assertTrue(find(rows, "实测行驶电耗").how.contains("发动机工作的路段不计"));
+        StatusFacts f = StatusFacts.from(d.put("streamConnected", true));
+        assertEquals("≈ 39.5 kWh", f.usable);
+        assertTrue(f.usableNote.contains("行驶实测"));
+        // a Galaxy E5 without its BMS yet still waits ("--"), it is not "not reported"
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        List<DataSheet.Row> e5 = DataSheet.rows(new JSONObject(), true);
+        assertEquals(UiFormat.MISSING, find(e5, "串数").value);
+        assertEquals(UiFormat.MISSING, find(e5, "健康度 SOH").value);
     }
 
     @Test public void modelSourceAndOdometerResolutionFollowTheReading() throws Exception {

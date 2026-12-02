@@ -13,7 +13,7 @@ final class SchematicData {
     final boolean hvOn, dcOn, plugged, dcPlug, charging, streamLive;
     final String soc, soh, packPower, range, packVA, loadsTitle, dcState, dcHigh, dcLow, dcInPower, dcOutPower, dcEfficiency,
             dcInVA, dcOutVA, lvVoltNote,
-            lvSoc, lvVoltage, lvState, chargePower, chargeNote,
+            lvSoc, lvSocNote, lvVoltage, lvState, chargePower, chargeNote,
             kicker, powerLine, chargeTitle, chargeEta, socTarget, chargeAdded, inletName, inletValue;
     final int inlet;
     final double socProgress, socShare, dcdcPowerW, chargerPowerW;
@@ -110,7 +110,9 @@ final class SchematicData {
         }
         double km = number(current,"rangeKm",0,1500);
         JSONObject health = data == null ? null : data.optJSONObject("soh");
-        soh = SchematicReadings.soh(number(health,"pct",0,100),health == null ? null : health.optString("source",null));
+        // the hero has room for a short word only: "n/a" (不上报) where the car sends no SOH at all
+        soh = VehicleProfile.bmsDetailNotReported() ? I18n.t("n/a")
+                : SchematicReadings.soh(number(health,"pct",0,100),health == null ? null : health.optString("source",null));
         sohReading = health != null && "reading".equals(health.optString("state"));
         // the big SOC is the cluster's (the BMS SOC inside the BMS window); the BMS's own SOC goes next to the title
         JSONObject signals = current == null ? null : current.optJSONObject("signals");
@@ -120,6 +122,7 @@ final class SchematicData {
         socShare = Double.isFinite(shownSocVal) ? Math.max(0, Math.min(1, shownSocVal / 100.0)) : Double.NaN;
         dcdcPowerW = Double.isFinite(conv) ? conv : Double.NaN;
         lvSoc = UiFormat.fixed(number(current,"socRaw",0,100),0," %");
+        lvSocNote = I18n.t(VehicleProfile.lvSocNotReported() ? "not reported by the car" : "battery sensor");
         lvSocShare = number(current,"socRaw",0,100) / 100;
         packPower = SchematicReadings.packPower(watts);
         powerIn = into;

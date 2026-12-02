@@ -35,6 +35,13 @@ final class DataSheet {
         rows.add(new Row(group, t(en, zh), value == null || value.isEmpty() ? UiFormat.MISSING : value, source, t(howEn, howZh)));
     }
 
+    /** A value the car never sends (VehicleProfile.bmsDetailNotReported): said so, not a "--" that reads as waiting. */
+    private String bms(String value) { return notReported(value, VehicleProfile.bmsDetailNotReported()); }
+
+    private String notReported(String value, boolean never) {
+        return never && (value == null || value.isEmpty()) ? t("Not reported by this car", "本车不上报") : value;
+    }
+
     static List<Row> rows(JSONObject data, boolean withCells) { return rows(data, null, withCells); }
 
     /** With the recorded charges (sessionsJson "sessions"), also the figures from what the driver typed for them. */
@@ -116,31 +123,38 @@ final class DataSheet {
         row("Speed", "车速", f(sigV(sig, "SPEED"), 1, " km/h"), src(sig, "SPEED"), "Speed in km/h", "以 km/h 显示车速");
         String odoSource = src(sig, "ODOMETER");
         double odoVal = sigV(sig, "ODOMETER");
-        boolean fineOdo = (Double.isFinite(odoVal) && Math.abs(odoVal - Math.rint(odoVal)) > 1e-6)
+        boolean integrated = odoSource.contains(CarSignals.SPEED_INTEGRATED);
+        boolean fineOdo = integrated || (Double.isFinite(odoVal) && Math.abs(odoVal - Math.rint(odoVal)) > 1e-6)
                 || odoSource.contains("BkpOfDstTrvldHiResl") || odoSource.contains("TotDstTrvld")
                 || (VehicleProfile.supportsCanOdometerOverride() && odoSource.contains("CAN"));
-        row("Odometer", "总里程", f(odoVal, fineOdo ? 1 : 0, " km"), odoSource,
-                VehicleProfile.supportsCanOdometerOverride()
-                        ? "0.1 km from EVCC CAN when available, else VHAL PERF_ODOMETER (1 km)"
-                        : "0.1 km from CAN TotDstTrvld / BkpOfDstTrvldHiResl when the car forwards them, else the 1 km value",
-                VehicleProfile.supportsCanOdometerOverride()
-                        ? "EVCC CAN 可用时精度 0.1 km，否则回退到 VHAL PERF_ODOMETER（1 km）"
-                        : "车辆转发 CAN TotDstTrvld / BkpOfDstTrvldHiResl 时精度 0.1 km，否则用 1 km 精度的值");
+        if (integrated) {
+            row("Odometer", "总里程", f(odoVal, 1, " km"), odoSource,
+                    "0.1 km from EVCC CAN when available; else the car's whole km, the tenth from the speed integrated since the counter last stepped",
+                    "EVCC CAN 可用时精度 0.1 km；否则取车辆的整公里读数，十分位由上次进位后的车速积分得出");
+        } else {
+            row("Odometer", "总里程", f(odoVal, fineOdo ? 1 : 0, " km"), odoSource,
+                    VehicleProfile.supportsCanOdometerOverride()
+                            ? "0.1 km from EVCC CAN when available, else VHAL PERF_ODOMETER (1 km)"
+                            : "0.1 km from CAN TotDstTrvld / BkpOfDstTrvldHiResl when the car forwards them, else the 1 km value",
+                    VehicleProfile.supportsCanOdometerOverride()
+                            ? "EVCC CAN 可用时精度 0.1 km，否则回退到 VHAL PERF_ODOMETER（1 km）"
+                            : "车辆转发 CAN TotDstTrvld / BkpOfDstTrvldHiResl 时精度 0.1 km，否则用 1 km 精度的值");
+        }
 
         group("Charge level", "电量");
         double bmsSoc = sigV(sig, "SOC_BMS"), shown = sigV(sig, "SOC_DISPLAY");
         row("Displayed SOC", "表显 SOC", f(shown, 1, " %"), src(sig, "SOC_DISPLAY"),
                 "Cluster SOC reported by the vehicle, or BMS SOC mapped to a verified usable window",
                 "读取车辆表显 SOC，具备已验证窗口时可由 BMS SOC 映射");
-        row("BMS SOC", "BMS SOC", f(bmsSoc, 2, " %"), src(sig, "SOC_BMS"), "The battery's own SOC over its whole window",
+        row("BMS SOC", "BMS SOC", bms(f(bmsSoc, 2, " %")), src(sig, "SOC_BMS"), "The battery's own SOC over its whole window",
                 "电池管理系统自己的 SOC，按整个电量窗口计算");
         row("Car SOC", "车机 SOC", f(n(d, "socCar"), 0, " %"), source("socCar", "VHAL TYPE_EV_BATTERY_PERCENTAGE"), "As reported by the head unit", "取自车机上报值");
-        row("SOC window", "SOC 窗口", join(" – ", f(n(win, "min"), 1, " %"), f(n(win, "max"), 1, " %")),
+        row("SOC window", "SOC 窗口", VehicleProfile.bmsDetailNotReported() ? bms("") : join(" – ", f(n(win, "min"), 1, " %"), f(n(win, "max"), 1, " %")),
                 source("socWindow", "CAN 0x293 HvBattSocLimMin / Max"), "The part of the BMS SOC the car may use; the cluster's 0–100 % maps onto it",
                 "车辆可以使用的 BMS SOC 范围；表显 0–100 % 对应这一段");
 
         group("Battery pack", "电池包");
-        row("Cells in series", "串数", n(v, "seenCells") > 0 ? f(n(v, "seenCells"), 0, "") : "", source("seenCells", "PA_HvBattCellUIInfo_Res frame 0"), "Reported by the BMS", "BMS 上报");
+        row("Cells in series", "串数", bms(n(v, "seenCells") > 0 ? f(n(v, "seenCells"), 0, "") : ""), source("seenCells", "PA_HvBattCellUIInfo_Res frame 0"), "Reported by the BMS", "BMS 上报");
         row("Capacity", "容量", f(n(v, "ah"), 1, " Ah"), source("hvBattCap", "HvBattCap"), "Reported by the BMS (rated, not aged)", "BMS 上报的额定容量，不含衰减");
         if (VehicleProfile.reportsPackCapacity()) {
             row("Reported pack capacity", "车机报告容量", f(n(v, "reportedKwh"), 2, " kWh"), source("nominalWh", ""),
@@ -155,31 +169,53 @@ final class DataSheet {
         row("Pack current", "电池包电流", f(amps, 1, " A"), source("battCurrentA", "HvBattIDc1"), VehicleProfile.hasVerifiedCurrentDirection() ? "Positive = out of the pack" : "Signed current as reported", VehicleProfile.hasVerifiedCurrentDirection() ? "正值为放电" : "保留车机上报的电流正负号");
         row("Pack power", "电池包功率", f(volts * amps / 1000, 2, " kW"), "", "Voltage × current", "电压 × 电流");
         double hi = n(d, "cellMaxV"), lo = n(d, "cellMinV");
-        row("Highest cell", "最高单体", f(hi * 1000, 0, " mV"), source("cellMaxV", "CellUMax"), "BMS's own maximum", "BMS 上报的最高单体电压");
-        row("Lowest cell", "最低单体", f(lo * 1000, 0, " mV"), source("cellMinV", "CellUMin"), "BMS's own minimum", "BMS 上报的最低单体电压");
-        row("Cell spread", "单体压差", f((hi - lo) * 1000, 0, " mV"), "", "Highest − lowest", "最高 − 最低");
+        row("Highest cell", "最高单体", bms(f(hi * 1000, 0, " mV")), source("cellMaxV", "CellUMax"), "BMS's own maximum", "BMS 上报的最高单体电压");
+        row("Lowest cell", "最低单体", bms(f(lo * 1000, 0, " mV")), source("cellMinV", "CellUMin"), "BMS's own minimum", "BMS 上报的最低单体电压");
+        row("Cell spread", "单体压差", bms(f((hi - lo) * 1000, 0, " mV")), "", "Highest − lowest", "最高 − 最低");
         row("Temperature max / min / avg", "温度 最高 / 最低 / 平均",
-                join(" / ", f(n(d, "battTempMaxC"), 1, " °C"), f(n(d, "battTempMinC"), 1, " °C"), f(n(d, "battTempAvgC"), 1, " °C")),
+                VehicleProfile.bmsDetailNotReported() ? bms("") : join(" / ", f(n(d, "battTempMaxC"), 1, " °C"), f(n(d, "battTempMinC"), 1, " °C"), f(n(d, "battTempAvgC"), 1, " °C")),
                 sources("HvBattTMax / TMin / TAvg", "battTempMaxC", "battTempMinC", "battTempAvgC"), "Reported by the BMS", "BMS 上报");
-        row("Temperature sensors", "温度传感器", n(v, "sensors") > 0 ? f(n(v, "sensors"), 0, "") : "", source("sensors", "HvBattCellTNr"), "Reported by the BMS", "BMS 上报");
+        row("Temperature sensors", "温度传感器", bms(n(v, "sensors") > 0 ? f(n(v, "sensors"), 0, "") : ""), source("sensors", "HvBattCellTNr"), "Reported by the BMS", "BMS 上报");
         double sohPct = Double.isFinite(n(bms, "sohPct")) ? n(bms, "sohPct") : n(soh, "pct");
-        row("State of health", "健康度 SOH", f(sohPct, 1, " %"), source("sohPct", Double.isFinite(n(bms, "sohPct")) ? "CAN 0x293 HvBattEgyCdn" : "BECM DID 496D / CAN"),
+        row("State of health", "健康度 SOH", bms(f(sohPct, 1, " %")), source("sohPct", Double.isFinite(n(bms, "sohPct")) ? "CAN 0x293 HvBattEgyCdn" : "BECM DID 496D / CAN"),
                 "Reported by the BMS", "BMS 上报");
 
         group("Energy", "能量");
         double left = n(d, "energyWh"), est = n(d, "energyEstWh");
-        row("Energy left", "剩余电量", Double.isFinite(left) ? f(left / 1000, 2, " kWh") : Double.isFinite(est) ? "≈ " + f(est / 1000, 2, " kWh") : "",
-                src(sig, "ENERGY_LEFT"), "The BMS's energy still available; else window × SOC (≈)",
-                "BMS 计算的当前可放出电量；读不到时用 可用总电量 × SOC 估算（≈）");
-        row("Room to full", "可充入电量", f(n(bms, "roomWh") / 1000, 2, " kWh"), source("roomWh", "CAN 0x298 HvBattEgyAvlChrg1"), "Energy the pack can still take", "还能充进去的电量");
-        row("Usable energy", "可用总电量", f(usable / 1000, 2, " kWh"), detailed ? src(sig, "USABLE") : "CAN 0x286 + 0x298", "Energy left + room to full: the BMS's whole window today, with ageing and temperature",
-                "剩余电量 + 可充入电量：BMS 当前的整个可用窗口，已计入衰减和温度");
-        row("Usable vs nominal", "可用 / 标称", f(usable / 10 / nominalKwh, 1, " %"), "",
-                "Usable energy ÷ nominal: ageing (SOH), the BMS's reserve and cold all take a share",
-                "可用总电量 ÷ 标称电量：衰减（SOH）、BMS 保留电量和低温都会让它变小");
-        row("Energy per 1 % SOC", "每 1 % SOC 电量", f(usable / 100, 0, " Wh"), "", "Usable energy ÷ 100", "可用总电量 ÷ 100");
-        row("BMS reading age", "BMS 数据时间", f(n(bms, "ageMs") / 1000, 0, " s"), source("bms", "canspi (MQTT, subscribe only)"), "Read once a minute; the frames are not forwarded in every car state",
-                "每分钟读取一次；部分车辆状态下这些帧不转发");
+        if (VehicleProfile.bmsDetailNotReported()) {
+            // No BMS energy on this car: the energy per SOC point measured on drives (pack power integrated against the
+            // displayed SOC) gives the rest, each with "≈". The car's reported capacity is the nominal.
+            double perSoc = n(v, "measuredWhPerSoc"), reportedKwh = n(v, "reportedKwh");
+            String measured = t("Measured on drives", "行驶实测");
+            row("Energy left", "剩余电量", Double.isFinite(left) ? f(left / 1000, 2, " kWh") : Double.isFinite(est) ? "≈ " + f(est / 1000, 2, " kWh") : "",
+                    Double.isFinite(left) ? src(sig, "ENERGY_LEFT") : measured, "Displayed SOC × energy per 1 % SOC (≈); needs a few drives",
+                    "表显 SOC × 每 1 % SOC 电量（≈）；需要先行驶几次");
+            row("Room to full", "可充入电量", bms(""), "", "Energy the pack can still take", "还能充进去的电量");
+            row("Usable energy", "可用总电量", Double.isFinite(perSoc) ? "≈ " + f(perSoc / 10, 2, " kWh") : "", measured,
+                    "Energy per 1 % SOC × 100: the displayed 0–100 % as measured on drives",
+                    "每 1 % SOC 电量 × 100：行驶实测的表显 0–100 % 对应电量");
+            row("Usable vs reported", "可用 / 车机报告容量", Double.isFinite(perSoc) && reportedKwh > 0 ? "≈ " + f(perSoc * 10 / reportedKwh, 1, " %") : "", measured,
+                    "Usable energy ÷ the capacity the car reports: an estimate, not the BMS's SOH",
+                    "可用总电量 ÷ 车机报告容量：估算值，不是 BMS 的 SOH");
+            row("Energy per 1 % SOC", "每 1 % SOC 电量", Double.isFinite(perSoc) ? "≈ " + f(perSoc, 0, " Wh") : "", measured,
+                    "Pack energy out − back in ÷ the displayed SOC drop, over the latest drives (at least 5 points)",
+                    "最近几次行驶中电池净输出电量 ÷ 表显 SOC 下降量（至少累计 5 %）");
+            row("BMS reading age", "BMS 数据时间", bms(""), "", "Read once a minute; the frames are not forwarded in every car state",
+                    "每分钟读取一次；部分车辆状态下这些帧不转发");
+        } else {
+            row("Energy left", "剩余电量", Double.isFinite(left) ? f(left / 1000, 2, " kWh") : Double.isFinite(est) ? "≈ " + f(est / 1000, 2, " kWh") : "",
+                    src(sig, "ENERGY_LEFT"), "The BMS's energy still available; else window × SOC (≈)",
+                    "BMS 计算的当前可放出电量；读不到时用 可用总电量 × SOC 估算（≈）");
+            row("Room to full", "可充入电量", f(n(bms, "roomWh") / 1000, 2, " kWh"), source("roomWh", "CAN 0x298 HvBattEgyAvlChrg1"), "Energy the pack can still take", "还能充进去的电量");
+            row("Usable energy", "可用总电量", f(usable / 1000, 2, " kWh"), detailed ? src(sig, "USABLE") : "CAN 0x286 + 0x298", "Energy left + room to full: the BMS's whole window today, with ageing and temperature",
+                    "剩余电量 + 可充入电量：BMS 当前的整个可用窗口，已计入衰减和温度");
+            row("Usable vs nominal", "可用 / 标称", f(usable / 10 / nominalKwh, 1, " %"), "",
+                    "Usable energy ÷ nominal: ageing (SOH), the BMS's reserve and cold all take a share",
+                    "可用总电量 ÷ 标称电量：衰减（SOH）、BMS 保留电量和低温都会让它变小");
+            row("Energy per 1 % SOC", "每 1 % SOC 电量", f(usable / 100, 0, " Wh"), "", "Usable energy ÷ 100", "可用总电量 ÷ 100");
+            row("BMS reading age", "BMS 数据时间", f(n(bms, "ageMs") / 1000, 0, " s"), source("bms", "canspi (MQTT, subscribe only)"), "Read once a minute; the frames are not forwarded in every car state",
+                    "每分钟读取一次；部分车辆状态下这些帧不转发");
+        }
 
         group("Range", "续航");
         double mode = sigV(sig, "RANGE_MODE");
@@ -200,11 +236,16 @@ final class DataSheet {
         row("Range at charge target", "目标 SOC 续航", f(sigV(sig, "FULL_RANGE"), 0, " km"), src(sig, "FULL_RANGE"), "Range once charged to the target SOC", "充到目标 SOC 后的续航");
         row("Rated range", "标称续航", f(n(v, "ratedKm"), 0, " km"), "", "Fitted from rated-condition range vs SOC, read at 100 %", "用标准工况续航与 SOC 拟合直线，取 100 % 处的值");
         double whPerKm = VehicleProfile.hasVerifiedCurrentDirection() ? n(use, "whPerKm") : Double.NaN;
+        int realKm = (int) EnergyModel.REAL_KM, realMinKm = (int) EnergyModel.REAL_MIN_KM;
+        boolean hybrid = VehicleProfile.hasCombustionEngine();
         row("Measured driving use", "实测行驶电耗", f(whPerKm / 10, 1, " kWh/100km"), "App (trip ledger)",
-                "Pack energy out − regen, over the last " + (int) EnergyModel.REAL_KM + " km driven", "电池输出 − 动能回收，按最近 200 km 行驶计算");
+                hybrid ? "Pack energy out − regen, over the last " + realKm + " km on electricity (km with the engine running left out)"
+                        : "Pack energy out − regen, over the last " + realKm + " km driven",
+                hybrid ? "电池输出 − 动能回收，按最近 " + realKm + " km 纯电行驶计算（发动机工作的路段不计）"
+                        : "电池输出 − 动能回收，按最近 " + realKm + " km 行驶计算");
         double realLeft = Double.isFinite(left) ? left : est;
         row("Real range", "真实续航", n(use, "km") >= EnergyModel.REAL_MIN_KM ? f(realLeft / whPerKm, 0, " km") : "", "",
-                "Energy left ÷ measured driving use (needs 50 km)", "剩余电量 ÷ 实测行驶电耗（需累计 50 km）");
+                "Energy left ÷ measured driving use (needs " + realMinKm + " km)", "剩余电量 ÷ 实测行驶电耗（需累计 " + realMinKm + " km）");
 
         if (hy != null) {
             group("Hybrid & powertrain", "混动与动力");
@@ -275,7 +316,7 @@ final class DataSheet {
                 "12 V 电压 × 低压侧电流：12 V 用电器和蓄电池实际得到的功率");
         row("Converter efficiency", "转换效率", f(lv * loA / (volts * hiA) * 100, 0, " %"), "", "12 V side ÷ HV side (rough at low load)", "低压侧 ÷ 高压侧（负载小时误差较大）");
         row("Converter power (ZCU)", "DC-DC 功率（ZCU）", f(n(d, "dcdcW"), 0, " W"), source("dcdcW", "HvConvPwrAct"), "The zone controller's figure, 20 W steps", "区域控制器给出的值，精度 20 W");
-        row("12 V battery SOC", "12 V 蓄电池 SOC", f(n(d, "socRaw"), 1, " %"), source("socRaw", "BattSocRaw (ZCU battery sensor)"),
+        row("12 V battery SOC", "12 V 蓄电池 SOC", notReported(f(n(d, "socRaw"), 1, " %"), VehicleProfile.lvSocNotReported()), source("socRaw", "BattSocRaw (ZCU battery sensor)"),
                 "From the 12 V battery sensor; sits near 100 % while the DC-DC keeps it charged", "来自 12 V 蓄电池传感器；DC-DC 持续补电时通常接近 100 %");
 
         group("Loads", "负载");

@@ -89,6 +89,10 @@ public final class BatteryLogger {
         session = Session.restore(openFile());
         settings = BatterySettings.clean(readText(settingsFile()));
         alertSoc = BatterySettings.alertSoc(settings);
+        if (VehicleProfile.refinesOdometerBySpeed()) {
+            savedOdometer = readText(odometerFile()).trim();
+            OdometerRefiner.SHARED.restore(savedOdometer);
+        }
     }
 
     /** A file written by an older build has a shorter header; keep it as the .1 backup and start fresh. */
@@ -126,21 +130,46 @@ public final class BatteryLogger {
     private long lastPowerTs;
 
     private void integrate() {
-        try { power.add(System.currentTimeMillis(), reader == null || !VehicleProfile.hasVerifiedCurrentDirection() ? null : reader.packPowerKw()); }
+        try {
+            long now = System.currentTimeMillis();
+            double kmh = CarSignals.value(CarSignals.Q.SPEED);
+            boolean engine = reader != null && reader.engineMayRun();
+            power.add(now, reader == null || !VehicleProfile.hasVerifiedCurrentDirection() ? null : reader.packPowerKw(),
+                    Double.isFinite(kmh) ? kmh : null, engine);
+            if (VehicleProfile.refinesOdometerBySpeed())
+                OdometerRefiner.SHARED.update(now, kmh, CarSignals.wholeKmOdometer().v);
+        }
         catch (Throwable t) { Log.w(TAG, "Power integration failed", t); }
     }
 
+    private double[] lastEngineTotals;
+
     /**
-     * {out Wh, in Wh} of the pack since the last sample from the one-second integrator, or null when it covered less
-     * than half of the step (no live power, tests): the callers then fall back to the sample's own power x time.
+     * {out Wh, in Wh, engine out Wh, engine in Wh, engine km} of the pack since the last sample from the one-second
+     * integrator, or null when it covered less than half of the step (no live power, tests): the callers then fall
+     * back to the sample's own power x time.
      */
     private double[] energySince(long ts) {
-        double[] now = power.totals(), prev = lastPowerTotals;
+        double[] now = power.totals(), prev = lastPowerTotals, eng = power.engineTotals(), prevEng = lastEngineTotals;
         long prevTs = lastPowerTs;
         lastPowerTotals = now;
+        lastEngineTotals = eng;
         lastPowerTs = ts;
-        if (prev == null || ts <= prevTs || now[2] - prev[2] < 0.5 * (ts - prevTs)) return null;
-        return new double[] { now[0] - prev[0], now[1] - prev[1] };
+        if (prev == null || prevEng == null || ts <= prevTs || now[2] - prev[2] < 0.5 * (ts - prevTs)) return null;
+        return new double[] { now[0] - prev[0], now[1] - prev[1], eng[0] - prevEng[0], eng[1] - prevEng[1], eng[3] - prevEng[3] };
+    }
+
+    /** OdometerRefiner's state across restarts: "whole,frac,anchored". */
+    File odometerFile() { return new File(dir, "odometer-tenth.csv"); }
+
+    private String savedOdometer = "";
+
+    private void saveOdometer() {
+        if (!VehicleProfile.refinesOdometerBySpeed()) return;
+        String state = OdometerRefiner.SHARED.state();
+        if (state.isEmpty() || state.equals(savedOdometer)) return;
+        savedOdometer = state;
+        writeAtomic(odometerFile(), state + "\n");
     }
 
     public synchronized void stop() {
@@ -254,6 +283,8 @@ public final class BatteryLogger {
         if (worker == null) return;
         try { sample(reader.read(), System.currentTimeMillis()); }
         catch (Throwable t) { Log.w(TAG, "Battery sample failed", t); }
+        try { saveOdometer(); }
+        catch (Throwable t) { Log.w(TAG, "Odometer tenth save failed", t); }
     }
 
     /** Driving / parking energy (the Energy page), fed from every live sample; null in tests that do not need it. */
@@ -299,7 +330,8 @@ public final class BatteryLogger {
                             CarSignals.value(CarSignals.Q.ODOMETER), directional ? unbox(s.battPowerKw) : Double.NaN,
                             unbox(s.cabinThermW), unbox(s.battThermW), unbox(s.energyWh), soc,
                             CarSignals.value(CarSignals.Q.RANGE_RATED), charging)
-                            .withEnergy(energy == null ? Double.NaN : energy[0], energy == null ? Double.NaN : energy[1]));
+                            .withEnergy(energy == null ? Double.NaN : energy[0], energy == null ? Double.NaN : energy[1])
+                            .withEngine(energy == null ? Double.NaN : energy[2] - energy[3], energy == null ? Double.NaN : energy[4]));
                 } catch (RuntimeException e) { Log.w(TAG, "Energy ledger sample failed", e); }
             }
         }
