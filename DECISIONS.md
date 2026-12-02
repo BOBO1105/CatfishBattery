@@ -485,3 +485,12 @@ Owner: replace every worked-out figure that the car gives more precisely, keep t
 - **CAN 里程**：车机 DBC 中 `TotDstTrvld` 在 ZCU_CANFD2 0x3F（bit 135），而 0x103 在这台车上是车机下发的设置帧（canspi 中确实存在）；E245 位置在这台车上不再读取。
 - **EVCC 优先**：星舰 7 新增的属性（纯电/燃油续航、油量、发动机转速、驱动电机）加入 EVCC 开放 API 订阅（仅在该车型上订阅，E5 订阅列表不变），读不到再回退内置通道。
 - **EVCC 授权提醒**：数据通道为 EVCC 开放 API（默认或用户选择）而 EVCC 未授权（未授权、开放 API 未开启、缺少绑定权限）时，打开 App 后弹窗提醒并可一键跳转 EVCC 授权；每次打开最多一次，页面重建不重复提醒。未安装或连接中不弹。
+
+## 2026-12-02 · 1.9.6 领克 08 EM-P（26 款，DX11-A1）
+
+依据：实车 127.0.0.1:5564 只读核对（Android 12 user 版本，无 root；`Build.MODEL` DX11-A1，`Build.PRODUCT` DHU065L，`INFO_MODEL` 999722），车机 APVP 表 `geea3_0_26r1/signal_config.json`（4482 个信号）与 CAN DBC `26R1U10` v1.0.9（`/mnt/vendor/persist_ext/bigdata/...`），以及 EVCC 服务端 16 台 DX11-A1（108 份）日志的只读统计。
+
+- **不是 2023 款 DX11 的协议**：GEEA 3.0，APVP 名称覆盖 App 在 E245 上用的 64 个信号中的 61 个（含逐串电压结构体、温感、DC-DC、发电机、驱动电机、发动机转速、充电），CAN DBC 与 E245 逐位一致（仅 `TotDstTrvld` 在 ZCU2 0x3F，同星舰 7）。新增车型"领克 08（26 款）"，精确匹配 DX11-A1，走 E245 路线（历史目录仍为 `battery-history`）；即使手动选成 2023 款"领克 08"也不会走旧款厂商 ID。VHAL 厂商 ID 与 E245、DX11 都不同，E245 绑定里用到的厂商 ID 在这台车上均不存在，属性按名称经 EVCC 解析。
+- **读取通道**：车机没有 VHAL gRPC（40004）和 APVP gRPC（40005），App 的属性读取依赖 EVCC 开放 API（未授权时由新的授权弹窗引导）；canspi（1883）可用，BMS 剩余/可用电量、SOH、SOC 窗口、0.1 km 里程照常读取。
+- **与星舰 7 共用的混动处理**：纯电续航取 `SENSOR_TYPE_ENDURANCE_MILEAGE_EV`（`RANGE_REMAINING` 为综合），发动机拆分、发电机 + 驱动电机，0x3F 里程帧，热管理功率不显示（空调开启的 67 份日志中仍为 0），表显 SOC 直接取 BMS SOC（25 组配对值均为四舍五入关系，CAN SOC 窗口 1–100 % 不用于换算）。
+- 12 V `BattSocRaw` 在 DX11-A1 上是真实值，照常显示。两种电池包：104 Ah 与 70.6 Ah（`INFO_EV_BATTERY_CAPACITY` 约 40 / 29 kWh），18 个温感。

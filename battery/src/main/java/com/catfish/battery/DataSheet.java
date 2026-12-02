@@ -149,8 +149,11 @@ final class DataSheet {
                 "电池管理系统自己的 SOC，按整个电量窗口计算");
         row("Car SOC", "车机 SOC", f(n(d, "socCar"), 0, " %"), source("socCar", "VHAL TYPE_EV_BATTERY_PERCENTAGE"), "As reported by the head unit", "取自车机上报值");
         row("SOC window", "SOC 窗口", VehicleProfile.bmsDetailNotReported() ? "" : join(" – ", f(n(win, "min"), 1, " %"), f(n(win, "max"), 1, " %")),
-                source("socWindow", "CAN 0x293 HvBattSocLimMin / Max"), "The part of the BMS SOC the car may use; the cluster's 0–100 % maps onto it",
-                "车辆可以使用的 BMS SOC 范围；表显 0–100 % 对应这一段");
+                source("socWindow", "CAN 0x293 HvBattSocLimMin / Max"),
+                VehicleProfile.bmsSocIsDisplayedSoc() ? "The part of the BMS SOC the car may use; the cluster shows the BMS SOC itself"
+                        : "The part of the BMS SOC the car may use; the cluster's 0–100 % maps onto it",
+                VehicleProfile.bmsSocIsDisplayedSoc() ? "车辆可以使用的 BMS SOC 范围；表显 SOC 即 BMS SOC"
+                        : "车辆可以使用的 BMS SOC 范围；表显 0–100 % 对应这一段");
 
         group("Battery pack", "电池包");
         row("Cells in series", "串数", n(v, "seenCells") > 0 ? f(n(v, "seenCells"), 0, "") : "", source("seenCells", "PA_HvBattCellUIInfo_Res frame 0"), "Reported by the BMS", "BMS 上报");

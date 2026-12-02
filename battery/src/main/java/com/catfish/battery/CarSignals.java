@@ -196,7 +196,8 @@ final class CarSignals {
                 EvccApiChannel.Reading bmsSoc = EvccApiChannel.reading(VehicleBatteryReader.SOC_APVP, 0, 100);
                 if (bmsSoc != null) {
                     double mapped = VehicleProfile.displaySoc(bmsSoc.value);
-                    if (Double.isFinite(mapped)) return new Value(mapped, bmsSoc.displaySource() + " (BMS window)");
+                    if (Double.isFinite(mapped)) return new Value(mapped, bmsSoc.displaySource()
+                            + (VehicleProfile.bmsSocIsDisplayedSoc() ? "" : " (BMS window)"));
                 }
                 Value pct = evccValue(EvccApiChannel.reading(TYPE_EV_BATTERY_PERCENTAGE, 0, 100), 1, false);
                 if (pct.known()) return pct;

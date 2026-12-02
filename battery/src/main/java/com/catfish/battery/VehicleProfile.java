@@ -26,6 +26,8 @@ final class VehicleProfile {
         STARSHIP_7("银河星舰 7", "Galaxy Starship 7", "P145"),
         EX2("吉利 EX2", "Geely EX2", "E22"),
         LYNK_08("领克 08", "Lynk & Co 08", "DX11"),
+        // 2026 Lynk & Co 08 EM-P (DX11-A1, GEEA 3.0): an E245-family data car, not the 2023 DX11's protocol
+        LYNK_08_2026("领克 08（26 款）", "Lynk & Co 08 (2026)", "DX11-A1"),
         GENERIC("吉利车型", "Geely", "");
 
         final String zh, en, code;
@@ -77,6 +79,9 @@ final class VehicleProfile {
     static Identification identify(String buildModel, String buildProduct, String vhalInfoModel) {
         String m = norm(buildModel), info = norm(vhalInfoModel);
         VehiclePlatform platform = VehiclePlatform.of(buildProduct);
+        // the 2026 Lynk 08 checked on a car (2026-12-02: Build.MODEL DX11-A1, PRODUCT DHU065L, INFO_MODEL 999722 as on the
+        // Galaxy E5): before the guard that keeps other DX11 builds off the 2023 protocol
+        if (m.equals(LYNK_08_2026_BUILD)) return new Identification(Model.LYNK_08_2026, "Build.MODEL");
         if (otherDx11Build(m, buildProduct)) return UNKNOWN;
         // only the build checked on a car (2026-12-02: Build.MODEL P145-A1-E04, Build.PRODUCT DHU650G, INFO_MODEL
         // 512068); other P145 builds stay generic until one is checked
@@ -101,14 +106,14 @@ final class VehicleProfile {
         return named == null ? UNKNOWN : new Identification(named, "VHAL INFO_MODEL");
     }
 
-    static final String STARSHIP_7_BUILD = "p145-a1-e04";
+    static final String STARSHIP_7_BUILD = "p145-a1-e04", LYNK_08_2026_BUILD = "dx11-a1";
 
     private static boolean oldDx11Code(String model) {
         return model.equals("dx11") || model.equals("se1000_dx11_slave");
     }
 
     private static boolean otherDx11Build(String model, String product) {
-        return model.startsWith("dx11-") || VehiclePlatform.isDx11Variant(product);
+        return (model.startsWith("dx11-") && !model.equals(LYNK_08_2026_BUILD)) || VehiclePlatform.isDx11Variant(product);
     }
 
     private static boolean isLynk08Name(String name) {
@@ -328,6 +333,7 @@ final class VehicleProfile {
 
     /** The cluster's SOC for a BMS SOC (one decimal more than the cluster); NaN until the window is known. */
     static double displaySoc(double bmsSoc) {
+        if (bmsSocIsDisplayedSoc()) return Double.isFinite(bmsSoc) ? Math.max(0, Math.min(100, bmsSoc)) : Double.NaN;
         double min = socMin, max = socMax;
         if (!Double.isFinite(bmsSoc) || !(max > min)) return Double.NaN;
         return Math.max(0, Math.min(100, (bmsSoc - min) / (max - min) * 100));
@@ -360,11 +366,20 @@ final class VehicleProfile {
 
     /** A China-market car: prices in CNY by default. */
     private static boolean chinaMarket() {
-        return !usesE245Protocols() || model == Model.GALAXY_E5 || model == Model.STARSHIP_7;
+        return !usesE245Protocols() || model == Model.GALAXY_E5 || model == Model.STARSHIP_7 || model == Model.LYNK_08_2026;
     }
 
     /** The 2026 Galaxy Starship 7 EM-i on the E245 data paths: a plug-in hybrid (see the capabilities below). */
     private static boolean starship7() { return usesE245Protocols() && model() == Model.STARSHIP_7; }
+
+    /**
+     * The GEEA 3.0 plug-in hybrids on the E245 data paths: the 2026 Galaxy Starship 7 (P145-A1-E04) and the 2026 Lynk 08
+     * (DX11-A1). Both carry the E245 APVP names and CAN layout (their DBCs 24R3U1 / 26R1U10 match bit for bit, but for
+     * TotDstTrvld), with a combined RANGE_REMAINING and dead thermal powers (EVCC fleet logs, 2026-12-02).
+     */
+    private static boolean geea3Hybrid() {
+        return usesE245Protocols() && (model() == Model.STARSHIP_7 || model() == Model.LYNK_08_2026);
+    }
 
     enum Route { E245, DX11, UNMATCHED }
 
@@ -374,6 +389,8 @@ final class VehicleProfile {
 
     static Route routeFor(Model detected, Model selected, boolean familyOnly) {
         if (otherDx11Generation || (familyOnly && selected == null)) return Route.UNMATCHED;
+        // a 2026 Lynk 08 never reads through the 2023 DX11's vendor ids, even when that model is picked by hand
+        if (detected == Model.LYNK_08_2026 && selected == Model.LYNK_08) return Route.UNMATCHED;
         if ((selected == null ? detected : selected) == Model.LYNK_08) return Route.DX11;
         return detected == Model.LYNK_08 ? Route.UNMATCHED : Route.E245;
     }
@@ -409,7 +426,7 @@ final class VehicleProfile {
      * The pages leave out what the car does not give instead of showing "--" (owner, 2026-12-02, on the Lynk 08: what
      * cannot be had is not shown at all). A value that comes later (a charge, a fit, a measurement) appears then.
      */
-    static boolean hidesUnavailableReadings() { return usesLynk08Signals() || starship7(); }
+    static boolean hidesUnavailableReadings() { return usesLynk08Signals() || geea3Hybrid(); }
 
     /** The Cells view (cell voltages and sensor temperatures) has something to show on this car. */
     static boolean showsCellsView() { return !bmsDetailNotReported(); }
@@ -424,31 +441,37 @@ final class VehicleProfile {
     }
 
     /** A plug-in hybrid: the engine can drive the wheels or charge the pack, so driving use counts electric km only. */
-    static boolean hasCombustionEngine() { return usesLynk08Signals() || starship7(); }
+    static boolean hasCombustionEngine() { return usesLynk08Signals() || geea3Hybrid(); }
 
     /**
      * VHAL RANGE_REMAINING is the combined electric + fuel range (Starship 7: 319 = 198 electric + 121 fuel,
      * 2026-12-02): the electric range is SENSOR_TYPE_ENDURANCE_MILEAGE_EV, and the combined one is shown as such.
      */
-    static boolean rangeRemainingIsCombined() { return starship7(); }
+    static boolean rangeRemainingIsCombined() { return geea3Hybrid(); }
 
     /**
      * The rated-condition range and the range at the charge target (DstEstimdToEmptyForDrvgElecPred / ForTarSoc1)
      * read 0 here whatever the charge (APVP and CAN, 2026-12-02): a 0 is "not given", not an empty pack.
      */
-    static boolean zeroRangeIsUnreported() { return starship7(); }
+    static boolean zeroRangeIsUnreported() { return geea3Hybrid(); }
 
     /** The car's own DBC puts TotDstTrvld in ZCU_CANFD2 0x3F (0x103 there is a head-unit settings frame). */
-    static boolean totDistanceInZcu2Frame3F() { return starship7(); }
+    static boolean totDistanceInZcu2Frame3F() { return geea3Hybrid(); }
 
     /**
      * HvCabinThermPwrCns / HvBattThermPwrCns stay 0 even with the air conditioning on (EVCC fleet logs of 12 Starship 7
      * cars, 6 of them with HVAC_AC_ON true, 2026-12-02): the cabin climate and battery thermal loads are not given.
      */
-    static boolean thermalPowerNotReported() { return starship7(); }
+    static boolean thermalPowerNotReported() { return geea3Hybrid(); }
+
+    /**
+     * The cluster's SOC is the BMS SOC itself (DX11-A1: 86.65 -> 87, 54.55 -> 55, 25.85 -> 26 in 25 fleet logs; Starship 7:
+     * 98.65 -> 99): no mapping through the CAN SOC window (1 .. 100 % there), which fits the Galaxy E5 only.
+     */
+    static boolean bmsSocIsDisplayedSoc() { return geea3Hybrid(); }
 
     /** Fuel level and range, combined range and engine speed are read on the E245 paths (VHAL + APVP). */
-    static boolean readsE245HybridTelemetry() { return starship7(); }
+    static boolean readsE245HybridTelemetry() { return geea3Hybrid(); }
 
     /**
      * The odometer comes in whole km only (no CAN 0.1 km feed): trips refine it by integrating the speed between the

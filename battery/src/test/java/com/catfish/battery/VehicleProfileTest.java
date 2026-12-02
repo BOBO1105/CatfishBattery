@@ -32,8 +32,10 @@ public class VehicleProfileTest {
         assertEquals("Build.MODEL", car.source);
         assertEquals("Build.PRODUCT", VehicleProfile.identify("", "se1000_dx11_slave_car", "SiEngine").source);
         assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("", "", "SiEngine"));
-        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("DX11-A1", "pikes_p177", "999722"));
-        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("DX11-A1", "pikes_p177", "领克 08"));
+        // the 2026 Lynk 08 (DX11-A1) is its own model on the E245 data paths, never the 2023 DX11 nor the Galaxy E5
+        assertSame(VehicleProfile.Model.LYNK_08_2026, VehicleProfile.detectModel("DX11-A1", "DHU065L", "999722"));
+        assertSame(VehicleProfile.Model.LYNK_08_2026, VehicleProfile.detectModel("DX11-A1", "pikes_p177", "领克 08"));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("DX11-A2", "DHU065L", "999722"));
         assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("E245-A1", "antora1000_e245", "999722"));
         assertSame(VehicleProfile.Model.EX5, VehicleProfile.detectModel("Geely EX5", "antora1000_e245", "999722"));
         assertSame(VehicleProfile.Model.EX5_EMI, VehicleProfile.detectModel("Geely EX5", "antora1000_p145_eu", "999722"));
