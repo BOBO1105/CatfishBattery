@@ -28,13 +28,13 @@ final class VehicleProfile {
         LYNK_08("领克 08", "Lynk & Co 08", "DX11"),
         // 2026 Lynk & Co 08 EM-P (DX11-A1, GEEA 3.0): an E245-family data car, not the 2023 DX11's protocol
         LYNK_08_2026("领克 08（26 款）", "Lynk & Co 08 (2026)", "DX11-A1"),
-        GENERIC("吉利车型", "Geely", "");
+        GENERIC("--", "--", "");
 
         final String zh, en, code;
 
         Model(String zh, String en, String code) { this.zh = zh; this.en = en; this.code = code; }
 
-        String title() { return I18n.zh() ? zh : en; }
+        String title() { return displayTitle(this, android.os.Build.MODEL, android.os.Build.PRODUCT, I18n.zh()); }
     }
 
     /** Nominal LFP cell voltage. */
@@ -543,12 +543,23 @@ final class VehicleProfile {
     /** The car's name under the app name: "银河 E5". */
     static String title() { return model().title(); }
 
+    /** An unrecognized profile still has a device-reported model code; this label never selects a protocol. */
+    static String displayTitle(Model selected, String buildModel, String buildProduct, boolean chinese) {
+        if (selected != Model.GENERIC) return chinese ? selected.zh : selected.en;
+        for (String raw : new String[]{buildModel, buildProduct}) {
+            if (raw == null) continue;
+            String code = raw.trim().replaceAll("[\\p{Cntrl}]+", " ");
+            if (!code.isEmpty() && !"unknown".equalsIgnoreCase(code) && !"null".equalsIgnoreCase(code)) return code;
+        }
+        return UiFormat.MISSING;
+    }
+
     /** JSON for the pages. */
     static String json() {
         double kwh = energyKwh(), ah = seenAh;
         int ratedKm = ratedRangeKm();
-        return "{\"model\":\"" + model().name() + "\",\"modelName\":\"" + model().title()
-                + "\",\"packSummary\":\"" + packSummary() + "\",\"cells\":" + cellCount() + ",\"sensors\":" + sensorCount()
+        return "{\"model\":\"" + model().name() + "\",\"modelName\":" + org.json.JSONObject.quote(title())
+                + ",\"packSummary\":\"" + packSummary() + "\",\"cells\":" + cellCount() + ",\"sensors\":" + sensorCount()
                 + ",\"seenCells\":" + seenCells + ",\"ah\":" + (Double.isFinite(ah) ? ah : "null")
                 + ",\"kwh\":" + (usesE245Protocols() && Double.isFinite(kwh) ? Math.round(kwh * 100) / 100d : "null")
                 + ",\"reportedKwh\":" + (Double.isFinite(reportedWh) ? reportedWh / 1000 : "null")

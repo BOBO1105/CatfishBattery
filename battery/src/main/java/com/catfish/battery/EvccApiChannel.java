@@ -423,6 +423,7 @@ final class EvccApiChannel {
     private static ScheduledFuture<?> bindTimeoutTask;
     private static ScheduledFuture<?> pollTask;
     private static int retryAttempt;
+    private static volatile long successfulConnections;
     private static long lastSequence;
     private static String sessionInfoModel;
     private static boolean waitingForVhalModel;
@@ -595,14 +596,16 @@ final class EvccApiChannel {
 
     /**
      * EVCC Open API is the data channel (the default, or the driver's pick) and EVCC refuses it for want of the
-     * driver's authorization: not authorized, the Open API not enabled for the app, or the binding permission missing.
-     * Not installed, connecting or disconnected are not authorization problems.
+     * driver's authorization: an explicit denial or a session without property.read.
+     * Not installed, disabled service, connecting and disconnected are not proof of an authorization problem.
      */
     static boolean needsAuthorization() { return mode == Mode.EVCC && needsAuthorization(state); }
 
     static boolean needsAuthorization(State s) {
-        return s == State.UNAUTHORIZED || s == State.SERVICE_DISABLED || s == State.MISSING_PERMISSION;
+        return s == State.UNAUTHORIZED || s == State.MISSING_PERMISSION;
     }
+
+    static long successfulConnections() { return successfulConnections; }
 
     /** Opens EVCC's per-app authorization dialog, falling back to EVCC Open API settings on older EVCC builds. */
     static boolean openAuthorization(Context context) {
@@ -784,10 +787,10 @@ final class EvccApiChannel {
             ok = false;
         }
         if (!ok) {
-            // EVCC disables its Binder component when Open API is off or no app has a grant yet.
+            // The service may be disabled or still starting; a false bind is not an explicit permission denial.
             synchronized (LOCK) {
                 if (epoch == myEpoch) {
-                    disconnectLocked(State.SERVICE_DISABLED, "EVCC Open API not enabled or not authorized");
+                    scheduleReconnectLocked("EVCC service unavailable");
                 }
             }
             notifyListeners();
@@ -921,6 +924,7 @@ final class EvccApiChannel {
                     return;
                 }
                 readPollFallback = !hasListen;
+                successfulConnections++;
                 updateStateLocked(State.CONNECTED, "EvccApi " + info.apiMajor + "." + info.apiMinor);
             }
             notifyListeners();
@@ -2011,6 +2015,7 @@ final class EvccApiChannel {
             cancelTask(bindTimeoutTask); bindTimeoutTask = null;
             cancelTask(pollTask); pollTask = null;
             started = false;
+            successfulConnections = 0;
             mode = Mode.NATIVE;
             configureCanOdometer("", "km");
             state = State.DISABLED;

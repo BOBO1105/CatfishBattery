@@ -139,7 +139,7 @@ public class Starship7Test {
 
     @Test public void theAuthorizationPromptIsForAuthorizationProblemsOnly() {
         assertTrue(EvccApiChannel.needsAuthorization(EvccApiChannel.State.UNAUTHORIZED));
-        assertTrue(EvccApiChannel.needsAuthorization(EvccApiChannel.State.SERVICE_DISABLED));
+        assertFalse(EvccApiChannel.needsAuthorization(EvccApiChannel.State.SERVICE_DISABLED));
         assertTrue(EvccApiChannel.needsAuthorization(EvccApiChannel.State.MISSING_PERMISSION));
         for (EvccApiChannel.State s : new EvccApiChannel.State[] { EvccApiChannel.State.CONNECTED, EvccApiChannel.State.BINDING,
                 EvccApiChannel.State.NOT_INSTALLED, EvccApiChannel.State.DISCONNECTED, EvccApiChannel.State.WAITING_TO_RETRY,

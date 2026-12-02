@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Explicit day/night parents also exist on Android 9. -->
+    <style name="PlatformTheme" parent="@android:style/Theme.DeviceDefault" />
+</resources>

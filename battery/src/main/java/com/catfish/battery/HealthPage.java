@@ -325,8 +325,8 @@ final class HealthPage extends FrameLayout {
         return UiFormat.fixed(v, 0, " mV");
     }
 
-    private static LinearLayout.LayoutParams margins(LinearLayout.LayoutParams lp, int topDp) {
-        lp.topMargin = Math.round(topDp * android.content.res.Resources.getSystem().getDisplayMetrics().density);
+    private LinearLayout.LayoutParams margins(LinearLayout.LayoutParams lp, int topDp) {
+        lp.topMargin = ui.dp(topDp);
         return lp;
     }
 }

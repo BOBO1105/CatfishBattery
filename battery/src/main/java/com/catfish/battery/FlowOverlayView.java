@@ -47,6 +47,20 @@ final class FlowOverlayView extends View {
     private int routes;
     private long lastFrameMs;
     private float breathPhase;
+    private float sideOutset;
+
+    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        sideOutset = SchematicGeometry.fit(w, h).sideOutset();
+        for (int route = 0; route < ROUTE_COUNT; route++) {
+            float[] p = FlowGeometry.points(route);
+            if (route != FlowGeometry.DC) p[p.length - 2] += sideOutset;
+            wires[route].rewind();
+            wires[route].moveTo(p[0], p[1]);
+            for (int i = 2; i < p.length; i += 2) wires[route].lineTo(p[i], p[i + 1]);
+            endpoints[route][2] = p[p.length - 2];
+        }
+    }
 
     FlowOverlayView(Context context) {
         super(context);
@@ -230,7 +244,7 @@ final class FlowOverlayView extends View {
             drawTerminalPulse(canvas, endpoints[route][0], endpoints[route][1], color, breathPhase, powerK, moving);
             drawTerminalPulse(canvas, endpoints[route][2], endpoints[route][3], color, (breathPhase + 0.5f) % 1f, powerK, moving);
 
-            float length = FlowGeometry.length(route);
+            float length = FlowGeometry.length(route) + (route == FlowGeometry.DC ? 0 : sideOutset);
             float tail = Math.min(BASE_TAIL, length * 0.76f);
             float spacing = Math.max(BASE_SPACING, length * 0.52f + tail * 0.65f);
             if (!moving) {
@@ -284,7 +298,9 @@ final class FlowOverlayView extends View {
             float along = 1f - k / (float) (TAIL_STEPS + 1);
             float edge = Math.min(1f, Math.min(d, length - d) / 10f); // smooth fade in/out at wire terminals
             float ease = along * along;
-            FlowGeometry.position(route, reverse ? 1f - d / length : d / length, xy);
+            float fraction = reverse ? 1f - d / length : d / length;
+            FlowGeometry.position(route, fraction, xy);
+            if (route != FlowGeometry.DC) xy[0] += fraction * sideOutset;
 
             if (k == 0) {
                 int bloomA = clampAlpha(Math.round((palette.night ? 185 : 130) * edge * powerK));

@@ -520,6 +520,8 @@ final class SettingsPage extends FrameLayout {
     @Override protected void onDetachedFromWindow() {
         EvccApiChannel.removeListener(evccListener);
         removeCallbacks(connectionTick);
+        if (odometerDialog != null && odometerDialog.isShowing()) odometerDialog.dismiss();
+        odometerDialog = null;
         super.onDetachedFromWindow();
     }
 
@@ -756,8 +758,8 @@ final class SettingsPage extends FrameLayout {
         return hours;
     }
 
-    private static LinearLayout.LayoutParams gapRight(LinearLayout.LayoutParams lp, int dp) {
-        lp.rightMargin = Math.round(dp * android.content.res.Resources.getSystem().getDisplayMetrics().density);
+    private LinearLayout.LayoutParams gapRight(LinearLayout.LayoutParams lp, int dp) {
+        lp.rightMargin = ui.dp(dp);
         return lp;
     }
 
@@ -893,31 +895,37 @@ final class SettingsPage extends FrameLayout {
         refreshConnection();
     }
 
+    private android.app.Dialog odometerDialog;
+
     private void configureCanOdometer() {
         LinearLayout form = ui.column();
-        form.setPadding(ui.dp(24), ui.dp(12), ui.dp(24), 0);
         EditText selector = input(EvccApiChannel.odometerOverride(), I18n.t("Exact signal name or ID"), false);
         selector.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         selector.setContentDescription(I18n.t("Exact signal name or ID"));
         form.addView(selector, ChargingUi.fillWidth());
+        TextView err = ui.text(19, ui.danger, 600);
+        err.setPadding(ui.dp(4), ui.dp(10), 0, ui.dp(6));
+        err.setVisibility(GONE);
+        form.addView(err, ChargingUi.fillWidth());
+        selector.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) { err.setVisibility(GONE); }
+        });
         String[] units = {"km", "m"};
         Spinner unit = spinner(units, "m".equals(EvccApiChannel.odometerUnit()) ? 1 : 0, index -> { });
         prow(form, "Signal unit", "Unit of the decoded CAN value", unit);
-        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(getContext())
-                .setTitle(I18n.t("CAN odometer"))
-                .setMessage(I18n.t("Enter the global total-mileage signal from the EVCC CAN directory. IDs may be decimal or start with 0x. Leave empty for automatic detection."))
-                .setView(form).setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(I18n.t("Save"), null).create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        if (odometerDialog != null && odometerDialog.isShowing()) odometerDialog.dismiss();
+        odometerDialog = BatteryDialog.showCanOdometer(getContext(), form, () -> {
             String value = selector.getText().toString().trim();
             if (!EvccApiChannel.setOdometerOverride(getContext(), value, units[unit.getSelectedItemPosition()])) {
-                selector.setError(I18n.t("Enter an exact CAN signal name or a valid numeric ID."));
-                return;
+                ChargingUi.set(err, "Enter an exact CAN signal name or a valid numeric ID.");
+                err.setVisibility(VISIBLE);
+                return false;
             }
-            dialog.dismiss();
             buildConnection();
-        }));
-        dialog.show();
+            return true;
+        });
     }
 
     private void refreshConnection() {
@@ -1506,7 +1514,7 @@ final class SettingsPage extends FrameLayout {
         s.setMinimumWidth(ui.dp(210));
         s.setMinimumHeight(ui.dp(76));
         s.setBackground(ui.box(ui.night ? 0x08FFFFFF : ui.surface, ui.night ? 0x334CC9F0 : ui.panelEdge, 14));
-        s.setPopupBackgroundDrawable(ui.box(ui.night ? 0xFF16161A : ui.surface, ui.cardEdge, 14));
+        s.setPopupBackgroundDrawable(ui.box(ui.night ? ui.card : ui.surface, ui.cardEdge, 14));
         s.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             private int last = s.getSelectedItemPosition();
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {

@@ -1,0 +1,228 @@
+package com.catfish.battery;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.TextView;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+
+/** Real layouts and dialogs on a running firmware VM; no telemetry fixtures, saved settings or authorization edits. */
+public final class UiSmokeInstrumentation extends Instrumentation {
+    private volatile Activity current;
+    private Bundle args;
+    private final JSONArray captures = new JSONArray();
+
+    @Override public void onCreate(Bundle arguments) { args = arguments; start(); }
+    @Override public void callActivityOnResume(Activity activity) {
+        super.callActivityOnResume(activity);
+        current = activity;
+    }
+
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        try {
+            // Refuse physical devices even if someone accidentally invokes this test APK there.
+            if (!android.os.Build.HARDWARE.contains("ranchu") && !android.os.Build.HARDWARE.contains("goldfish"))
+                throw new AssertionError("Firmware VM required");
+            getUiAutomation(); // attach before launching; OEM automation setup can change the active window
+            Intent start = new Intent(getTargetContext(), BatteryActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            // singleTask and OEM secondary displays can resume an existing Activity instead of creating the one
+            // startActivitySync waits for. Wait for our actual resume callback with a bounded timeout instead.
+            // Start explicitly as the active Android user; some head-unit ROMs block a background Context launch
+            // from instrumentation even though the same Activity opens normally from the launcher / adb shell.
+            String user = args == null ? null : args.getString("user");
+            if (user == null || !user.matches("[0-9]+")) throw new AssertionError("Active user argument required");
+            try (java.io.InputStream launched = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                    getUiAutomation().executeShellCommand("am start --user " + user + " -n "
+                            + start.getComponent().flattenToString()))) {
+                byte[] output = new byte[1024];
+                while (launched.read(output) >= 0) { /* drain the bounded launch response */ }
+            }
+            long deadline = SystemClock.elapsedRealtime() + 45_000;
+            while (!(current instanceof BatteryActivity) && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(100);
+            if (!(current instanceof BatteryActivity)) throw new AssertionError("BatteryActivity did not resume");
+            SystemClock.sleep(4_000);
+            onUi(() -> {
+                // The dedicated dialog checks below do not depend on or alter this VM's EVCC grant.
+                Field f = BatteryActivity.class.getDeclaredField("evccPrompt");
+                f.setAccessible(true);
+                Dialog existing = (Dialog) f.get(current);
+                if (existing != null) existing.dismiss();
+                Field policy = BatteryActivity.class.getDeclaredField("authorizationCheck");
+                policy.setAccessible(true);
+                Object check = policy.get(current);
+                Field phase = check.getClass().getDeclaredField("phase");
+                phase.setAccessible(true);
+                phase.setInt(check, 3);
+            });
+            String[] pages = {"status", "energy", "charging", "history", "health", "data", "settings"};
+            for (String page : pages) {
+                onUi(() -> {
+                    int id = getTargetContext().getResources().getIdentifier("battery_tab_" + page, "id", getTargetContext().getPackageName());
+                    View tab = current.findViewById(id);
+                    if (tab.getVisibility() != View.VISIBLE) throw new AssertionError("Missing tab: " + page);
+                    tab.performClick();
+                    if (!tab.isSelected()) throw new AssertionError("Tab did not select: " + page);
+                });
+                capture(page, current.getWindow().getDecorView());
+                if ("status".equals(page)) {
+                    clickText(current.getWindow().getDecorView(), translated("Cells"));
+                    capture("cells", current.getWindow().getDecorView());
+                    clickText(current.getWindow().getDecorView(), translated("Schematic"));
+                }
+            }
+            View settings = null;
+            ViewGroup slot = current.findViewById(R.id.battery_page_slot);
+            Class<?> settingsClass = appClass("SettingsPage");
+            for (int i = 0; i < slot.getChildCount(); i++) if (settingsClass.isInstance(slot.getChildAt(i))) settings = slot.getChildAt(i);
+            final View settingsPage = settings;
+            if (settingsPage == null) throw new AssertionError("Missing settings page");
+            Field sections = settingsClass.getDeclaredField("VIEWS");
+            sections.setAccessible(true);
+            Method showView = accessibleMethod(settingsClass, "showView", String.class);
+            for (String section : (String[]) sections.get(null)) {
+                onUi(() -> showView.invoke(settingsPage, section));
+                capture("settings-" + section, current.getWindow().getDecorView());
+            }
+            final Dialog[] dialog = new Dialog[1];
+            onUi(() -> dialog[0] = (Dialog) accessibleMethod(appClass("BatteryDialog"), "showEvccAuthorization",
+                    android.content.Context.class, Runnable.class).invoke(null, current, null));
+            capture("authorization", dialog[0].getWindow().getDecorView());
+            clickText(dialog[0].getWindow().getDecorView(), translated("Later"));
+            if (dialog[0].isShowing()) throw new AssertionError("Later did not close dialog");
+            onUi(() -> {
+                showView.invoke(settingsPage, "connection");
+                Method open = settingsClass.getDeclaredMethod("configureCanOdometer");
+                open.setAccessible(true);
+                open.invoke(settingsPage);
+                Field f = settingsClass.getDeclaredField("odometerDialog");
+                f.setAccessible(true);
+                dialog[0] = (Dialog) f.get(settingsPage);
+            });
+            capture("odometer", dialog[0].getWindow().getDecorView());
+            onUi(() -> {
+                EditText edit = (EditText) find(dialog[0].getWindow().getDecorView(), v -> v instanceof EditText);
+                edit.requestFocus();
+                current.getSystemService(InputMethodManager.class).showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT);
+            });
+            SystemClock.sleep(1_200);
+            capture("odometer-keyboard", dialog[0].getWindow().getDecorView());
+            onUi(() -> {
+                EditText edit = (EditText) find(dialog[0].getWindow().getDecorView(), v -> v instanceof EditText);
+                current.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(edit.getWindowToken(), 0);
+                edit.setText("0xNOT_AN_ID"); // invalid; validation must leave the modal open without saving
+            });
+            clickText(dialog[0].getWindow().getDecorView(), translated("Save"));
+            if (!dialog[0].isShowing()) throw new AssertionError("Invalid signal was accepted");
+            capture("odometer-validation", dialog[0].getWindow().getDecorView());
+            clickText(dialog[0].getWindow().getDecorView(), translated("Cancel"));
+            onUi(() -> current.findViewById(R.id.battery_tab_status).performClick());
+            result.putString("result", "PASS " + captures.length() + " captures");
+            result.putString("views", captures.toString());
+            finish(Activity.RESULT_OK, result);
+        } catch (Throwable e) {
+            result.putString("failure", android.util.Log.getStackTraceString(e));
+            finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    // Some OEMs load the test and app APKs in different class loaders, so same-package Java access is insufficient.
+    // Reflection stays in this VM-only test APK; production classes do not need a public test surface.
+    private Class<?> appClass(String name) throws ClassNotFoundException {
+        return Class.forName("com.catfish.battery." + name, true, current.getClass().getClassLoader());
+    }
+
+    private static Method accessibleMethod(Class<?> owner, String name, Class<?>... arguments) throws Exception {
+        Method method = owner.getDeclaredMethod(name, arguments);
+        method.setAccessible(true);
+        return method;
+    }
+
+    private String translated(String text) throws Exception {
+        return (String) accessibleMethod(appClass("I18n"), "t", String.class).invoke(null, text);
+    }
+
+    private interface Checked { void run() throws Exception; }
+    private void onUi(Checked action) {
+        final Throwable[] failure = new Throwable[1];
+        runOnMainSync(() -> { try { action.run(); } catch (Throwable e) { failure[0] = e; } });
+        if (failure[0] != null) throw new AssertionError(failure[0]);
+    }
+
+    private interface Match { boolean matches(View view); }
+    private View find(View view, Match match) {
+        if (!view.isShown()) return null;
+        if (match.matches(view)) return view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = find(group.getChildAt(i), match);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private void clickText(View root, String text) {
+        onUi(() -> {
+            View view = find(root, v -> v instanceof TextView && v.isClickable() && text.contentEquals(((TextView) v).getText()));
+            if (view == null || !view.performClick()) throw new AssertionError("Cannot click " + text);
+        });
+    }
+
+    private void capture(String name, View root) throws Exception {
+        SystemClock.sleep(1_500); // allow the OEM compositor to present the new page before taking its screenshot
+        Bitmap bitmap = getUiAutomation().takeScreenshot();
+        if (bitmap == null) throw new AssertionError("No screenshot");
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, encoded);
+        bitmap.recycle();
+        // Multi-user OEM VMs need not expose their external storage to adb. Export only these test screenshots
+        // through the instrumentation result pipe, in bounded chunks below Binder's transaction limit.
+        String png = android.util.Base64.encodeToString(encoded.toByteArray(), android.util.Base64.NO_WRAP);
+        for (int offset = 0; offset < png.length(); offset += 48_000) {
+            Bundle chunk = new Bundle();
+            chunk.putString("imageName", name);
+            chunk.putString("imageChunk", png.substring(offset, Math.min(offset + 48_000, png.length())));
+            sendStatus(1, chunk);
+        }
+        JSONObject entry = new JSONObject();
+        onUi(() -> {
+            Rect area = new Rect();
+            root.getWindowVisibleDisplayFrame(area);
+            entry.put("name", name).put("visibleFrame", area.toShortString())
+                    .put("dpi", root.getResources().getDisplayMetrics().densityDpi);
+            JSONArray texts = new JSONArray();
+            collect(root, texts);
+            entry.put("texts", texts);
+        });
+        captures.put(entry);
+        Bundle progress = new Bundle(); progress.putString("capture", name); sendStatus(0, progress);
+    }
+
+    private void collect(View v, JSONArray out) throws Exception {
+        if (!v.isShown()) return;
+        if (v instanceof TextView) {
+            TextView text = (TextView) v;
+            Rect bounds = new Rect();
+            if (v.getGlobalVisibleRect(bounds)) out.put(new JSONObject().put("text", text.getText())
+                    .put("sizePx", text.getTextSize()).put("bounds", bounds.toShortString())
+                    .put("width", v.getWidth()).put("height", v.getHeight()));
+        }
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) collect(((ViewGroup) v).getChildAt(i), out);
+    }
+}

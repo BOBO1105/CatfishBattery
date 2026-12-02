@@ -5,6 +5,23 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SchematicGeometryTest {
+    @Test public void wideWindowUsesBothEdgesWithoutStretchingPackOrMovingAnchors() {
+        SchematicGeometry.Fit f = SchematicGeometry.fit(1840, 556);
+        float extra = f.sideOutset();
+        assertTrue(extra > 0);
+        assertEquals(0, f.x(SchematicGeometry.LEFT - extra), .001f);
+        assertEquals(1840, f.x(SchematicGeometry.LEFT + SchematicGeometry.WIDTH + extra), .001f);
+        assertEquals(556f / 470, f.scale(), .001f);
+        // Static wires and the flow overlay keep the pack end fixed and reach the shifted right column.
+        for (String key : new String[]{"hv", "lv", "chg"}) {
+            float[] original = SchematicGeometry.flowPath(key), wide = SchematicGeometry.flowPath(key, extra);
+            assertEquals(original[0], wide[0], 0);
+            assertEquals(original[2] + extra, wide[2], 0);
+        }
+        assertArrayEquals(SchematicGeometry.flowPath("dc"), SchematicGeometry.flowPath("dc", extra), 0);
+        assertEquals(0, SchematicGeometry.fit(2440, 830).sideOutset(), .001f);
+    }
+
     @Test public void fitsBothAxesAndInvertsFlowCoordinates() {
         SchematicGeometry.Fit wide = SchematicGeometry.fit(3000,940);
         assertEquals(2f,wide.scale(),0f);

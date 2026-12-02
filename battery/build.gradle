@@ -31,10 +31,11 @@ android {
 
     defaultConfig {
         applicationId "com.catfish.battery"
-        minSdk 30
+        minSdk 28
         targetSdk 33
-        versionCode 34
-        versionName "1.9.7"
+        testInstrumentationRunner "com.catfish.battery.UiSmokeInstrumentation"
+        versionCode 35
+        versionName "1.9.8"
         // shown in Settings > About
         buildConfigField "long", "BUILD_TIME", "${System.currentTimeMillis()}L"
         buildConfigField "String", "GIT_COMMIT", "\"${providers.exec { commandLine 'git', 'rev-parse', '--short', 'HEAD' }.standardOutput.asText.get().trim()}\""
@@ -97,6 +98,7 @@ android {
     testOptions {
         unitTests.returnDefaultValues = true
     }
+    testBuildType 'release'
 }
 
 dependencies {

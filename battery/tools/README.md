@@ -4,6 +4,58 @@ These tools exercise the production pages/APK. Browser fixtures contain only
 unavailable telemetry and the normal default settings; never describe their
 screenshots as live vehicle readings. The APK itself has no fixture data.
 
+## Native pages on local firmware VMs
+
+Use an explicit, already running firmware VM, with its GUI visible. Do not run
+the legacy AVD sweep below while a firmware VM owns port 5580. From the repository
+root, with the existing SDK and JDK available:
+
+```sh
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export PATH="$ANDROID_HOME/platform-tools:$PATH"
+./gradlew :battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease \
+  :battery:assembleReleaseAndroidTest
+```
+
+Install the release APK and
+`battery/build/outputs/apk/androidTest/release/battery-release-androidTest.apk`
+with `adb -s <serial> install -r --user <active-user> <apk>`. Both APKs must have
+the same signer as the VM's existing app. If an older VM uses a different local
+test signer, re-sign copies for that VM with its existing signer; never uninstall
+or clear data to bypass a signature mismatch. An OEM install rejection needs an
+error-specific solution; do not assume a failed or timed-out install succeeded.
+
+```sh
+python3 battery/tools/firmware-ui-check.py emulator-5594 out/ui-qa/p145
+python3 battery/tools/firmware-ui-check.py emulator-5580 out/ui-qa/e245-n5
+python3 battery/tools/firmware-ui-check.py emulator-5616 out/ui-qa/e371-a2
+```
+
+Confirm current profile/serial mappings before using those examples. The Python
+3.9+ wrapper checks `ro.kernel.qemu`, reads the active user, runs day and night,
+then restores the original night mode and cold-starts the app after ending the
+instrumented process (without clearing any data). The instrumentation also rejects physical
+hardware. It visits seven native pages, Schematic/Cells, all Settings sections,
+and the production EVCC authorization / CAN odometer dialogs. It checks Later,
+Cancel and invalid odometer input without saving it. The odometer dialog is
+opened directly for layout checks even when the VM profile does not expose its
+settings entry. Authorization is not granted or revoked; the popup's retry and
+once-per-opening policy is covered separately by JVM tests.
+
+Each theme exports 19 screenshots, text sizes/bounds and effective DPI through
+the instrumentation result pipe. `coverage.json` records the device, active
+user, system DPI, keyboard availability, theme results and restored night mode.
+Inspect every screenshot, including keyboard overlap and day/night contrast.
+A keyboard-focus capture on a VM with no installed input method does not verify
+soft-keyboard behavior. Screenshots contain VM readings, never live-car evidence,
+and stay under ignored `out/`. The sweep does not boot VMs, install packages,
+clear app data, reset settings or edit EVCC grants.
+
+## Legacy browser / disposable Android 11 checks
+
+These older tools cover retained HTML fixtures and the disposable `geely_a11`
+AVD. Use the firmware workflow above for the current native UI and vehicle ROMs.
+
 From the repository root, with the existing SDK and JDK available:
 
 ```sh

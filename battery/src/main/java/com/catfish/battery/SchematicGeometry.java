@@ -12,16 +12,20 @@ public final class SchematicGeometry {
         private final float scale;
         private final float offsetX;
         private final float offsetY;
+        private final float sideOutset;
 
-        Fit(float scale, float offsetX, float offsetY) {
+        Fit(float scale, float offsetX, float offsetY, float sideOutset) {
             this.scale = scale;
             this.offsetX = offsetX;
             this.offsetY = offsetY;
+            this.sideOutset = sideOutset;
         }
 
         public float scale() { return scale; }
         public float offsetX() { return offsetX; }
         public float offsetY() { return offsetY; }
+        /** Extra design-space room on each side; the central 3D pack keeps its original aspect and anchors. */
+        public float sideOutset() { return sideOutset; }
 
         public float x(float designX) { return offsetX + designX * scale; }
         public float y(float designY) { return offsetY + designY * scale; }
@@ -32,7 +36,7 @@ public final class SchematicGeometry {
     public static Fit fit(float width, float height) {
         float scale = Math.min(width / WIDTH, height / HEIGHT);
         return new Fit(scale, (width - WIDTH * scale) / 2 - LEFT * scale,
-                (height - HEIGHT * scale) / 2);
+                (height - HEIGHT * scale) / 2, scale > 0 ? Math.max(0, (width / scale - WIDTH) / 2) : 0);
     }
 
     /**
@@ -48,6 +52,12 @@ public final class SchematicGeometry {
             case "chg" -> new float[]{856,298, 884,298};
             default -> throw new IllegalArgumentException(key);
         };
+    }
+
+    static float[] flowPath(String key, float sideOutset) {
+        float[] path = flowPath(key);
+        if (!"dc".equals(key)) path[path.length - 2] += sideOutset;
+        return path;
     }
 
     static final class Point {

@@ -156,6 +156,18 @@ final class PackSchematicView extends View {
     private UiPalette palette;
     private Selection selected;
     private float downX, downY;
+    private float sideOutset;
+
+    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        sideOutset = fit(w, h).sideOutset();
+        for (int i = 0; i < FLOW_KEYS.length; i++) {
+            flowPaths[i] = flowPath(FLOW_KEYS[i], sideOutset);
+            flows[i] = polyline(flowPaths[i]);
+        }
+        for (int i = 0; i < sensors.size(); i++) sensors.set(i, new DrawableSensor(sensors.get(i).sensor));
+        selected = null;
+    }
 
     PackSchematicView(Context context) {
         super(context);
@@ -334,17 +346,23 @@ final class PackSchematicView extends View {
         canvas.save();
         canvas.translate(fit.offsetX(),fit.offsetY());
         canvas.scale(fit.scale(),fit.scale());
-        canvas.clipRect(LEFT,0,LEFT+WIDTH,HEIGHT);
+        canvas.clipRect(LEFT-sideOutset,0,LEFT+WIDTH+sideOutset,HEIGHT);
         paint.setShader(palette.night ? nightPanel : dayPanel);
-        round(canvas,LEFT,0,LEFT+WIDTH,HEIGHT,12,palette.bgDeep,0);
+        round(canvas,LEFT-sideOutset,0,LEFT+WIDTH+sideOutset,HEIGHT,12,palette.bgDeep,0);
         paint.setShader(null);
-        round(canvas,LEFT,0,LEFT+WIDTH,HEIGHT,12,0,tone(0x144cc9f0,palette.line));
+        round(canvas,LEFT-sideOutset,0,LEFT+WIDTH+sideOutset,HEIGHT,12,0,tone(0x144cc9f0,palette.line));
         pager.step(now);
         drawSystem(canvas);
+        canvas.save();
+        canvas.translate(sideOutset, 0);
         drawSwipeCard(canvas);
+        canvas.restore();
         if (VehicleProfile.showsPackSchematic()) {
             drawPack(canvas,now);
+            canvas.save();
+            canvas.translate(-sideOutset, 0);
             drawLegendGroups(canvas);
+            canvas.restore();
             for (DrawableSensor sensor : sensors) {
                 if (sensor.sensor.number() <= data.sensorReadings.length) drawSensor(canvas,sensor);
             }
@@ -765,6 +783,8 @@ final class PackSchematicView extends View {
 
         // HV pack: SOC, SOH, power line, SOC graph. No card box: its border ran 8 units inside the panel's own and
         // never lined up with it (owner, 2026-12-01); the figures sit straight on the panel.
+        canvas.save();
+        canvas.translate(-sideOutset, 0);
         float hx = HERO_L + 16;
         title(canvas,I18n.t("HV pack"),hx,HERO_T+25);
         float tagX = hx + measure(I18n.t("HV pack"),18,BOLD) + 10;
@@ -790,8 +810,11 @@ final class PackSchematicView extends View {
         label(canvas,data.powerLine,hx,HERO_B-13,15,data.powerIn ? palette.good : tone(NIGHT_ACCENT,ink()),BOLD,Paint.Align.LEFT);
         round(canvas,SPARK_L-12,HERO_T+14,SPARK_L-11,HERO_B-14,0,tone(0x214cc9f0,palette.line),0);
         drawTrend(canvas,flowColor);
+        canvas.restore();
 
         // Loads, or the charge in progress
+        canvas.save();
+        canvas.translate(sideOutset, 0);
         node(canvas,LOADS_L,LOADS_T,RIGHT,LOADS_B,data.charging ? palette.good : v2l ? inletColor : 0);
         float lx = LOADS_L + 16, rx = RIGHT - 16;
         if (data.charging) {
@@ -812,6 +835,7 @@ final class PackSchematicView extends View {
                 row(canvas,I18n.t(LOAD_NAMES[i]),data.loadPower[i],LOADS_T+LOAD_FIRST+k++*LOAD_ROW,animShares[i],active);
             }
         }
+        canvas.restore();
         if (inletOn) drawInlet(canvas,inletColor,data.inlet == SchematicReadings.INLET_DC);
 
         // DC-DC and the 12 V battery
@@ -824,6 +848,8 @@ final class PackSchematicView extends View {
         figure(canvas,colA,I18n.t("HV in"),data.dcInPower,data.dcInVA,ink());
         label(canvas,"\u2192",mid,LOW_T+73,16,muted(),NORMAL,Paint.Align.CENTER);
         figure(canvas,colB,I18n.t("12 V out"),data.dcOutPower,data.dcOutVA,ink());
+        canvas.save();
+        canvas.translate(sideOutset, 0);
         node(canvas,LV_L,LOW_T,RIGHT,LOW_B);
         title(canvas,I18n.t("12 V battery"),LV_L+16,LOW_T+26);
         boolean lvCharging = "charging".equals(data.lvState);
@@ -834,6 +860,7 @@ final class PackSchematicView extends View {
             figure(canvas,LV_L+146,"SOC",data.lvSoc,I18n.t("battery sensor"),ink());
             drawLvBattery(canvas,LV_GLYPH_RIGHT,LV_GLYPH_CY,data.lvSocShare,lvCharging);
         }
+        canvas.restore();
     }
 
     /** A small label, a figure under it and a note under that: one column of the DC-DC and 12 V cards. */
@@ -853,7 +880,7 @@ final class PackSchematicView extends View {
         RectF r = new RectF();
         if (getWidth() == 0) return r;
         Fit fit = fit(getWidth(),getHeight());
-        float l = LV_GLYPH_RIGHT - LV_GLYPH_W - 4, t = LV_GLYPH_CY - LV_GLYPH_H / 2;
+        float l = LV_GLYPH_RIGHT + sideOutset - LV_GLYPH_W - 4, t = LV_GLYPH_CY - LV_GLYPH_H / 2;
         r.set(fit.x(l),fit.y(t),fit.x(l + LV_GLYPH_W),fit.y(t + LV_GLYPH_H));
         return r;
     }
@@ -1224,9 +1251,12 @@ final class PackSchematicView extends View {
             label(canvas,name,r.left+10,at.y()+5,12,muted(),NORMAL,Paint.Align.LEFT);
             label(canvas,reading,r.left+16+nameWidth,at.y()+5,14,readingColor,BOLD,Paint.Align.LEFT);
         } else {
+            canvas.save();
+            canvas.translate(-sideOutset, 0);
             circle(canvas,new Point(at.x()+5,at.y()-5),5,sensor.color(),sensor.outline(),1);
             label(canvas,sensorName(sensor),at.x()+17,at.y(),16,muted(),NORMAL,Paint.Align.LEFT);
             label(canvas,reading,LEGEND_VALUE_X,at.y(),17,readingColor,BOLD,Paint.Align.RIGHT);
+            canvas.restore();
         }
     }
 
@@ -1262,7 +1292,7 @@ final class PackSchematicView extends View {
                 downX = event.getX();
                 downY = event.getY();
                 Fit fit = fit(getWidth(),getHeight());
-                float x = fit.designX(downX), y = fit.designY(downY);
+                float x = fit.designX(downX) - sideOutset, y = fit.designY(downY);
                 swiping = fit.scale() > 0 && x >= SWIPE_L && x <= SWIPE_R && y >= SWIPE_T && y <= SWIPE_B;
                 if (swiping) pager.down(x,event.getEventTime());
                 return true;
@@ -1270,7 +1300,7 @@ final class PackSchematicView extends View {
             case MotionEvent.ACTION_MOVE -> {
                 if (!swiping) return true;
                 Fit fit = fit(getWidth(),getHeight());
-                pager.move(fit.designX(event.getX()),event.getEventTime());
+                pager.move(fit.designX(event.getX()) - sideOutset,event.getEventTime());
                 int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
                 if (Math.abs(event.getX()-downX) > slop && getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                 postInvalidateOnAnimation();
@@ -1279,7 +1309,7 @@ final class PackSchematicView extends View {
             case MotionEvent.ACTION_CANCEL -> {
                 if (swiping) {
                     swiping = false;
-                    pager.up(fit(getWidth(),getHeight()).designX(downX),event.getEventTime()); // springs back
+                    pager.up(fit(getWidth(),getHeight()).designX(downX) - sideOutset,event.getEventTime()); // springs back
                     postInvalidateOnAnimation();
                 }
                 return true;
@@ -1289,24 +1319,24 @@ final class PackSchematicView extends View {
                 if (swiping) {
                     swiping = false;
                     int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
-                    float ux = fit.designX(event.getX()), uy = fit.designY(event.getY());
+                    float ux = fit.designX(event.getX()) - sideOutset, uy = fit.designY(event.getY());
                     if (pager.page() == 0 && Math.hypot(event.getX()-downX,event.getY()-downY) <= slop) {
                         for (int i = 0; i < rangeSegments.length; i++) {
                             RectF seg = rangeSegments[i];
                             if (!seg.isEmpty() && ux >= seg.left - 4 && ux <= seg.right + 4 && uy >= seg.top - 8 && uy <= seg.bottom + 8) {
-                                pager.up(fit.designX(downX),event.getEventTime()); // springs back, no page turn
+                                pager.up(fit.designX(downX) - sideOutset,event.getEventTime()); // springs back, no page turn
                                 pickRangeView(i);
                                 return true;
                             }
                         }
                     }
-                    pager.up(fit.designX(event.getX()),event.getEventTime());
+                    pager.up(fit.designX(event.getX()) - sideOutset,event.getEventTime());
                     postInvalidateOnAnimation();
                     return true;
                 }
                 float tapX = fit.designX(event.getX()), tapY = fit.designY(event.getY());
-                if (fit.scale() > 0 && Math.abs(tapY-DOTS_Y) <= 10 && Math.abs(tapX-(SWIPE_L+SWIPE_R)/2) <= 30) {
-                    pager.go(Math.round((tapX-(SWIPE_L+SWIPE_R)/2)/14) + (PAGES.length-1)/2,event.getEventTime());
+                if (fit.scale() > 0 && Math.abs(tapY-DOTS_Y) <= 10 && Math.abs(tapX-sideOutset-(SWIPE_L+SWIPE_R)/2) <= 30) {
+                    pager.go(Math.round((tapX-sideOutset-(SWIPE_L+SWIPE_R)/2)/14) + (PAGES.length-1)/2,event.getEventTime());
                     postInvalidateOnAnimation();
                     return true;
                 }
@@ -1341,7 +1371,7 @@ final class PackSchematicView extends View {
         RectF r = selected.bounds;
         String tip = selected.text(data);
         float width = measure(tip,13,NORMAL)+20;
-        float x = Math.max(LEFT+4,Math.min(r.centerX()-width/2,LEFT+WIDTH-width-4));
+        float x = Math.max(LEFT-sideOutset+4,Math.min(r.centerX()-width/2,LEFT+WIDTH+sideOutset-width-4));
         float y = r.top >= 38 ? r.top-36 : r.bottom+10;
         round(canvas,x,y,x+width,y+26,8,palette.surface2,palette.line);
         label(canvas,tip,x+10,y+18,13,palette.text,NORMAL,Paint.Align.LEFT);
@@ -1576,7 +1606,7 @@ final class PackSchematicView extends View {
         }
     }
 
-    private static final class DrawableSensor {
+    private final class DrawableSensor {
         final Sensor sensor;
         final Path lead;
         final RectF labelBounds;
@@ -1589,8 +1619,10 @@ final class PackSchematicView extends View {
                 labelBounds = new RectF(p.x()-half,p.y()-12,p.x()+half,p.y()+12); // resized to the text when drawn
                 lead = line(a,new Point(a.x(),p.y()-toward*12));
             } else {
-                labelBounds = new RectF(LEGEND_X-12,p.y()-16,LEGEND_VALUE_X+4,p.y()+6);
-                lead = polyline(legendTrace(sensor));
+                labelBounds = new RectF(LEGEND_X-12-sideOutset,p.y()-16,LEGEND_VALUE_X+4-sideOutset,p.y()+6);
+                float[] trace = legendTrace(sensor);
+                trace[0] -= sideOutset;
+                lead = polyline(trace);
             }
         }
     }

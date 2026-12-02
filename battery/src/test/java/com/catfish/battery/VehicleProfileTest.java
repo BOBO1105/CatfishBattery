@@ -12,6 +12,17 @@ import org.junit.Before;
 import org.junit.Test;
 
 public class VehicleProfileTest {
+    @Test public void unmatchedTitleShowsReportedCodeWithoutSelectingAnotherProtocol() {
+        for (String code : new String[]{"P145", "EX5", "DX11", "E371-A2", "DX11-A2"}) {
+            assertEquals(code, VehicleProfile.displayTitle(VehicleProfile.Model.GENERIC, " " + code + " ", "DHU", true));
+            assertEquals(code, VehicleProfile.displayTitle(VehicleProfile.Model.GENERIC, code, "DHU", false));
+        }
+        assertEquals("DHU067L", VehicleProfile.displayTitle(VehicleProfile.Model.GENERIC, "unknown", "DHU067L", true));
+        assertEquals(UiFormat.MISSING, VehicleProfile.displayTitle(VehicleProfile.Model.GENERIC, null, "", true));
+        assertEquals("银河 E5", VehicleProfile.displayTitle(VehicleProfile.Model.GALAXY_E5, "E245", "DHU647G", true));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("P145", "fs12", null));
+    }
+
     @Before @After public void clean() { VehicleProfile.reset(); I18n.setZh(false); }
 
     @Test public void galaxyE5IsTheE245ModelNotTheOverseasEx5() {

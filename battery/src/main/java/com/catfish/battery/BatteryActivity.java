@@ -42,9 +42,11 @@ public final class BatteryActivity extends Activity {
     private SettingsPage settings;
     private volatile String page = "status";
     private volatile boolean resumed;
-    /** The EVCC authorization prompt was shown since the app opened (once per opening, not on every resume). */
-    private volatile boolean evccPromptShown;
-    private android.app.AlertDialog evccPrompt;
+    private EvccAuthorizationCheck authorizationCheck;
+    private android.app.Dialog evccPrompt;
+    private DisplayScale.Snapshot displaySnapshot;
+    private int appliedUiModeNight;
+    private boolean layoutChecked;
     private ScheduledExecutorService poller;
     private ScheduledFuture<?> tick;
     private int ticks;
@@ -52,12 +54,28 @@ public final class BatteryActivity extends Activity {
 
     private static final String CAR_ENERGY = "android.car.permission.CAR_ENERGY";
 
+    @android.annotation.SuppressLint("AppBundleLocaleChanges") // standalone APK, never split by Play App Bundle
     @Override protected void attachBaseContext(android.content.Context base) {
-        super.attachBaseContext(I18n.wrap(base));
+        I18n.init(base);
+        displaySnapshot = DisplayScale.measure(base);
+        super.attachBaseContext(base);
+        Configuration override = new Configuration();
+        override.setLocale(I18n.locale());
+        override.densityDpi = displaySnapshot.targetDpi;
+        override.fontScale = 1.0f;
+        applyOverrideConfiguration(override);
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        authorizationCheck = new EvccAuthorizationCheck(
+                state == null ? android.os.SystemClock.elapsedRealtime() : state.getLong("authOpenedAt"),
+                state == null ? EvccApiChannel.successfulConnections() : state.getLong("authSuccesses"));
+        if (state != null) {
+            authorizationCheck.phase = state.getInt("authPhase");
+            authorizationCheck.retryAt = state.getLong("authRetryAt");
+        }
+        appliedUiModeNight = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         BatteryService.start(this);
         BatteryDataHub.acquire(this);
         // range (RANGE_REMAINING) needs the car's energy permission; ask once, the range probe picks it up when granted
@@ -65,9 +83,23 @@ public final class BatteryActivity extends Activity {
             requestPermissions(new String[] { CAR_ENERGY }, 1);
         }
         setContentView(R.layout.activity_battery);
+        View content = findViewById(android.R.id.content);
+        if (content != null) {
+            content.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+                if (!layoutChecked && right > left && bottom > top) {
+                    layoutChecked = true;
+                    // OEM decor can consume the insets before they reach this view. Its laid-out content is the
+                    // authoritative space between status bar and climate dock. Measure once, before opening the IME.
+                    Log.i(TAG, "UI window " + (right - left) + "x" + (bottom - top)
+                            + " at " + getResources().getDisplayMetrics().densityDpi + " dpi");
+                    if (DisplayScale.refineFromContent(displaySnapshot, right - left, bottom - top)) {
+                        main.post(this::recreate);
+                    }
+                }
+            });
+        }
         if (state != null) page = state.getString("page", page);
-        if (state != null) evccPromptShown = state.getBoolean("evccPromptShown", false);
-        else page = requestedPage(getIntent(), page);
+        if (state == null) page = requestedPage(getIntent(), page);
         vehicleTitle = findViewById(R.id.vehicle_title);
         updateVehicleTitle();
         tabs = new Button[] { findViewById(R.id.battery_tab_status), findViewById(R.id.battery_tab_energy), findViewById(R.id.battery_tab_charging),
@@ -198,19 +230,20 @@ public final class BatteryActivity extends Activity {
      * channels meanwhile; on returning, onResume retries the connection.
      */
     private void promptEvccAuthorization() {
-        if (evccPromptShown || !resumed || isFinishing() || !EvccApiChannel.needsAuthorization()) return;
-        evccPromptShown = true;
-        evccPrompt = new android.app.AlertDialog.Builder(this)
-                .setTitle(I18n.t("EVCC Open API is not authorized"))
-                .setMessage(I18n.t("The data channel is EVCC Open API, but EVCC has not authorized this app to read. Until then the app reads through its built-in channels. Tap Authorize in EVCC, enable Read-only (or Standard) permission and save, then return here."))
-                .setPositiveButton(I18n.t("Authorize in EVCC"), (d, w) -> {
-                    if (!EvccApiChannel.openAuthorization(this))
-                        android.widget.Toast.makeText(this, I18n.t("EVCC is not installed or does not support direct authorization"),
-                                android.widget.Toast.LENGTH_LONG).show();
-                })
-                .setNegativeButton(I18n.t("Later"), null)
-                .create();
-        evccPrompt.show();
+        if (!resumed || isFinishing() || isDestroyed()) return;
+        EvccAuthorizationCheck.Action action = authorizationCheck.next(android.os.SystemClock.elapsedRealtime(),
+                EvccApiChannel.useEvcc(), EvccApiChannel.isConnected(),
+                EvccApiChannel.successfulConnections(), EvccApiChannel.needsAuthorization());
+        if (action == EvccAuthorizationCheck.Action.RETRY) {
+            EvccApiChannel.reconnect();
+            return;
+        }
+        if (action != EvccAuthorizationCheck.Action.SHOW) return;
+        evccPrompt = BatteryDialog.showEvccAuthorization(this, () -> {
+            if (!EvccApiChannel.openAuthorization(this))
+                android.widget.Toast.makeText(this, I18n.t("EVCC is not installed or does not support direct authorization"),
+                        android.widget.Toast.LENGTH_LONG).show();
+        });
     }
 
     @Override protected void onPause() {
@@ -226,13 +259,20 @@ public final class BatteryActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("page", page);
-        out.putBoolean("evccPromptShown", evccPromptShown); // a recreate (language, vehicle) does not prompt again
+        out.putLong("authOpenedAt", authorizationCheck.openedAt);
+        out.putLong("authSuccesses", authorizationCheck.successesAtOpen);
+        out.putInt("authPhase", authorizationCheck.phase);
+        out.putLong("authRetryAt", authorizationCheck.retryAt);
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
-        // Reinflate native chrome and pages: resolved day/night colours do not update on existing Views.
-        recreate();
+        // Reinflate native chrome and pages when day/night or real display geometry changes; skip unrelated events.
+        int night = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        DisplayScale.Snapshot now = DisplayScale.measure(getBaseContext());
+        if (night != appliedUiModeNight || !now.sameGeometry(displaySnapshot)) {
+            recreate();
+        }
     }
 
     @Override protected void onDestroy() {
@@ -286,7 +326,7 @@ public final class BatteryActivity extends Activity {
             return;
         }
         // EVCC connects in the background: the prompt waits for its answer, then shows once
-        if (!evccPromptShown && EvccApiChannel.needsAuthorization()) main.post(this::promptEvccAuthorization);
+        main.post(this::promptEvccAuthorization);
         String now = page;
         if ("status".equals(now)) {
             pollStatus();

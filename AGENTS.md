@@ -6,7 +6,7 @@ This document defines the non-negotiable engineering rules for both human contri
 
 ## 1. Non-negotiable product & safety invariants
 
-- **Standalone pure-Java app**: This is the standalone `com.catfish.battery` Android application (Java 17, `minSdk 30`, `compileSdk 33`, no Kotlin dependency). Do not import the rest of Custom Profiles (CF).
+- **Standalone pure-Java app**: This is the standalone `com.catfish.battery` Android application (Java 17, `minSdk 28`, `compileSdk 33`, no Kotlin dependency). Keep Android 9 compatibility, including the P145 UI. Do not import the rest of Custom Profiles (CF).
 - **Preserve the original 3D pack UI & navigation**:
   - Keep the original `1180x470` 3D Schematic (`PackSchematicView` / `SchematicGeometry`), sensor anchors, energy-flow paths (`FlowOverlayView`) and **Schematic / Cells** switch. The user explicitly rejected replacing it with a SOC-ring or heatmap dashboard.
   - Keep navigation at the top. Fit between the car's system status bar and climate dock; never hide or overlap vehicle controls.
