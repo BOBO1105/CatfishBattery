@@ -3,6 +3,7 @@ package com.catfish.battery;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import com.catfish.battery.NativeCanSignals.Entry;
 
 /** Audited FS12-A1 native definitions. These are separate from the E245 decoder.
  * On the approved IHU040G product / IHU039G device firmware each retained definition agrees across AC, E2, E4, E7, 91 and B0
@@ -10,31 +11,12 @@ import java.util.Map;
  * See docs/findings/2026-12-02-l6-native-can.md. This is not a model-to-pack-capacity lookup.
  */
 final class L6CanSignals {
-    static final long FRESH_MS = 3500;
     static final String BUILD_ID = "UNU03000O01061026143152";
     static boolean supportsFirmware(String product, String buildId) {
         // Android Build.PRODUCT is ro.product.name (IHU040G), not ro.build.product / DEVICE (IHU039G).
         return "IHU040G".equals(product) && BUILD_ID.equals(buildId);
     }
 
-    static final class Entry {
-        final int key;
-        final CanSpiDecoder.Signal signal;
-        final double low, high;
-        Entry(int key, int bus, int frame, String name, int start, int length, boolean signed,
-              double scale, double offset, String unit, double low, double high) {
-            this.key = key;
-            this.signal = new CanSpiDecoder.Signal(name, bus, frame, start, length, signed, scale, offset, unit);
-            this.low = low; this.high = high;
-        }
-        double value(CanSpiDecoder.Snapshot snapshot) {
-            double v = signal.value(snapshot);
-            if (!Double.isFinite(v) || v < low || v > high || !CapiHybridSignals.valid(key, v)) return Double.NaN;
-            if (key == CarSignals.CURRENT_GEAR) return new int[]{4, 2, 1, 8, 8}[(int) v];
-            return v;
-        }
-        String source() { return "CAN bus" + signal.bus + " 0x" + Integer.toHexString(signal.frameId) + " " + signal.name; }
-    }
     static final Map<Integer, Entry> ENTRIES = entries();
     private static Map<Integer, Entry> entries() {
         Map<Integer, Entry> out = new LinkedHashMap<>();
@@ -94,33 +76,5 @@ final class L6CanSignals {
     }
     private static void add(Map<Integer, Entry> out, Entry entry) { out.put(entry.key, entry); }
 
-    static final class Reading {
-        final double value;
-        final long atMs;
-        final String source;
-        Reading(double value, long atMs, String source) { this.value = value; this.atMs = atMs; this.source = source; }
-    }
-    /** Replace the entire snapshot: absent/invalid fields must never retain a previous good value. */
-    static final class Cache {
-        private Map<Integer, Reading> values = Collections.emptyMap();
-        private long lastTimestamp;
-        synchronized boolean accept(CanSpiDecoder.Snapshot snapshot, long now) {
-            if (snapshot == null || snapshot.timestampMs <= lastTimestamp || snapshot.timestampMs <= 0
-                    || snapshot.timestampMs > now + 1000 || now - snapshot.timestampMs > FRESH_MS) { clear(); return false; }
-            lastTimestamp = snapshot.timestampMs;
-            Map<Integer, Reading> next = new LinkedHashMap<>();
-            for (Entry e : ENTRIES.values()) {
-                double v = e.value(snapshot);
-                if (Double.isFinite(v)) next.put(e.key, new Reading(v, Math.min(now, snapshot.timestampMs), e.source()));
-            }
-            values = next;
-            return !next.isEmpty();
-        }
-        synchronized Reading reading(int key, double low, double high, long now) {
-            Reading r = values.get(key);
-            return r != null && now >= r.atMs && now - r.atMs <= FRESH_MS && r.value >= low && r.value <= high ? r : null;
-        }
-        synchronized void clear() { values = Collections.emptyMap(); }
-    }
     private L6CanSignals() { }
 }

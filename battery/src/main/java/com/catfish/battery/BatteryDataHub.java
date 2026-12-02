@@ -86,7 +86,6 @@ final class BatteryDataHub {
         if (VehicleProfile.usesE245Protocols()) soh.start();
         // the BMS's energy left and usable window from EVCC (when enabled) or CAN (canspi, subscribe-only)
         energy = new PackEnergy(dir, gearSupplier,
-                SohRecorder::fetchEnergySnapshot,
                 () -> cellsFrom.read().soc);
         if (VehicleProfile.usesE245Protocols()) energy.start();
     }
@@ -129,8 +128,10 @@ final class BatteryDataHub {
 
     /** Stop old subscriptions before changing the protocol, retaining the service/activity reference count. */
     static synchronized boolean selectVehicle(Context context, String name) {
-        VehicleProfile.Route target = VehicleProfile.routeFor(VehicleProfile.detectedModel(), VehicleProfile.modelOf(name));
-        return changeProfile(context, target, () -> VehicleProfile.save(context, name));
+        VehicleProfile.Model choice = VehicleProfile.modelOf(name);
+        VehicleProfile.Route target = VehicleProfile.routeFor(VehicleProfile.detectedModel(), choice);
+        return changeProfile(context, target, choice == null ? VehicleProfile.detectedModel() : choice,
+                () -> VehicleProfile.save(context, name));
     }
 
     static void observeEvccModel(Context app, String value) {
@@ -147,11 +148,16 @@ final class BatteryDataHub {
         VehicleProfile.Identification found = VehicleProfile.identify(android.os.Build.MODEL, android.os.Build.PRODUCT, value);
         if (!VehicleProfile.acceptsIdentity(found)) return;
         VehicleProfile.Route target = VehicleProfile.routeFor(found.model, VehicleProfile.manualChoice(), found.familyNameOnly);
-        changeProfile(app, target, () -> VehicleProfile.applyIdentity(found));
+        changeProfile(app, target, VehicleProfile.manualChoice() == null ? found.model : VehicleProfile.manualChoice(),
+                () -> VehicleProfile.applyIdentity(found));
     }
 
-    private static boolean changeProfile(Context app, VehicleProfile.Route target, Runnable apply) {
-        boolean changed = target != VehicleProfile.route();
+    static boolean needsChannelRestart(VehicleProfile.Route target, VehicleProfile.Model model) {
+        return target != VehicleProfile.route() || model != VehicleProfile.model();
+    }
+
+    private static boolean changeProfile(Context app, VehicleProfile.Route target, VehicleProfile.Model model, Runnable apply) {
+        boolean changed = needsChannelRestart(target, model);
         if (changed && users > 0) stopChannels();
         apply.run();
         if (changed && users > 0) startChannels(app.getApplicationContext());

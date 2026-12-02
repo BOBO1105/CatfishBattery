@@ -5,7 +5,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Which Geely the app runs on, from ro.build.product (Build.PRODUCT): e245 = EX5, p145 = EX5 EM-i / Starray,
+ * Which Geely the app runs on, from ro.product.name (Build.PRODUCT): e245 = EX5, p145 = EX5 EM-i / Starray,
  * e22 or p22 = EX2. The code must stand alone between non-alphanumerics ("antora1000_e245_plus_car"), so a number
  * that merely contains it does not match. Null = not a supported Geely (an emulator, another device).
  * Do not use ro.product.model or the APVP config folder name: this EX5 (e245) ships its APVP table as p145_j1.

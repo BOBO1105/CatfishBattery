@@ -43,14 +43,14 @@ public class L6CanFallbackTest {
     private static CanSpiDecoder.Snapshot snapshot(long at, CanSpiDecoder.Frame... frames) {
         return new CanSpiDecoder.Snapshot(at, java.util.Arrays.asList(frames));
     }
-    private static L6CanSignals.Cache cache(long at, CanSpiDecoder.Frame... frames) {
-        L6CanSignals.Cache c = new L6CanSignals.Cache();
+    private static NativeCanSignals.Cache cache(long at, CanSpiDecoder.Frame... frames) {
+        NativeCanSignals.Cache c = new NativeCanSignals.Cache(L6CanSignals.ENTRIES);
         assertTrue(c.accept(snapshot(at, frames), at)); return c;
     }
 
     @Test public void climateSignalsKeepTheirOwnUnitsAndNeverMasqueradeAsCompleteThermalLoads() {
         long now = System.currentTimeMillis();
-        L6CanSignals.Cache c = cache(now, frame(1, 0x1c3, 64, 10, 11, 185), frame(2, 0x341, 8, 2, 11, 12));
+        NativeCanSignals.Cache c = cache(now, frame(1, 0x1c3, 64, 10, 11, 185), frame(2, 0x341, 8, 2, 11, 12));
         assertEquals(185, c.reading(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046, now).value, 0);
         assertEquals(1200, c.reading(CapiHybridSignals.BATTERY_CLIMATE_POWER_W, 0, 204600, now).value, 0);
         assertTrue(c.reading(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046, now).source.contains("bus1 0x1c3 ClimaPwrCns"));
@@ -61,7 +61,7 @@ public class L6CanFallbackTest {
 
     @Test public void zeroIsAvailableButAllOnesWrongBusAndTruncationAreNot() {
         long now = System.currentTimeMillis();
-        L6CanSignals.Cache c = cache(now, frame(2, 0x341, 8, 2, 11, 0));
+        NativeCanSignals.Cache c = cache(now, frame(2, 0x341, 8, 2, 11, 0));
         assertEquals(0, c.reading(CapiHybridSignals.BATTERY_CLIMATE_POWER_W, 0, 204600, now).value, 0);
         assertFalse(c.accept(snapshot(now + 1, frame(2, 0x341, 8, 2, 11, 2047)), now + 1));
         assertNull(c.reading(CapiHybridSignals.BATTERY_CLIMATE_POWER_W, 0, 204600, now + 1));
@@ -72,8 +72,8 @@ public class L6CanFallbackTest {
     @Test public void replacementExpiryDisconnectReplayAndOldPacketsRemoveValues() {
         long now = System.currentTimeMillis();
         CanSpiDecoder.Frame f = frame(1, 0x1c3, 64, 10, 11, 185);
-        L6CanSignals.Cache c = cache(now, f);
-        assertNull(c.reading(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046, now + L6CanSignals.FRESH_MS + 1));
+        NativeCanSignals.Cache c = cache(now, f);
+        assertNull(c.reading(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046, now + NativeCanSignals.FRESH_MS + 1));
         assertFalse(c.accept(snapshot(now, f), now + 1));
         assertNull(c.reading(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046, now + 1));
         assertTrue(c.accept(snapshot(now + 2, f), now + 2));
@@ -83,7 +83,7 @@ public class L6CanFallbackTest {
         assertTrue(c.accept(snapshot(now + 40_001, f), now + 40_001));
         assertFalse(c.accept(null, now + 40_002));
         // A retained packet must not get another full lifetime just because a new subscriber received it.
-        L6CanSignals.Cache delayed = new L6CanSignals.Cache();
+        NativeCanSignals.Cache delayed = new NativeCanSignals.Cache(L6CanSignals.ENTRIES);
         assertFalse(delayed.accept(snapshot(now - 10_000, f), now));
         assertTrue(delayed.accept(snapshot(now - 3000, f), now));
         assertNull(delayed.reading(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046, now + 501));
@@ -93,7 +93,7 @@ public class L6CanFallbackTest {
     @Test public void gearAndSpeedAreCanonicalAndMovingParkIsRejected() {
         long now = System.currentTimeMillis() - 100;
         // Current approved DBC: PropulsionCAN 0x4B gear, PrivateInfoCAN 0x20 speed.
-        L6CanSignals.Entry speed = L6CanSignals.ENTRIES.get(ApvpBatteryStream.SPEED_MS);
+        NativeCanSignals.Entry speed = L6CanSignals.ENTRIES.get(ApvpBatteryStream.SPEED_MS);
         assertEquals("m/s", speed.signal.unit);
         NativeCanFallback.sampleForTest(snapshot(now, frame(2, 0x4b, 8, 27, 3, 0)), now);
         assertEquals(4, CarSignals.value(CarSignals.Q.GEAR), 0);
@@ -130,7 +130,7 @@ public class L6CanFallbackTest {
         EvccApiChannel.acceptRecord(new PropertyRecord("", sel, Source.CAN, d, v, Status.OK, "", Collections.emptyList()), now);
         assertEquals(185, EvccApiChannel.scalar(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046), 0);
         assertNull(EvccApiChannel.scalar(VehicleBatteryReader.CABIN_THERM_W, 0, 40000));
-        assertNull(CapiHybridSignals.P145_CAN_REFERENCES.get("ClimaPwrCns"));
+        assertEquals(reference, CapiHybridSignals.P145_CAN_REFERENCES.get("ClimaPwrCns"));
         EvccApiChannel.resetForTest();
         EvccApiChannel.setModeForTest(EvccApiChannel.Mode.EVCC, EvccApiChannel.State.CONNECTED);
         PropertyDescriptor wrong = new PropertyDescriptor(Source.CAN, 1942771609, "", Collections.singletonList(reference), "",
@@ -169,7 +169,7 @@ public class L6CanFallbackTest {
         NativeCanFallback.sampleForTest(snapshot(now, left, room), now);
         assertEquals(18000, NativeCanFallback.energy(now).usableWh(), 0);
         assertNotNull(PackEnergy.nativeLatest());
-        assertNull(NativeCanFallback.energy(now + L6CanSignals.FRESH_MS + 1));
+        assertNull(NativeCanFallback.energy(now + NativeCanSignals.FRESH_MS + 1));
         NativeCanFallback.sampleForTest(snapshot(now + 1, left), now + 1);
         assertNull(NativeCanFallback.energy(now + 1));
         NativeCanFallback.sampleForTest(snapshot(now + 2, room), now + 2);

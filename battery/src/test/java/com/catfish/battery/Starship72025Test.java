@@ -73,7 +73,7 @@ public class Starship72025Test {
         assertEquals(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("P145-A1", "IHU039G", null));
         assertEquals(VehicleProfile.Model.EX5_EMI, VehicleProfile.detectModel("Geely EX5", "antora1000_p145", null));
         assertEquals(VehicleProfile.Model.GALAXY_L6_EMI, VehicleProfile.detectModel("FS12-A1", "", null));
-        assertNull(VehiclePlatform.of("IHU039G")); // ro.product.name is not evidence of Build.PRODUCT
+        assertNull(VehiclePlatform.of("IHU039G")); // generic product does not identify a vehicle platform
         assertEquals("银河星舰 7（25 款）", VehicleProfile.displayTitle(VehicleProfile.model(), "P145", "", true));
         assertTrue(VehicleProfile.readsCapiHybridTelemetry());
         assertTrue(VehicleProfile.hasApvpHybridFuelReadings());
@@ -84,7 +84,7 @@ public class Starship72025Test {
         assertFalse(VehicleProfile.thermalPowerNotReported());
         assertFalse(VehicleProfile.zeroFuelPairIsUnreported());
         assertFalse(VehicleProfile.becmSohReadable());
-        assertFalse(VehicleProfile.hasNativeCanStream());
+        assertTrue(VehicleProfile.hasNativeCanStream());
         assertTrue(VehicleProfile.showsPackSchematic());
         assertTrue(VehicleProfile.showsCellsView());
         assertEquals("CNY", BatterySettings.defaultCurrency);
@@ -208,7 +208,7 @@ public class Starship72025Test {
         assertEquals(3.327, scalar(ApvpBatteryStream.CELL_U_MAX), 1e-6);
     }
 
-    @Test public void nativeFallbackResolvesFuelByNameWithoutGuessingIdsOrOpeningRawCan() {
+    @Test public void nativeApvpResolvesFuelByNameWithoutGuessingIds() {
         Map<String, Integer> table = Map.of("TotDstToEmptyDstToEmpty", 401,
                 "DstToEmptyIndcdDstToEmpty", 402, "PercOfFuLvlIndcn", 403,
                 "FuLvlIndcdFuLvlValFromFuTbl", 404, "DispHvBattLvlOfChrg", 405,

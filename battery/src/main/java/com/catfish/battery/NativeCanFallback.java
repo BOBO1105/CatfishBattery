@@ -10,7 +10,9 @@ import java.util.function.Supplier;
  */
 final class NativeCanFallback implements AutoCloseable {
     private static volatile NativeCanFallback active;
-    private final L6CanSignals.Cache cache = new L6CanSignals.Cache();
+    private final NativeCanSignals.Cache cache;
+    private final VehicleProfile.Model model = VehicleProfile.model();
+    private final VehicleProfile.Route route = VehicleProfile.route();
     private final Supplier<CanSpiDecoder.Snapshot> fetch;
     private ScheduledExecutorService worker;
     private boolean closed;
@@ -19,8 +21,15 @@ final class NativeCanFallback implements AutoCloseable {
 
     NativeCanFallback(String product, String buildId, Supplier<CanSpiDecoder.Snapshot> fetch) {
         this.fetch = fetch;
+        cache = new NativeCanSignals.Cache(entries());
+        NativeCanFallback previous = active;
+        if (previous != null) previous.close();
         active = this;
-        if (!L6CanSignals.supportsFirmware(product, buildId)) {
+        PackEnergy.clearNative();
+        boolean verified = VehicleProfile.usesE245CanLayout()
+                || (VehicleProfile.usesL6CanLayout() && L6CanSignals.supportsFirmware(product, buildId))
+                || (VehicleProfile.usesP145CanLayout() && P145CanSignals.supportsFirmware(product, buildId));
+        if (!verified) {
             reason = "CAN firmware not verified";
             return;
         }
@@ -30,37 +39,50 @@ final class NativeCanFallback implements AutoCloseable {
         worker.scheduleWithFixedDelay(this::poll, 0, 1, TimeUnit.SECONDS);
     }
 
+    private static java.util.Map<Integer, NativeCanSignals.Entry> entries() {
+        if (VehicleProfile.usesL6CanLayout()) return L6CanSignals.ENTRIES;
+        if (VehicleProfile.usesP145CanLayout()) return P145CanSignals.ENTRIES;
+        return VehicleProfile.usesE245CanLayout() ? E245CanSignals.entries(VehicleProfile.totDistanceInZcu2Frame3F())
+                : java.util.Collections.emptyMap();
+    }
+
+    private boolean matchesProfile() { return model == VehicleProfile.model() && route == VehicleProfile.route(); }
+
     private void poll() {
         CanSpiDecoder.Snapshot snapshot;
         try { snapshot = fetch.get(); }
         catch (RuntimeException e) { snapshot = null; }
         synchronized (this) {
-            if (closed) return; // A retired model/session cannot publish a late response.
+            if (closed || active != this || !matchesProfile()) return; // A retired session cannot publish late data.
             long now = System.currentTimeMillis();
             boolean valid = cache.accept(snapshot, now);
             receivedAt = valid ? Math.min(now, snapshot.timestampMs) : 0;
             reason = valid ? "CAN receiving" : "CAN no fresh data";
+            PackEnergy.acceptNative(valid ? snapshot : null, now);
         }
     }
 
-    static L6CanSignals.Reading reading(int key, double low, double high) {
+    static NativeCanSignals.Reading reading(int key, double low, double high) {
         NativeCanFallback owner = active;
-        return owner == null || !VehicleProfile.usesL6CanLayout() ? null
-                : owner.cache.reading(key, low, high, System.currentTimeMillis());
+        if (owner == null || !owner.matchesProfile()) return null;
+        NativeCanSignals.Reading r = owner.cache.reading(key, low, high, System.currentTimeMillis());
+        if (r == null && key == EvccApiChannel.CAN_ODOMETER_HIRES && VehicleProfile.usesE245CanLayout())
+            r = owner.cache.reading(E245CanSignals.ODOMETER_BACKUP, low, high, System.currentTimeMillis());
+        return r;
     }
 
     static Double scalar(int key, double low, double high) {
-        L6CanSignals.Reading r = reading(key, low, high);
+        NativeCanSignals.Reading r = reading(key, low, high);
         return r == null ? null : r.value;
     }
 
     static PackEnergy.Reading energy(long now) {
         NativeCanFallback owner = active;
-        if (owner == null || !VehicleProfile.usesL6CanLayout()) return null;
+        if (owner == null || !owner.matchesProfile()) return null;
         synchronized (owner.cache) {
-            L6CanSignals.Reading left = owner.cache.reading(EvccApiChannel.CAN_ENERGY_LEFT, 0, 163800, now);
-            L6CanSignals.Reading room = owner.cache.reading(EvccApiChannel.CAN_ROOM_WH, 0, 163800, now);
-            L6CanSignals.Reading soh = owner.cache.reading(EvccApiChannel.CAN_SOH_PCT, .1, 100, now);
+            NativeCanSignals.Reading left = owner.cache.reading(EvccApiChannel.CAN_ENERGY_LEFT, 0, 163800, now);
+            NativeCanSignals.Reading room = owner.cache.reading(EvccApiChannel.CAN_ROOM_WH, 0, 163800, now);
+            NativeCanSignals.Reading soh = owner.cache.reading(EvccApiChannel.CAN_SOH_PCT, .1, 100, now);
             if (left == null || room == null || left.atMs != room.atMs || left.value + room.value < 1000) return null;
             return new PackEnergy.Reading(left.value, room.value, soh == null ? Double.NaN : soh.value, left.atMs);
         }
@@ -68,14 +90,14 @@ final class NativeCanFallback implements AutoCloseable {
 
     static String reason() {
         NativeCanFallback owner = active;
-        if (owner == null) return "CAN awaiting data";
+        if (owner == null || !owner.matchesProfile()) return "CAN awaiting data";
         return owner.receivedAt > 0 && lastUpdatedMs() == 0 ? "CAN no fresh data" : owner.reason;
     }
     static long lastUpdatedMs() {
         NativeCanFallback owner = active;
-        if (owner == null || !VehicleProfile.usesL6CanLayout()) return 0;
+        if (owner == null || !owner.matchesProfile()) return 0;
         long at = owner.receivedAt, age = System.currentTimeMillis() - at;
-        return at > 0 && age >= 0 && age <= L6CanSignals.FRESH_MS ? at : 0;
+        return at > 0 && age >= 0 && age <= NativeCanSignals.FRESH_MS ? at : 0;
     }
 
     @Override public synchronized void close() {
@@ -83,15 +105,20 @@ final class NativeCanFallback implements AutoCloseable {
         if (worker != null) worker.shutdownNow();
         cache.clear();
         receivedAt = 0;
-        if (active == this) active = null;
+        if (active == this) { active = null; PackEnergy.clearNative(); }
     }
 
     // Pure-cache integration tests do not create a socket or a worker.
-    private NativeCanFallback() { fetch = null; active = this; }
+    private NativeCanFallback() { fetch = null; cache = new NativeCanSignals.Cache(entries()); active = this; }
     static void sampleForTest(CanSpiDecoder.Snapshot snapshot, long now) {
         NativeCanFallback owner = active;
-        if (owner == null) owner = new NativeCanFallback();
-        owner.receivedAt = owner.cache.accept(snapshot, now) ? Math.min(now, snapshot.timestampMs) : 0;
+        if (owner == null || !owner.matchesProfile()) {
+            if (owner != null) owner.close();
+            owner = new NativeCanFallback();
+        }
+        boolean valid = owner.cache.accept(snapshot, now);
+        owner.receivedAt = valid ? Math.min(now, snapshot.timestampMs) : 0;
+        PackEnergy.acceptNative(valid ? snapshot : null, now);
     }
     static void resetForTest() { NativeCanFallback owner = active; if (owner != null) owner.close(); }
 }

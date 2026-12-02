@@ -125,17 +125,18 @@ final class CarSignals {
         }
         // Native CAN is independent of EVCC. Resolve its own identities and units; never feed E245 raw positions.
         Value nativeCan = nativeCan(q);
-        if (nativeCan.known()) return nativeCan;
+        if (VehicleProfile.readsCapiHybridTelemetry() && nativeCan.known()) return nativeCan;
         for (Source s : sources(q)) {
             double v;
             try { v = s.read.getAsDouble(); } catch (RuntimeException e) { v = Double.NaN; }
             if (Double.isFinite(v)) return new Value(v, s.name);
         }
-        return Value.NONE;
+        return nativeCan;
     }
 
     private static Value nativeCan(Q q) {
-        if (!VehicleProfile.usesL6CanLayout()) return Value.NONE;
+        if (!VehicleProfile.hasNativeCanStream()) return Value.NONE;
+        if (VehicleProfile.usesE245CanLayout() && q == Q.ENERGY_LEFT) return Value.NONE; // keep paired BMS window guard
         int key;
         switch (q) {
             case SOC_BMS: key = VehicleBatteryReader.SOC_APVP; break;
@@ -146,12 +147,14 @@ final class CarSignals {
             case ENERGY_LEFT: key = EvccApiChannel.CAN_ENERGY_LEFT; break;
             case RANGE_MODE: key = ApvpBatteryStream.RANGE_MODE; break;
             case FULL_RANGE: key = ApvpBatteryStream.FULL_RANGE; break;
+            case RANGE_RATED: key = ApvpBatteryStream.RATED_REMAIN; break;
             default: return Value.NONE;
         }
-        L6CanSignals.Reading r = NativeCanFallback.reading(key, -1e9, 1e9);
+        NativeCanSignals.Reading r = NativeCanFallback.reading(key, -1e9, 1e9);
         if (r == null && q == Q.ODOMETER) r = NativeCanFallback.reading(EvccApiChannel.CAN_ODOMETER, 0, 2_000_000);
         if (r == null) return Value.NONE;
-        return new Value(q == Q.SPEED ? Math.abs(kmh(r.value)) : r.value, r.source);
+        double v = q == Q.SPEED ? Math.abs(kmh(r.value)) : q == Q.RANGE_RATED ? givenRange(r.value) : r.value;
+        return Double.isFinite(v) ? new Value(v, r.source) : Value.NONE;
     }
 
     private static Value lynk08(Q q) {

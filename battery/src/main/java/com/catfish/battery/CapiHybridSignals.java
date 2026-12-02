@@ -86,8 +86,7 @@ final class CapiHybridSignals {
     private static Map<String, String> p145CanReferences() {
         // All 54 retained references were independently matched against the 2025 P145 export.
         Map<String, String> refs = new LinkedHashMap<>(CAN_REFERENCES);
-        refs.remove("ClimaPwrCns");
-        refs.remove("HvBattClimaPwr");
+        // P145's two 2.5.0 OEM catalogs and both real-car exports contain these separate climate signals too.
         refs.remove("DischrgPwrExceedFlt"); // absent from this car, not a reported zero
         refs.put("DstToEmptyIndcdDstToEmpty", "can:bus1:0x2a62e452/0");
         refs.put("TotDstToEmptyDstToEmpty", "can:bus1:0x7c314ca2/0");

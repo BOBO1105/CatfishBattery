@@ -310,7 +310,11 @@ final class SohRecorder {
     /** HvBattEgyCdn from one canspi snapshot on 127.0.0.1:{port}; NaN when the broker or the frame is unavailable. */
     static double fetchEgyCdn(int port, int timeoutMs) {
         CanSpiDecoder.Snapshot snapshot = fetchSnapshot(port, timeoutMs, CONNECT);
-        return snapshot == null ? Double.NaN : CanSpiDecoder.HV_BATT_EGY_CDN.value(snapshot);
+        long now = System.currentTimeMillis();
+        if (snapshot == null || snapshot.timestampMs <= 0 || snapshot.timestampMs > now + 1000
+                || now - snapshot.timestampMs > NativeCanSignals.FRESH_MS) return Double.NaN;
+        double value = CanSpiDecoder.HV_BATT_EGY_CDN.value(snapshot);
+        return value > 0 && value <= 100 ? value : Double.NaN;
     }
 
     /**
@@ -412,19 +416,9 @@ final class SohRecorder {
         return "status: " + status + " floatValues: [" + km + "]";
     }
 
-    /** One canspi snapshot for PackEnergy, under its own client id. */
-    static CanSpiDecoder.Snapshot fetchEnergySnapshot() {
-        if (!VehicleProfile.usesE245CanLayout()) return null;
-        return fetchSnapshot(BROKER_PORT, 3000, CONNECT_ENERGY);
-    }
-
     static double fetchEgyCdn() {
-        if (VehicleProfile.usesL6CanLayout()) {
-            Double value = NativeCanFallback.scalar(EvccApiChannel.CAN_SOH_PCT, .1, 100);
-            return value == null ? Double.NaN : value;
-        }
-        if (!VehicleProfile.usesE245CanLayout()) return Double.NaN;
-        return fetchEgyCdn(BROKER_PORT, 3000);
+        Double value = NativeCanFallback.scalar(EvccApiChannel.CAN_SOH_PCT, .1, 100);
+        return value == null ? Double.NaN : value;
     }
 
     private static InetAddress ipv4Loopback() {

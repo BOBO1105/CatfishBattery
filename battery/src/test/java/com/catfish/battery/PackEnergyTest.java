@@ -24,7 +24,7 @@ public class PackEnergyTest {
         if (f286 != null) frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x286, hex(f286)));
         if (f298 != null) frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x298, hex(f298)));
         if (f293 != null) frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x293, hex(f293)));
-        return new CanSpiDecoder.Snapshot(0, frames);
+        return new CanSpiDecoder.Snapshot(1000, frames);
     }
 
     @Test public void decodesTheGalaxyE5Frames() {

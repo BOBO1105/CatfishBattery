@@ -146,6 +146,8 @@ public class SohRecorderTest {
         byte[] record = {0x55, 0x22, (byte) 0x93, (byte) 0x88, 0, 0, 0, 0, 0, 0, 0, (byte) 0xC1};
         byte[] payload = new byte[10 + record.length];
         payload[9] = (byte) record.length;
+        long timestamp = System.currentTimeMillis();
+        for (int i = 7; i >= 0; i--) { payload[i] = (byte) timestamp; timestamp >>>= 8; }
         System.arraycopy(record, 0, payload, 10, record.length);
         try (ServerSocket server = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
             ByteArrayOutputStream clientBytes = new ByteArrayOutputStream();
