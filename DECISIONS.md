@@ -494,3 +494,13 @@ Owner: replace every worked-out figure that the car gives more precisely, keep t
 - **读取通道**：车机没有 VHAL gRPC（40004）和 APVP gRPC（40005），App 的属性读取依赖 EVCC 开放 API（未授权时由新的授权弹窗引导）；canspi（1883）可用，BMS 剩余/可用电量、SOH、SOC 窗口、0.1 km 里程照常读取。
 - **与星舰 7 共用的混动处理**：纯电续航取 `SENSOR_TYPE_ENDURANCE_MILEAGE_EV`（`RANGE_REMAINING` 为综合），发动机拆分、发电机 + 驱动电机，0x3F 里程帧，热管理功率不显示（空调开启的 67 份日志中仍为 0），表显 SOC 直接取 BMS SOC（25 组配对值均为四舍五入关系，CAN SOC 窗口 1–100 % 不用于换算）。
 - 12 V `BattSocRaw` 在 DX11-A1 上是真实值，照常显示。两种电池包：104 Ah 与 70.6 Ah（`INFO_EV_BATTERY_CAPACITY` 约 40 / 29 kWh），18 个温感。
+
+## 2026-12-02 · 1.9.7 GEEA 3.0 混动的 EVCC 属性与 0.1 km 里程
+
+在 26 款领克 08（DX11-A1，127.0.0.1:5565）上装好 1.9.6 并以"只读"授权 EVCC 后核对数据页：
+
+- **混动属性全丢**：1.9.6 为星舰 7 / 26 款领克 08 新增的 EVCC 订阅（纯电/燃油续航、油量、发动机转速、驱动电机）订阅成功，但 EVCC 返回的值按"选择器 / 名称 / ID → 内部字段"对照表找不到归属而被丢弃——对照表只由原 E245 绑定建立。现把这组绑定一并登记，并修正找不到选择器时的兜底（原先会对这组字段空指针）。
+- **里程只有 1 km 精度**：EVCC 模式下，EVCC 自己的 CAN 源未开启时，EVCC 的 VHAL 整公里值排在了 App 自己 canspi 解出的 0.1 km 之前（与 1.9.2 的本意相反，银河 E5 在 EVCC 模式下同样受影响）。顺序改为：EVCC CAN 0.1 km → App canspi 0.1 km → EVCC 整公里。
+- **不依赖 EVCC 的 CAN**：这台车的 EVCC CAN 源当前未开启。App 自己按车机 DBC 解 canspi，实测与 DBC 一致：412 V、BMS SOC 63.7 %、单体 3.317–3.321 V、剩余 16.78 / 可充入 9.50 kWh、SOH 96.5 %、SOC 窗口 3–100 %、容量 70.6 Ah、里程 0x3F 与 0x3C0 均为 12883.7 km。
+- 重启后这台车的 VHAL / APVP gRPC（40004 / 40005）在监听，内置通道可用；E245 的厂商 VHAL ID 在 DX11-A1 上均不存在，内置回退不会读错属性。
+- 这台车不允许从 ADB 安装（`verifier_verify_adb_installs` 被系统锁定为 1，`verifier_default_response` = -1），只能经 EVCC 商店安装。

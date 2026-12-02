@@ -147,6 +147,44 @@ public class EvccApiChannelTest {
     }
 
     @Test
+    public void aGeea3HybridKeepsTheValuesOfItsHybridBindings() {
+        // 1.9.6 subscribed these on the 2026 Lynk 08 / Starship 7 but dropped every value for want of a key
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08_2026);
+        EvccApiChannel.setModeForTest(EvccApiChannel.Mode.EVCC, EvccApiChannel.State.CONNECTED);
+        long now = System.currentTimeMillis();
+        EvccApiChannel.acceptRecord(rec(PropertySelector.byName("SENSOR_TYPE_ENDURANCE_MILEAGE_EV"), Source.VHAL,
+                "SENSOR_TYPE_ENDURANCE_MILEAGE_EV", numVal(ValueType.DOUBLE, 111.0, null, null, null, true, Status.AVAILABLE), Status.OK), now);
+        EvccApiChannel.acceptRecord(rec(PropertySelector.byName("TYPE_FUEL_PERCENTAGE"), Source.VHAL,
+                "TYPE_FUEL_PERCENTAGE", numVal(ValueType.LONG, null, 16L, null, null, true, Status.AVAILABLE), Status.OK), now);
+        EvccApiChannel.acceptRecord(rec(PropertySelector.byName("EngNSafeEngN"), Source.APVP,
+                "EngNSafeEngN", numVal(ValueType.DOUBLE, 1450.0, null, null, null, true, Status.AVAILABLE), Status.OK), now);
+        EvccApiChannel.acceptRecord(rec(PropertySelector.byName("WhlMotSysUdc"), Source.APVP,
+                "WhlMotSysUdc", numVal(ValueType.DOUBLE, 410.5, null, null, null, true, Status.AVAILABLE), Status.OK), now);
+        assertEquals(111.0, EvccApiChannel.reading(VehicleBatteryReader.EV_RANGE_KM, 0, 1500).value, 0);
+        assertEquals(16.0, EvccApiChannel.reading(VehicleBatteryReader.FUEL_PERCENT, 0, 100).value, 0);
+        assertEquals(1450.0, EvccApiChannel.reading(ApvpBatteryStream.DX11_ENGINE_RPM, 0, 10000).value, 0);
+        assertEquals(410.5, EvccApiChannel.reading(ApvpBatteryStream.WHL_MOT_V, 0, 1000).value, 0);
+        // a Galaxy E5 never subscribes them, nor reads them
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        assertEquals(null, EvccApiChannel.reading(VehicleBatteryReader.EV_RANGE_KM, 0, 1500));
+    }
+
+    @Test
+    public void evccsWholeKmOdometerDoesNotHideTheAppsOwnTenthFromCan() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08_2026);
+        EvccApiChannel.setModeForTest(EvccApiChannel.Mode.EVCC, EvccApiChannel.State.CONNECTED);
+        long now = System.currentTimeMillis();
+        EvccApiChannel.acceptRecord(rec(PropertySelector.byId(CarSignals.PERF_ODOMETER), Source.VHAL,
+                "PERF_ODOMETER", numVal(ValueType.DOUBLE, 12883.0, null, null, null, true, Status.AVAILABLE), Status.OK), now);
+        assertEquals(12883.0, CarSignals.get(CarSignals.Q.ODOMETER).v, 0); // EVCC's CAN off, no canspi reading yet
+        PackEnergy.setHiResOdometerForTest(12883.7, now);
+        CarSignals.Value odo = CarSignals.get(CarSignals.Q.ODOMETER);
+        assertEquals(12883.7, odo.v, 1e-9);
+        assertTrue(odo.source.contains("0.1 km"));
+        PackEnergy.setHiResOdometerForTest(Double.NaN, 0);
+    }
+
+    @Test
     public void isUsableAcceptsOkRecordWithAvailableInitializedValue() {
         // Matches EVCC's EvccApiPropertyRuntime: record.status=OK, value.status=AVAILABLE, initialized=true
         PropertyRecord ok = rec(PropertySelector.byName("HvBattSoc"), Source.APVP, "HvBattSoc",

@@ -450,11 +450,20 @@ final class EvccApiChannel {
     private static volatile List<PropertySelector> activeSelectors = Collections.emptyList();
 
     static {
-        for (Binding b : BINDINGS) {
+        // the hybrid bindings too (1.9.6 left them out: their values arrived and were dropped for want of a key)
+        List<Binding> all = new ArrayList<>(BINDINGS);
+        all.addAll(HYBRID_BINDINGS);
+        for (Binding b : all) {
             for (PropertySelector s : b.canSelectors) indexSelector(s, b.key);
             for (PropertySelector s : b.selectors) indexSelector(s, b.key);
             for (PropertySelector s : b.geelySelectors) indexSelector(s, b.key);
         }
+    }
+
+    /** The binding of an internal key, the hybrid ones included. */
+    private static Binding bindingFor(int key) {
+        Binding b = BINDING_BY_KEY.get(key);
+        return b != null ? b : HYBRID_BY_KEY.get(key);
     }
 
     private static void indexSelector(PropertySelector s, int key) {
@@ -1501,7 +1510,9 @@ final class EvccApiChannel {
         }
 
         // Store scalar reading
-        PropertySelector slot = sel != null ? sel : BINDING_BY_KEY.get(key).selectors.get(0);
+        Binding owner = bindingFor(key);
+        if (sel == null && owner == null) return;
+        PropertySelector slot = sel != null ? sel : owner.selectors.get(0);
         BY_SELECTOR.put(slot, new Reading(num, resolvedSrc, propName, now));
         DIAG_BY_KEY.put(key, new PropDiag(Status.AVAILABLE, resolvedSrc, propName, ""));
         lastDataAtMs = now;

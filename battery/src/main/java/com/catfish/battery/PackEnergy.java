@@ -118,6 +118,9 @@ final class PackEnergy {
     /** Test hook. */
     static void setLatest(Reading r) { latest = r; }
 
+    /** Test hook: the canspi 0.1 km odometer as just read. */
+    static void setHiResOdometerForTest(double km, long at) { odometerHiKm = km; odometerHiAt = at; }
+
     /** The three BMS signals from one snapshot; null unless both energies are present and valid. */
     static Reading decode(CanSpiDecoder.Snapshot snapshot, long now) {
         if (snapshot == null) return null;

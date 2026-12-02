@@ -232,6 +232,9 @@ final class CarSignals {
             case ODOMETER: {
                 EvccApiChannel.Reading hi = EvccApiChannel.reading(EvccApiChannel.CAN_ODOMETER_HIRES, 1, 2_000_000);
                 if (hi != null) return new Value(Math.floor(hi.value * 10 + 1e-6) / 10, hi.displaySource());
+                // EVCC's own CAN source off: the app's canspi 0.1 km before EVCC's whole-km values (1.9.2's intent)
+                double own = PackEnergy.odometerHiResKm(System.currentTimeMillis());
+                if (Double.isFinite(own)) return new Value(own, "CAN TotDstTrvld / BkpOfDstTrvldHiResl (0.1 km)");
                 EvccApiChannel.Reading o = EvccApiChannel.reading(PERF_ODOMETER, 0, 2_000_000);
                 if (o != null) return new Value(Math.floor(o.value), o.displaySource());
                 o = EvccApiChannel.reading(EvccApiChannel.CAN_ODOMETER, 1, 2_000_000);
