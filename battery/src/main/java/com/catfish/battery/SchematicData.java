@@ -13,7 +13,7 @@ final class SchematicData {
     final boolean hvOn, dcOn, plugged, dcPlug, charging, streamLive;
     final String soc, soh, packPower, range, packVA, loadsTitle, dcState, dcHigh, dcLow, dcInPower, dcOutPower, dcEfficiency,
             dcInVA, dcOutVA, lvVoltNote,
-            lvSoc, lvSocNote, lvVoltage, lvState, chargePower, chargeNote,
+            lvSoc, lvVoltage, lvState, chargePower, chargeNote,
             kicker, powerLine, chargeTitle, chargeEta, socTarget, chargeAdded, inletName, inletValue;
     final int inlet;
     final double socProgress, socShare, dcdcPowerW, chargerPowerW;
@@ -25,6 +25,9 @@ final class SchematicData {
     final double cabinTempC, ambientTempC;
     final String driveModeBadge, safetyLabel;
     final boolean hasHybridEnv;
+    /** Drawn at all: the SOH beside the SOC, the 12 V battery's SOC (with its battery), each range view. */
+    final boolean showSoh = !VehicleProfile.bmsDetailNotReported(), showLvSoc = !VehicleProfile.lvSocNotReported();
+    final boolean[] rangeShown = {true,true,true};
     // swipe card pages: range and energy, pack power, extremes ("--" / NaN / 0 when unknown)
     final String rangeKm, energyLeft, packKwText, powerState, highCellV;
     /** The range card's three views (RANGE_RATED_VIEW, RANGE_DYNAMIC_VIEW, RANGE_REAL_VIEW): value, the note under it. */
@@ -110,9 +113,7 @@ final class SchematicData {
         }
         double km = number(current,"rangeKm",0,1500);
         JSONObject health = data == null ? null : data.optJSONObject("soh");
-        // the hero has room for a short word only: "n/a" (不上报) where the car sends no SOH at all
-        soh = VehicleProfile.bmsDetailNotReported() ? I18n.t("n/a")
-                : SchematicReadings.soh(number(health,"pct",0,100),health == null ? null : health.optString("source",null));
+        soh = SchematicReadings.soh(number(health,"pct",0,100),health == null ? null : health.optString("source",null));
         sohReading = health != null && "reading".equals(health.optString("state"));
         // the big SOC is the cluster's (the BMS SOC inside the BMS window); the BMS's own SOC goes next to the title
         JSONObject signals = current == null ? null : current.optJSONObject("signals");
@@ -122,7 +123,6 @@ final class SchematicData {
         socShare = Double.isFinite(shownSocVal) ? Math.max(0, Math.min(1, shownSocVal / 100.0)) : Double.NaN;
         dcdcPowerW = Double.isFinite(conv) ? conv : Double.NaN;
         lvSoc = UiFormat.fixed(number(current,"socRaw",0,100),0," %");
-        lvSocNote = I18n.t(VehicleProfile.lvSocNotReported() ? "not reported by the car" : "battery sensor");
         lvSocShare = number(current,"socRaw",0,100) / 100;
         packPower = SchematicReadings.packPower(watts);
         powerIn = into;
@@ -211,6 +211,10 @@ final class SchematicData {
                 number(use,"whPerKm",1,1000),number(use,"km",0,1e7));
         // the real range rests on the energy left: an estimated energy left makes it an estimate too
         if (energyEstimated && rangeValues[RANGE_REAL_VIEW].matches("[0-9]+")) rangeValues[RANGE_REAL_VIEW] = "\u2248 " + rangeValues[RANGE_REAL_VIEW];
+        // a view the car gives nothing for (dynamic while it shows rated) is left out where the pages hide what is
+        // missing; the real range stays, collecting until it has the km
+        if (VehicleProfile.hidesUnavailableReadings())
+            for (int i = 0; i < 2; i++) rangeShown[i] = !UiFormat.MISSING.equals(rangeValues[i]);
         double usable = number(vehicle,"usableWh",1000,300000), whPerKm = number(use,"whPerKm",1,1000);
         rangeFulls(rangeValues,rangeFull,rangeFullNotes,rangeShare,number(vehicle,"ratedKm",1,2000),
                 signalValue(current == null ? null : current.optJSONObject("signals"),"FULL_RANGE",1,2000),number(flow,"targetSoc",1,100),

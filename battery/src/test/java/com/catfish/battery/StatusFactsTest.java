@@ -133,6 +133,12 @@ public class StatusFactsTest {
         assertEquals("2.6 / 2.5", f.hyVal[4]);
         assertEquals("12491 km", f.hyVal[5]);
         assertTrue(f.hyLegendLeft.contains("86.4"));
+        assertTrue(f.hyLegendLeft.contains("47.6"));
         assertTrue(f.hyLegendMid.contains("89%"));
+        assertTrue(!f.hyNote[1].contains("rpm"));     // engine off: no "0 rpm"
+        // the car's dead 0.0 L fuel saving is not shown; a running engine's speed is
+        StatusFacts g = facts(data.replace("\"fuelSavedL\":47.6", "\"fuelSavedL\":0.0").replace("\"engineRpm\":0", "\"engineRpm\":1450"), null);
+        assertTrue(!g.hyLegendLeft.contains("0.0"));
+        assertTrue(g.hyNote[1].contains("1450 rpm"));
     }
 }

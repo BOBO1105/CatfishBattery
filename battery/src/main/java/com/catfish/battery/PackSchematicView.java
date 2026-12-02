@@ -781,10 +781,12 @@ final class PackSchematicView extends View {
         Typeface socFont = palette.night ? LIGHT : BOLD;
         label(canvas,data.soc,hx,HERO_T+82,46,ink(),socFont,Paint.Align.LEFT);
         float sep = hx + 150;
-        round(canvas,sep,HERO_T+44,sep+1.5f,HERO_T+84,0,tone(0x404cc9f0,palette.line),0);
-        label(canvas,"SOH",sep+12,HERO_T+52,12,kicker(),MONO,Paint.Align.LEFT);
-        if (data.sohReading) spinner(canvas,sep+24,HERO_T+70,11);
-        else label(canvas,data.soh,sep+12,HERO_T+82,22,ink(),BOLD,Paint.Align.LEFT);
+        if (data.showSoh) {
+            round(canvas,sep,HERO_T+44,sep+1.5f,HERO_T+84,0,tone(0x404cc9f0,palette.line),0);
+            label(canvas,"SOH",sep+12,HERO_T+52,12,kicker(),MONO,Paint.Align.LEFT);
+            if (data.sohReading) spinner(canvas,sep+24,HERO_T+70,11);
+            else label(canvas,data.soh,sep+12,HERO_T+82,22,ink(),BOLD,Paint.Align.LEFT);
+        }
         label(canvas,data.powerLine,hx,HERO_B-13,15,data.powerIn ? palette.good : tone(NIGHT_ACCENT,ink()),BOLD,Paint.Align.LEFT);
         round(canvas,SPARK_L-12,HERO_T+14,SPARK_L-11,HERO_B-14,0,tone(0x214cc9f0,palette.line),0);
         drawTrend(canvas,flowColor);
@@ -827,8 +829,10 @@ final class PackSchematicView extends View {
         if (!UiFormat.MISSING.equals(data.lvState)) pill(canvas,I18n.t(data.lvState),RIGHT-16,LOW_T+25,lvCharging ? palette.good : muted(),lvCharging);
         // voltage and SOC with where each comes from, and a battery filled to the SOC
         figure(canvas,LV_L+16,I18n.t("Voltage"),data.lvVoltage,data.lvVoltNote,bandInk(data.lvBand,ink()));
-        figure(canvas,LV_L+146,"SOC",data.lvSoc,data.lvSocNote,ink());
-        drawLvBattery(canvas,LV_GLYPH_RIGHT,LV_GLYPH_CY,data.lvSocShare,lvCharging);
+        if (data.showLvSoc) {
+            figure(canvas,LV_L+146,"SOC",data.lvSoc,I18n.t("battery sensor"),ink());
+            drawLvBattery(canvas,LV_GLYPH_RIGHT,LV_GLYPH_CY,data.lvSocShare,lvCharging);
+        }
     }
 
     /** A small label, a figure under it and a note under that: one column of the DC-DC and 12 V cards. */
@@ -916,7 +920,12 @@ final class PackSchematicView extends View {
 
     private int rangeView() {
         if (rangeView == -2) rangeView = getContext().getSharedPreferences("battery_ui",Context.MODE_PRIVATE).getInt(RANGE_VIEW_KEY,-1);
-        return rangeView >= 0 && rangeView < 3 ? rangeView : data.rangeAuto;
+        int view = rangeView >= 0 && rangeView < 3 ? rangeView : data.rangeAuto;
+        if (data.rangeShown[view]) return view;
+        // a view left out (nothing for it now): the car's own, else the first one shown
+        if (data.rangeShown[data.rangeAuto]) return data.rangeAuto;
+        for (int i = 0; i < 3; i++) if (data.rangeShown[i]) return i;
+        return SchematicData.RANGE_REAL_VIEW;
     }
 
     private void pickRangeView(int view) {
@@ -932,9 +941,10 @@ final class PackSchematicView extends View {
         // rated / dynamic / real: tap to switch; the dot marks the one the car itself shows
         float x = r - 16;
         for (int i = 2; i >= 0; i--) {
+            RectF seg = rangeSegments[i];
+            if (!data.rangeShown[i]) { seg.setEmpty(); continue; }
             String name = rangeViewName(i);
             float w = measure(name,12,BOLD) + 18;
-            RectF seg = rangeSegments[i];
             seg.set(x - w,t + 11,x,t + 33);
             boolean on = i == view;
             round(c,seg.left,seg.top,seg.right,seg.bottom,11,on ? (accent & 0xffffff) | tone(0x33000000,0x24000000) : 0,
@@ -987,9 +997,12 @@ final class PackSchematicView extends View {
         }
         // the three views side by side, so a glance compares them without switching
         round(c,l+16,b-27,r-16,b-26,0,tone(0x1a4cc9f0,palette.line),0);
-        float cw = (r - l - 32) / 3f;
-        for (int i = 0; i < 3; i++) {
-            float cx = l + 16 + i * cw;
+        int shownViews = 0;
+        for (boolean on : data.rangeShown) if (on) shownViews++;
+        float cw = (r - l - 32) / Math.max(1, shownViews);
+        for (int i = 0, k = 0; i < 3; i++) {
+            if (!data.rangeShown[i]) continue;
+            float cx = l + 16 + k++ * cw;
             label(c,rangeViewName(i),cx,b-9,12,i == view ? accent : muted(),i == view ? BOLD : NORMAL,Paint.Align.LEFT);
             String v = data.rangeValues[i];
             label(c,v.matches("[\u2248 0-9]+") ? v + " km" : v,cx + measure(rangeViewName(i),12,BOLD) + 8,b-9,13,
@@ -1279,7 +1292,7 @@ final class PackSchematicView extends View {
                     if (pager.page() == 0 && Math.hypot(event.getX()-downX,event.getY()-downY) <= slop) {
                         for (int i = 0; i < rangeSegments.length; i++) {
                             RectF seg = rangeSegments[i];
-                            if (ux >= seg.left - 4 && ux <= seg.right + 4 && uy >= seg.top - 8 && uy <= seg.bottom + 8) {
+                            if (!seg.isEmpty() && ux >= seg.left - 4 && ux <= seg.right + 4 && uy >= seg.top - 8 && uy <= seg.bottom + 8) {
                                 pager.up(fit.designX(downX),event.getEventTime()); // springs back, no page turn
                                 pickRangeView(i);
                                 return true;

@@ -89,6 +89,26 @@ public class HybridDrivingUseTest {
         assertEquals(750, joined.get(0).engineNetWh, 1e-9);
     }
 
+    @Test public void theRangeCardAndHeroLeaveOutWhatTheCarDoesNotGive() throws Exception {
+        String json = "{\"streamConnected\":true,\"rangeKm\":161,\"flow\":{\"rangeMode\":1},\"cells\":[]}";
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        SchematicData dx11 = new SchematicData(new org.json.JSONObject(json));
+        assertTrue(dx11.rangeShown[SchematicData.RANGE_RATED_VIEW]);
+        assertTrue(!dx11.rangeShown[SchematicData.RANGE_DYNAMIC_VIEW]); // not given while the car shows rated
+        assertTrue(dx11.rangeShown[SchematicData.RANGE_REAL_VIEW]);     // collecting: it comes with the km
+        assertTrue(!dx11.showSoh);
+        assertTrue(!dx11.showLvSoc);
+        assertTrue(!VehicleProfile.showsCellsView());
+        assertTrue(!VehicleProfile.showsHealthPage());
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        SchematicData e5 = new SchematicData(new org.json.JSONObject(json));
+        assertTrue(e5.rangeShown[SchematicData.RANGE_DYNAMIC_VIEW]);
+        assertTrue(e5.showSoh);
+        assertTrue(e5.showLvSoc);
+        assertTrue(VehicleProfile.showsCellsView());
+        assertTrue(VehicleProfile.showsHealthPage());
+    }
+
     private static EnergyLedger.Sample s(long ts, double gear, double kmh, double odo, double soc) {
         return new EnergyLedger.Sample(ts, gear, kmh, odo, 0, 0, 0, N, soc, false);
     }

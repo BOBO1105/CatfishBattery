@@ -383,9 +383,21 @@ final class VehicleProfile {
      * The car exposes no BMS detail at all: no cell voltages, pack temperatures, SOH, BMS SOC or window, BMS energy
      * left or room to full. The DX11 (2023 Lynk & Co 08 EM-P) has none of them in its APVP table (VDDM: pack volts,
      * amps, Ah only), its VHAL or a CAN feed (no canspi broker on the head unit; checked on the car, 2026-12-02). The
-     * pages then say "not reported by this car" instead of a "--" that reads as "waiting".
+     * pages leave these out (no SOH figure, no Cells view, no Health page).
      */
     static boolean bmsDetailNotReported() { return usesLynk08Signals(); }
+
+    /**
+     * The pages leave out what the car does not give instead of showing "--" (owner, 2026-12-02, on the Lynk 08: what
+     * cannot be had is not shown at all). A value that comes later (a charge, a fit, a measurement) appears then.
+     */
+    static boolean hidesUnavailableReadings() { return usesLynk08Signals(); }
+
+    /** The Cells view (cell voltages and sensor temperatures) has something to show on this car. */
+    static boolean showsCellsView() { return !bmsDetailNotReported(); }
+
+    /** The Health page (SOH and the BMS's usable energy over time) has something to show on this car. */
+    static boolean showsHealthPage() { return !bmsDetailNotReported(); }
 
     /** The car has no 12 V battery sensor SOC (the DX11 reports the 12 V system voltage only). */
     static boolean lvSocNotReported() { return usesLynk08Signals(); }

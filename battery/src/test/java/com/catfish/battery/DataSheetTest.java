@@ -13,6 +13,11 @@ import org.junit.Test;
 public class DataSheetTest {
     @After public void clean() { VehicleProfile.reset(); PackEnergy.setLatest(null); I18n.setZh(false); }
 
+    private static boolean has(List<DataSheet.Row> rows, String item) {
+        for (DataSheet.Row r : rows) if (r.item.equals(item)) return true;
+        return false;
+    }
+
     private static DataSheet.Row find(List<DataSheet.Row> rows, String item) {
         for (DataSheet.Row r : rows) if (r.item.equals(item)) return r;
         throw new AssertionError("no row " + item);
@@ -83,13 +88,13 @@ public class DataSheetTest {
         assertEquals(UiFormat.MISSING, EnergyPage.tripDistance(new EnergyModel.Trip(1, 2, 323, 321, 0, 0, 0, 0, 0, 0, 0, 0)));
         assertEquals("read current", find(rows, "Pack current").source);
         assertEquals("Positive = out of the pack", find(rows, "Pack current").how);
-        assertEquals(UiFormat.MISSING, find(rows, "Usable energy").value); // not measured on drives yet
-        assertEquals("Not reported by this car", find(rows, "Cells in series").value);
-        assertEquals("", find(rows, "State of health").source);
+        assertTrue(!has(rows, "Usable energy"));   // not measured on drives yet: left out until it is
+        assertTrue(!has(rows, "Cells in series")); // never given by this car: left out
+        assertTrue(!has(rows, "State of health"));
         assertTrue(!DataSheet.csv(rows, "test").contains("0x293"));
     }
 
-    @Test public void aLynk08SaysWhatItNeverReportsAndEstimatesTheEnergyFromDrives() throws Exception {
+    @Test public void aLynk08LeavesOutWhatItNeverGivesAndEstimatesTheEnergyFromDrives() throws Exception {
         VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
         VehicleProfile.observeNominalWh(42_940);
         VehicleProfile.setMeasuredWhPerSoc(395);
@@ -100,15 +105,20 @@ public class DataSheetTest {
                         .put("src", "VHAL PERF_ODOMETER + " + CarSignals.SPEED_INTEGRATED)));
         List<DataSheet.Row> rows = DataSheet.rows(d, true);
         for (String item : new String[] { "BMS SOC", "SOC 窗口", "串数", "最高单体", "最低单体", "单体压差", "温度 最高 / 最低 / 平均",
-                "温度传感器", "健康度 SOH", "可充入电量", "BMS 数据时间", "12 V 蓄电池 SOC" })
-            assertEquals(item, "本车不上报", find(rows, item).value);
+                "温度传感器", "健康度 SOH", "可充入电量", "BMS 数据时间", "12 V 蓄电池 SOC", "实测行驶电耗", "真实续航" })
+            assertTrue(item, !has(rows, item));
+        for (DataSheet.Row r : rows) assertTrue(r.item, !UiFormat.MISSING.equals(r.value));
         assertEquals("≈ 26.40 kWh", find(rows, "剩余电量").value);
         assertEquals("行驶实测", find(rows, "剩余电量").source);
         assertEquals("≈ 39.50 kWh", find(rows, "可用总电量").value);
         assertEquals("≈ 92.0 %", find(rows, "可用 / 车机报告容量").value);
         assertEquals("≈ 395 Wh", find(rows, "每 1 % SOC 电量").value);
         assertEquals("73247.4 km", find(rows, "总里程").value);
-        assertTrue(find(rows, "实测行驶电耗").how.contains("发动机工作的路段不计"));
+        // once measured, the driving use shows, counting electric km only
+        List<DataSheet.Row> driven = DataSheet.rows(new JSONObject(d.toString())
+                .put("energyUse", new JSONObject().put("whPerKm", 180).put("km", 40)), true);
+        assertEquals("18.0 kWh/100km", find(driven, "实测行驶电耗").value);
+        assertTrue(find(driven, "实测行驶电耗").how.contains("发动机工作的路段不计"));
         StatusFacts f = StatusFacts.from(d.put("streamConnected", true));
         assertEquals("≈ 39.5 kWh", f.usable);
         assertTrue(f.usableNote.contains("行驶实测"));

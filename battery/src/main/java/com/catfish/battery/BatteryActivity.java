@@ -87,6 +87,11 @@ public final class BatteryActivity extends Activity {
             final String name = PAGES[i];
             tabs[i].setOnClickListener(v -> select(name));
         }
+        // no SOH or BMS energy history on this car: no Health page (the tabs share the bar)
+        if (!VehicleProfile.showsHealthPage()) {
+            tabs[java.util.Arrays.asList(PAGES).indexOf("health")].setVisibility(View.GONE);
+            if ("health".equals(page)) page = "status";
+        }
         show(page);
         if (getIntent() != null && getIntent().getStringExtra("view") != null) showView(getIntent().getStringExtra("view"));
         openRequestedEntry(getIntent());
@@ -212,6 +217,7 @@ public final class BatteryActivity extends Activity {
 
     private void select(String name) {
         if (name.equals(page)) return;
+        if ("health".equals(name) && !VehicleProfile.showsHealthPage()) return;
         if (resumed) setPageVisible(page, false);
         page = name;
         show(name);

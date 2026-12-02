@@ -823,10 +823,17 @@ final class SettingsPage extends FrameLayout {
         // the BMS's own usable window (CAN 0x286 + 0x298) and SOH (0x293): ageing, reserve and temperature included
         PackEnergy.Reading bms = PackEnergy.latest();
         int usable = VehicleProfile.usableWh();
-        String usableText = usable <= 0 ? UiFormat.MISSING : UiFormat.fixed(usable / 1000d, 1, " kWh")
-                + (bms != null && Double.isFinite(bms.sohPct) ? " · SOH " + UiFormat.fixed(bms.sohPct, 1, " %") : "");
-        prow(vehicle, "Usable energy", "From the BMS: energy left + room to full, ageing and temperature included",
-                readOnly(usableText));
+        if (VehicleProfile.bmsDetailNotReported()) {
+            // no BMS window on this car: the drives' energy per SOC point x 100 once measured, else no row at all
+            if (VehicleProfile.whPerSocMeasured())
+                prow(vehicle, "Usable energy", "Energy per 1 % SOC measured on drives × 100 (an estimate)",
+                        readOnly("≈ " + UiFormat.fixed(VehicleProfile.whPerSocFlow() / 10, 1, " kWh")));
+        } else {
+            String usableText = usable <= 0 ? UiFormat.MISSING : UiFormat.fixed(usable / 1000d, 1, " kWh")
+                    + (bms != null && Double.isFinite(bms.sohPct) ? " · SOH " + UiFormat.fixed(bms.sohPct, 1, " %") : "");
+            prow(vehicle, "Usable energy", "From the BMS: energy left + room to full, ageing and temperature included",
+                    readOnly(usableText));
+        }
         // the car has no signal for it: shown only once the estimate rests on enough SOC
         int rated = VehicleProfile.ratedRangeKm();
         if (rated > 0) prow(vehicle, "Rated range", "Estimated from the car's rated remaining range across SOC", readOnly("≈ " + rated + " km"));

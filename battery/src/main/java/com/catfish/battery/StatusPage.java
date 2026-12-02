@@ -57,6 +57,7 @@ final class StatusPage extends FrameLayout {
     private final TextView legendCells, legendSensors;
     private final View cellsSwatches, sensorsSwatches;
     private final View packWrap, legend, schematicPanel;
+    private View capLegend;
     private final PackSchematicView schematic;
     private final FlowOverlayView flow;
     private final CellsView cells;
@@ -99,6 +100,8 @@ final class StatusPage extends FrameLayout {
         tabs.addView(tabCells, margins(wrap(), s.px(23), 0, 0, 0));
         tabSchematic.setOnClickListener(v -> showCells(false, true));
         tabCells.setOnClickListener(v -> showCells(true, true));
+        // no cell voltages or sensor temperatures on this car: no Cells view, so no switch either
+        if (!VehicleProfile.showsCellsView()) tabs.setVisibility(GONE);
         cellCount = badge(context, s.accent);
         sensorCount = badge(context, s.accent);
         cellCount.setContentDescription(I18n.t("Cell voltages collected"));
@@ -152,7 +155,8 @@ final class StatusPage extends FrameLayout {
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3));
         leg.addView(scaleRow(context, legendSensors, sensorsSw),
                 margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3), s.px(18), 0, 0, 0));
-        leg.addView(capacityLegend(context), margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 4.5f), s.px(18), 0, 0, 0));
+        capLegend = capacityLegend(context);
+        leg.addView(capLegend, margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 4.5f), s.px(18), 0, 0, 0));
         leg.setVisibility(VehicleProfile.showsPackSchematic() ? VISIBLE : GONE);
         schem.addView(leg, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(14), 0, 0));
@@ -307,6 +311,14 @@ final class StatusPage extends FrameLayout {
         set(capUsableNote, x.usableNote);
         set(capRemainingNote, x.remainingNote);
         capacityBattery.set(x.remainingShare, x.usedShare, x.lossShare);
+        if (VehicleProfile.hidesUnavailableReadings()) {
+            // what the car does not give (usable and remaining until measured on drives) is left out, the battery too
+            boolean usable = !UiFormat.MISSING.equals(x.usable), remaining = !UiFormat.MISSING.equals(x.remaining);
+            shown((View) capUsable.getParent(), usable);
+            shown((View) capRemaining.getParent(), remaining);
+            shown(capacityBattery, remaining);
+            shown(capLegend, usable || remaining);
+        }
 
         if (cellsShown) cells.setModel(CellsModel.from(data));
         else {
@@ -336,6 +348,11 @@ final class StatusPage extends FrameLayout {
         if (cell.getPaddingRight() != pad) cell.setPadding(cell.getPaddingLeft(), cell.getPaddingTop(), pad, cell.getPaddingBottom());
     }
 
+    private static void shown(View v, boolean on) {
+        int want = on ? View.VISIBLE : View.GONE;
+        if (v.getVisibility() != want) v.setVisibility(want);
+    }
+
     /** Band colour of a reading; a missing one ("--") stays in the plain text colour, not green. */
     private int level(String shown, int l) {
         if (!VehicleProfile.hasLfpReference() || UiFormat.MISSING.equals(shown)) return s.text;
@@ -346,6 +363,7 @@ final class StatusPage extends FrameLayout {
     void showView(String view) { showCells("cells".equals(view), true); }
 
     private void showCells(boolean on, boolean save) {
+        if (!VehicleProfile.showsCellsView()) on = false;
         cellsShown = on;
         schematicPanel.setVisibility(on ? View.GONE : View.VISIBLE);
         cells.setVisibility(on ? View.VISIBLE : View.GONE);

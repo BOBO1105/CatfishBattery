@@ -70,7 +70,9 @@ final class ChargingPage extends FrameLayout {
         if (!ui.night) stats.setBackground(ui.box(ui.panel, ui.panelEdge, 20));
         String[] labels = { "Used", "Charged", "Regen", "Cost", "SOC", "Cell diff" };
         for (int i = 0; i < labels.length; i++) {
-            if (i > 0) stats.addView(ui.divider(true));
+            // no cell voltages on this car: the cell spread tile is left out (its slot stays for the model's order)
+            boolean shown = i < 5 || VehicleProfile.showsCellsView();
+            if (i > 0 && shown) stats.addView(ui.divider(true));
             LinearLayout tile = ui.column();
             tile.setPadding(ui.dp(24), ui.dp(18), ui.dp(24), ui.dp(18));
             TextView small = ui.label(22), strong = ui.big(38, 46), em = ui.oneLine(ui.text(19, ui.muted2, 400));
@@ -81,7 +83,7 @@ final class ChargingPage extends FrameLayout {
             tile.addView(strong);
             tile.addView(em);
             tiles.add(new TextView[] { small, strong, em });
-            stats.addView(tile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (shown) stats.addView(tile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
         LinearLayout.LayoutParams statsLp = ChargingUi.fillWidth();
         statsLp.bottomMargin = ui.dp(20);

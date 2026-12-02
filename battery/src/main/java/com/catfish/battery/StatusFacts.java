@@ -116,7 +116,8 @@ final class StatusFacts {
             if (odoKm != null && engKm != null && odoKm >= engKm && odoKm > 0) {
                 evShareStr = I18n.f("EV share %.1f %%", (odoKm - engKm) / odoKm * 100);
             }
-            String savedStr = fuelSaved != null ? I18n.f("Saved %.1f L", fuelSaved) : "";
+            // the DX11 keeps its fuel-saving estimate at 0.0 L whatever was driven: a zero is "not given", not shown
+            String savedStr = fuelSaved != null && fuelSaved > 0 ? I18n.f("Saved %.1f L", fuelSaved) : "";
             String leftDetail = join(evShareStr, savedStr);
             hyLegendLeft = I18n.t("Hybrid") + (UiFormat.MISSING.equals(leftDetail) ? "" : "  " + leftDetail);
 
@@ -136,7 +137,7 @@ final class StatusFacts {
             hyTitle[1] = I18n.t("Fuel level");
             hyVal[1] = fuelPct != null ? UiFormat.fixed(fuelPct, 0, " %") : UiFormat.MISSING;
             String regPart = regen != null ? I18n.t("Regen") + " " + I18n.t(Lynk08Vhal.regenLevelLabel(regen)) : "";
-            String rpmPart = rpm != null ? UiFormat.fixed(rpm, 0, " rpm") : "";
+            String rpmPart = rpm != null && rpm > 0 ? UiFormat.fixed(rpm, 0, " rpm") : ""; // only while the engine runs
             hyNote[1] = join(regPart, rpmPart);
 
             hyTitle[2] = I18n.t("Car avg use");
