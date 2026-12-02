@@ -170,6 +170,57 @@ public class BatteryLoggerTest {
     }
 
     @Test
+    public void dx11ConfirmsDcChargeWithVerifiedCurrentDirection() throws Exception {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        try {
+            BatteryLogger log = new BatteryLogger(tmp.getRoot(), null);
+            long time = 1000000L;
+            String dc = "{\"dx11ChargingKind\":\"dc\"}";
+            String idle = "{\"dx11ChargingKind\":\"\"}";
+            // Negative pack current into the pack with DC charging confirmed opens a measured session.
+            for (double soc : new double[]{87.2, 89.7, 96.6, 97.9}) {
+                log.sample(snap(soc, Double.NaN, -120d, 0d, 46.8d, dc), time += 10000);
+            }
+            assertNotNull(log.liveSession());
+            assertEquals("dc", log.liveSession().type);
+            assertTrue(log.liveSession().kwhIn > 0d);
+            // Positive current with idle state closes the session after CLOSE_SAMPLES.
+            for (int i = 0; i < 8; i++) log.sample(snap(97.9, Double.NaN, 1d, 0d, 0d, idle), time += 10000);
+            assertNull(log.liveSession());
+            org.json.JSONObject entry = new org.json.JSONObject(log.sessionsJson()).getJSONArray("sessions").getJSONObject(0);
+            assertEquals("dc", entry.getString("type"));
+            assertTrue(entry.getDouble("kwhIn") > 0d);
+            assertFalse(new org.json.JSONObject(log.totalsJson()).isNull("chargedWh"));
+        } finally {
+            VehicleProfile.reset();
+        }
+    }
+
+    @Test
+    public void dx11PreservesPaidAndMeterAmountsWithMeasuredPackEnergy() throws Exception {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        try {
+            File dir = tmp.getRoot();
+            Files.write(new File(dir, "charge-sessions.csv").toPath(), (BatteryLogger.SESSION_HEADER + "\n"
+                    + "5000,6000,40.000,80.000,22.000,80.000,30.000,60,22.000,dc,0\n").getBytes(StandardCharsets.UTF_8));
+            BatteryLogger log = new BatteryLogger(dir, null);
+            log.setEntry(5000L, 32.4, 23.5, 9000L);
+            org.json.JSONObject entry = new org.json.JSONObject(new BatteryLogger(dir, null).sessionsJson())
+                    .getJSONArray("sessions").getJSONObject(0);
+            assertEquals(32.4, entry.getDouble("paid"), 0);
+            assertEquals(23.5, entry.getDouble("meterKwh"), 0);
+            assertEquals(22.0, entry.getDouble("kwhIn"), 0.001);
+            assertEquals(22.0, entry.getDouble("kwhAdded"), 0.001);
+            BatteryLogger.Session session = new BatteryLogger.Session(1L, 40d, Double.NaN);
+            session.add(snap(45d, Double.NaN, -100d, 0d, 55d, "{\"dx11ChargingKind\":\"dc\"}"), 10_000L, "dc", 500d);
+            assertEquals(0.5, session.kwhIn, 0.001);
+            assertEquals(-39d, session.kwNow, 0.001);
+        } finally {
+            VehicleProfile.reset();
+        }
+    }
+
+    @Test
     public void aChargeIsAChargerPluggedInWithEnergyGoingIn() {
         BatteryLogger log = new BatteryLogger(tmp.getRoot(), null);
         long t = 1000000L;

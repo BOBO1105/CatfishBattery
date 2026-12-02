@@ -72,7 +72,7 @@ public final class BatteryLogger {
     volatile java.util.function.IntConsumer onAlert;
 
     public BatteryLogger(Context context, VehicleBatteryReader reader) {
-        this(new File(context.getApplicationContext().getFilesDir(), "battery-history"), reader);
+        this(BatteryDataHub.historyDir(context), reader);
     }
 
     BatteryLogger(File dir, VehicleBatteryReader reader) {
@@ -116,7 +116,8 @@ public final class BatteryLogger {
         });
         worker.scheduleAtFixedRate(this::tick, INTERVAL_MS, INTERVAL_MS, TimeUnit.MILLISECONDS);
         // the pack's energy from one-second power readings (cached values, no I/O); the 10 s tick takes its deltas
-        worker.scheduleAtFixedRate(this::integrate, POWER_MS, POWER_MS, TimeUnit.MILLISECONDS);
+        if (VehicleProfile.hasVerifiedCurrentDirection())
+            worker.scheduleAtFixedRate(this::integrate, POWER_MS, POWER_MS, TimeUnit.MILLISECONDS);
     }
 
     static final long POWER_MS = 1000L;
@@ -125,7 +126,7 @@ public final class BatteryLogger {
     private long lastPowerTs;
 
     private void integrate() {
-        try { power.add(System.currentTimeMillis(), reader == null ? null : reader.packPowerKw()); }
+        try { power.add(System.currentTimeMillis(), reader == null || !VehicleProfile.hasVerifiedCurrentDirection() ? null : reader.packPowerKw()); }
         catch (Throwable t) { Log.w(TAG, "Power integration failed", t); }
     }
 
@@ -248,7 +249,9 @@ public final class BatteryLogger {
         catch (IOException e) { Log.w(TAG, file.getName() + " read failed", e); return ""; }
     }
 
-    private void tick() {
+    private synchronized void tick() {
+        // stop() must retire this reader before another protocol opens its history.
+        if (worker == null) return;
         try { sample(reader.read(), System.currentTimeMillis()); }
         catch (Throwable t) { Log.w(TAG, "Battery sample failed", t); }
     }
@@ -259,35 +262,50 @@ public final class BatteryLogger {
     synchronized void sample(VehicleBatteryReader.Snapshot s, long ts) {
         boolean live = s != null && s.streamConnected;
         String plug = live ? plugType(s.dcChargeKw, s.flowJson) : null;
-        Double amps = live ? s.battCurrentA : null;
-        // the car's own signals: a charger plugged in, and energy going into the pack
-        charging = plug != null && chargingNow(amps, s.isgCurrentA);
-        boolean idle = plug == null && (amps == null || amps >= CLOSE_AMPS);
+        boolean idle;
+        boolean directional = VehicleProfile.hasVerifiedCurrentDirection();
+        if (directional) {
+            Double amps = live ? s.battCurrentA : null;
+            charging = plug != null && chargingNow(amps, s.isgCurrentA);
+            idle = plug == null && (amps == null || amps >= CLOSE_AMPS);
+        } else {
+            // A DX11 charge is identified by the charger's reported operating state, including the observed end.
+            // Missing input leaves a confirmed session open until the car reports an end.
+            String kind = live ? reportedChargeKind(s.flowJson) : null;
+            charging = "dc".equals(kind) || "ac".equals(kind);
+            idle = "".equals(kind);
+            plug = charging ? kind : null;
+        }
         boolean parked = false;
-        double[] energy = live ? energySince(ts) : null;
+        double[] energy = live && directional ? energySince(ts) : null;
         if (live) {
-            offlineTotals(s, ts);
-            parked = parkedCharge(s, ts, plug);
+            EnergyLedger l = ledger;
+            if (directional && last != null && ts - (long) last[0] >= PARKED_GAP_MS
+                    && (l == null || l.mayBeParkedGap(CarSignals.value(CarSignals.Q.GEAR),
+                            CarSignals.value(CarSignals.Q.SPEED), CarSignals.value(CarSignals.Q.ODOMETER)))) {
+                offlineTotals(s, ts);
+                parked = parkedCharge(s, ts, plug);
+            }
             try { append(logFile(), LOG_HEADER, row(s, ts), ROTATE_BYTES); }
             catch (Throwable t) { Log.w(TAG, "Battery log write failed", t); }
             last = new double[]{ts, unbox(s.soc), unbox(s.energyWh)};
             lastPlug = plug;
-            EnergyLedger l = ledger;
             if (l != null) {
                 try {
                     // the pack SOC (HvBattSoc first); the energy left only from the car / BMS, never an estimate
                     double soc = unbox(s.soc);
                     VehicleProfile.observeRatedRemain(soc, CarSignals.value(CarSignals.Q.RANGE_RATED), ts);
                     l.sample(new EnergyLedger.Sample(ts, CarSignals.value(CarSignals.Q.GEAR), CarSignals.value(CarSignals.Q.SPEED),
-                            CarSignals.value(CarSignals.Q.ODOMETER), unbox(s.battPowerKw), unbox(s.cabinThermW), unbox(s.battThermW),
-                            unbox(s.energyWh), soc, CarSignals.value(CarSignals.Q.RANGE_RATED), charging)
+                            CarSignals.value(CarSignals.Q.ODOMETER), directional ? unbox(s.battPowerKw) : Double.NaN,
+                            unbox(s.cabinThermW), unbox(s.battThermW), unbox(s.energyWh), soc,
+                            CarSignals.value(CarSignals.Q.RANGE_RATED), charging)
                             .withEnergy(energy == null ? Double.NaN : energy[0], energy == null ? Double.NaN : energy[1]));
                 } catch (RuntimeException e) { Log.w(TAG, "Energy ledger sample failed", e); }
             }
         }
         autoReset(ts);
         if (energy != null) { if (totals.addEnergy(ts, s.battPowerKw, energy[0], energy[1], plug != null)) saveTotals(); }
-        else addPower(ts, live ? s.battPowerKw : null, plug != null);
+        else addPower(ts, live && directional ? s.battPowerKw : null, plug != null);
         if (charging) { chargeRun++; idleRun = 0; }
         else if (idle) { idleRun++; chargeRun = 0; }
         if (session == null && charging) session = new Session(ts, s.soc, s.energyWh);
@@ -411,7 +429,17 @@ public final class BatteryLogger {
      * "dc" or "ac" while the car says a charger is plugged in, else null: the page's rule of a charge handle state of
      * 1-3 (4-7 is the V2L adapter), or DC charge power, which the car sent during the one logged DC charge.
      */
+    private static String reportedChargeKind(String flowJson) {
+        if (flowJson == null) return null;
+        try {
+            org.json.JSONObject flow = new org.json.JSONObject(flowJson);
+            return flow.isNull("dx11ChargingKind") ? null : flow.getString("dx11ChargingKind");
+        } catch (org.json.JSONException missing) { return null; }
+    }
+
     static String plugType(Double dcChargeKw, String flowJson) {
+        String kind = reportedChargeKind(flowJson);
+        if ("dc".equals(kind) || "ac".equals(kind)) return kind;
         if (chargeHandle(flowJson, "dcHandle") || dcChargeKw != null && dcChargeKw > 0.5d) return "dc";
         return chargeHandle(flowJson, "obcHandle") ? "ac" : null;
     }
@@ -482,7 +510,7 @@ public final class BatteryLogger {
         for (int i = 0; i < kept.size(); i++) {
             double[] r = kept.get(i);
             if (i > 0) out.append(',');
-            out.append('[').append((long) r[0]).append(',').append(num(r[1])).append(',').append(num(r[7]))
+            out.append('[').append((long) r[0]).append(',').append(num(r[1])).append(',').append(num(VehicleProfile.hasVerifiedCurrentDirection() ? r[7] : Double.NaN))
                .append(',').append(num(r[4])).append(',').append(num(r[10])).append(']');
         }
         out.append("],\"stats\":").append(stats(rows)).append(',');
@@ -541,6 +569,7 @@ public final class BatteryLogger {
             prev = r;
         }
         double none = Double.NaN;
+        if (!VehicleProfile.hasVerifiedCurrentDirection()) out = in = regen = none;
         return "{\"samples\":" + rows.size() + ",\"socMin\":" + num(socMin) + ",\"socMax\":" + num(socMax) +
                 ",\"kwhIn\":" + num(rows.isEmpty() ? none : in) + ",\"kwhOut\":" + num(rows.isEmpty() ? none : out) +
                 ",\"kwhRegen\":" + num(rows.isEmpty() ? none : regen) + ",\"cellDiffMax\":" + num(diffMax) + "}";
@@ -608,11 +637,13 @@ public final class BatteryLogger {
                     boolean old = f.length < 11;
                     if (old && !(parse(f[4]) >= 1d)) continue;
                     String type = old ? "" : f[9];
+                    // Older installs did not distinguish combined range, placeholder Wh or current direction on DX11.
+                    boolean measured = VehicleProfile.hasVerifiedCurrentDirection();
                     out.add("{\"start\":" + (long) parse(f[0]) + ",\"end\":" + (long) parse(f[1]) +
                             ",\"socStart\":" + num(parse(f[2])) + ",\"socEnd\":" + num(parse(f[3])) +
-                            ",\"kwhIn\":" + num(parse(f[4])) + ",\"peakKw\":" + num(parse(f[5])) +
+                            ",\"kwhIn\":" + num(measured ? parse(f[4]) : Double.NaN) + ",\"peakKw\":" + num(measured ? parse(f[5]) : Double.NaN) +
                             ",\"maxTempC\":" + num(parse(f[6])) + ",\"samples\":" + (long) parse(f[7]) +
-                            ",\"kwhAdded\":" + num(old ? Double.NaN : parse(f[8])) +
+                            ",\"kwhAdded\":" + num(old || !measured ? Double.NaN : parse(f[8])) +
                             ",\"type\":" + ("ac".equals(type) || "dc".equals(type) ? "\"" + type + "\"" : "null") +
                             ",\"parked\":" + (!old && "1".equals(f[10])) +
                             ",\"charger\":" + chargerJson(picks.get((long) parse(f[0]))) +
@@ -701,6 +732,7 @@ public final class BatteryLogger {
         String csv() { return sinceTs + "," + field(usedWh) + "," + field(chargedWh) + "," + field(regenWh); }
 
         String json() {
+            if (!VehicleProfile.hasVerifiedCurrentDirection()) return "{\"since\":" + sinceTs + ",\"usedWh\":null,\"chargedWh\":null,\"regenWh\":null}";
             return "{\"since\":" + sinceTs + ",\"usedWh\":" + num(usedWh) + ",\"chargedWh\":" + num(chargedWh) +
                     ",\"regenWh\":" + num(regenWh) + "}";
         }
@@ -755,18 +787,24 @@ public final class BatteryLogger {
             if (s.soc != null) socEnd = s.soc;
             if (s.energyWh != null) whEnd = s.energyWh;
             if (type == null || "dc".equals(plug)) type = plug;
-            Double power = s.battPowerKw;
+            boolean directional = VehicleProfile.hasVerifiedCurrentDirection();
+            Double power = directional ? s.battPowerKw : null;
             kwNow = power;
-            if (power != null && power < 0d) peakKw = Double.isNaN(peakKw) ? -power : Math.max(peakKw, -power);
-            if (inWh != null) kwhIn += inWh / 1000d;
-            else if (power != null && power < 0d && prevPower != null && prevPower < 0d && ts > prevTs && ts - prevTs <= TOTALS_MAX_GAP_MS)
-                kwhIn += (-prevPower - power) / 2d * ((ts - prevTs) / 3600000d);
+            if (directional) {
+                if (power != null && power < 0d) peakKw = Double.isNaN(peakKw) ? -power : Math.max(peakKw, -power);
+                if (inWh != null) kwhIn += inWh / 1000d;
+                else if (power != null && power < 0d && prevPower != null && prevPower < 0d && ts > prevTs && ts - prevTs <= TOTALS_MAX_GAP_MS)
+                    kwhIn += (-prevPower - power) / 2d * ((ts - prevTs) / 3600000d);
+            } else {
+                kwhIn = Double.NaN;
+                if ("dc".equals(plug) && s.dcChargeKw != null && s.dcChargeKw > 0) kwNow = s.dcChargeKw;
+            }
             if (s.batteryTempC != null) maxTempC = Double.isNaN(maxTempC) ? s.batteryTempC : Math.max(maxTempC, s.batteryTempC);
             prevPower = power;
             prevTs = ts;
         }
 
-        double kwhAdded() { return addedWh(socStart, socEnd, whStart, whEnd) / 1000d; }
+        double kwhAdded() { return VehicleProfile.hasVerifiedCurrentDirection() ? addedWh(socStart, socEnd, whStart, whEnd) / 1000d : Double.NaN; }
 
         String csv() {
             return startTs + "," + endTs + "," + field(socStart) + "," + field(socEnd) + "," + field(kwhIn) + "," + field(peakKw) + "," + field(maxTempC) + "," + samples +
@@ -788,8 +826,8 @@ public final class BatteryLogger {
                 s.endTs = (long) parse(f[1]);
                 s.socEnd = boxed(parse(f[3]));
                 s.whEnd = boxed(parse(f[12]));
-                s.kwhIn = Double.isNaN(parse(f[4])) ? 0d : parse(f[4]);
-                s.peakKw = parse(f[5]);
+                s.kwhIn = !VehicleProfile.hasVerifiedCurrentDirection() ? Double.NaN : Double.isNaN(parse(f[4])) ? 0d : parse(f[4]);
+                s.peakKw = VehicleProfile.hasVerifiedCurrentDirection() ? parse(f[5]) : Double.NaN;
                 s.maxTempC = parse(f[6]);
                 s.samples = (int) parse(f[7]);
                 s.type = "ac".equals(f[9]) || "dc".equals(f[9]) ? f[9] : null;

@@ -67,6 +67,7 @@ final class EnergyLedger {
 
         /** {out, in} Wh for the step: the integrator's when it covered it, else this sample's power over {@code stepMs}. */
         double[] energy(long stepMs) {
+            if (!VehicleProfile.hasVerifiedCurrentDirection()) return new double[]{0, 0};
             if (Double.isFinite(outWh) && Double.isFinite(inWh)) return new double[] { outWh, inWh };
             if (!Double.isFinite(powerKw) || stepMs <= 0) return new double[] { 0, 0 };
             double wh = powerKw * stepMs / 3600d;
@@ -81,7 +82,8 @@ final class EnergyLedger {
                 leftEnd = Double.NaN, socStart = Double.NaN, socEnd = Double.NaN, ratedStart = Double.NaN, ratedEnd = Double.NaN;
 
         EnergyModel.Trip frozen() {
-            return new EnergyModel.Trip(start, end, odoStart, odoEnd, used, regen, climate, therm, leftStart, leftEnd, socStart, socEnd,
+            boolean direction = VehicleProfile.hasVerifiedCurrentDirection();
+            return new EnergyModel.Trip(start, end, odoStart, odoEnd, direction ? used : Double.NaN, direction ? regen : Double.NaN, climate, therm, leftStart, leftEnd, socStart, socEnd,
                     ratedStart, ratedEnd);
         }
     }
@@ -92,7 +94,9 @@ final class EnergyLedger {
         boolean estimated;
 
         EnergyModel.Park frozen() {
-            return new EnergyModel.Park(start, end, parkedMs, online, offline, estimated, socStart, socEnd);
+            boolean direction = VehicleProfile.hasVerifiedCurrentDirection();
+            return new EnergyModel.Park(start, end, parkedMs, direction ? online : Double.NaN,
+                    direction ? offline : Double.NaN, estimated, socStart, socEnd);
         }
     }
 
@@ -119,6 +123,7 @@ final class EnergyLedger {
 
     /** The energy per SOC point the drives show, for the SOC-based figures (VehicleProfile.whPerSocFlow). */
     private void calibrate() {
+        if (!VehicleProfile.hasVerifiedCurrentDirection()) return;
         double wh = EnergyModel.whPerSoc(trips);
         if (Double.isFinite(wh)) VehicleProfile.setMeasuredWhPerSoc(wh);
     }
@@ -134,7 +139,7 @@ final class EnergyLedger {
         long dt = lastTs > 0 ? s.ts - lastTs : 0;
         if (dt > GAP_MS) { if (bridges(s, dt)) bridge(s); else gap(s); }
         boolean known = Double.isFinite(s.gear) || Double.isFinite(s.speedKmh);
-        boolean driving = !CarSignals.parked(s.gear) && Double.isFinite(s.gear) || s.speedKmh > MOVING_KMH;
+        boolean driving = driving(s.gear, s.speedKmh);
         long step = dt > 0 && dt <= GAP_MS ? Math.min(dt, MAX_STEP_MS) : 0;
         if (s.charging) {
             // a charge ends the park: what follows is a new park from the charged SOC, not a "gain" while parked
@@ -156,7 +161,10 @@ final class EnergyLedger {
             if (Double.isFinite(s.cabinW)) trip.climate += s.cabinW * step / 3_600_000d;
             if (Double.isFinite(s.thermW)) trip.therm += s.thermW * step / 3_600_000d;
             trip.end = s.ts;
-            if (Double.isFinite(s.odoKm)) { trip.odoEnd = s.odoKm; if (!Double.isFinite(trip.odoStart)) trip.odoStart = s.odoKm; }
+            if (Double.isFinite(s.odoKm)) {
+                trip.odoEnd = s.odoKm;
+                if (!Double.isFinite(trip.odoStart)) trip.odoStart = s.odoKm;
+            }
             if (Double.isFinite(s.leftWh)) trip.leftEnd = s.leftWh;
             if (Double.isFinite(s.soc)) trip.socEnd = s.soc;
             if (Double.isFinite(s.ratedKm)) { trip.ratedEnd = s.ratedKm; if (!Double.isFinite(trip.ratedStart)) trip.ratedStart = s.ratedKm; }
@@ -186,20 +194,40 @@ final class EnergyLedger {
         lastTs = s.ts;
         if (Double.isFinite(s.leftWh)) lastLeft = s.leftWh;
         if (Double.isFinite(s.soc)) lastSoc = s.soc;
-        if (Double.isFinite(s.odoKm)) lastOdo = s.odoKm;
+        lastOdo = s.odoKm; // a missing counter must not bridge from an older sample (DX11)
         if (trip != null) updateRecent();
         if (++sinceSave >= 6) saveOpen();
     }
 
     /** The data stopped mid-drive and came back with the car further on: the trip goes on (a restart, a lost channel). */
     private boolean bridges(Sample s, long dt) {
-        return trip != null && !s.charging && dt <= BRIDGE_MS && Double.isFinite(lastOdo) && Double.isFinite(s.odoKm)
-                && s.odoKm - lastOdo >= BRIDGE_KM;
+        if (trip == null || s.charging || !driving(s.gear, s.speedKmh) || dt > BRIDGE_MS) return false;
+        double km = s.odoKm - lastOdo;
+        // Allow a whole-km counter step at either edge. A reset or a jump beyond road speed is not continuity.
+        return km + 1e-9 >= BRIDGE_KM && km <= 1 + 300d * dt / 3_600_000d;
+    }
+
+    static final double SAME_PLACE_KM = 1.0;
+
+    private static boolean driving(double gear, double speedKmh) {
+        return Double.isFinite(gear) && !CarSignals.parked(gear) || speedKmh > MOVING_KMH;
+    }
+
+    /**
+     * A moving endpoint or a counter that moved a kilometre or more rules out assigning the unobserved interval to
+     * parking. Under 1 km is the same place: the odometer switches between the 0.1 km CAN value and the floored 1 km
+     * VHAL value while the CAN frames are not forwarded (12345.6 before a sleep, 12345 at the wake), on E245 and DX11.
+     */
+    synchronized boolean mayBeParkedGap(double gear, double speedKmh, double odoKm) {
+        if (driving(gear, speedKmh)) return false;
+        if (Double.isFinite(lastOdo) && Double.isFinite(odoKm)) return Math.abs(odoKm - lastOdo) < SAME_PLACE_KM;
+        return trip == null || stop != null;
     }
 
     /** The gap's energy joins the trip: the SOC drop x the energy per point (no power was read meanwhile). */
     private void bridge(Sample s) {
         if (stop != null) foldStop();
+        if (!VehicleProfile.hasVerifiedCurrentDirection()) return;
         double per = VehicleProfile.whPerSocFlow();
         if (Double.isFinite(lastSoc) && Double.isFinite(s.soc) && per > 0) trip.used += Math.max(0, (lastSoc - s.soc) * per);
     }
@@ -210,7 +238,12 @@ final class EnergyLedger {
      * pack cools overnight and climbs as it warms, only when there is no SOC.
      */
     private void gap(Sample s) {
-        closeTrip(); // a trip cannot go on with the head unit off
+        boolean possiblyParked = mayBeParkedGap(s.gear, s.speedKmh, s.odoKm);
+        closeTrip();
+        if (!possiblyParked) {
+            closePark(lastTs);
+            return;
+        }
         double before = lastLeft, after = s.leftWh, wh, per = VehicleProfile.whPerSocFlow();
         boolean estimated, socs = Double.isFinite(lastSoc) && Double.isFinite(s.soc);
         if (socs && per > 0) {
@@ -255,7 +288,7 @@ final class EnergyLedger {
         stop = null;
         if (held != null) park = held;
         // a few seconds out of Park without moving (a manoeuvre) is not a trip
-        if (!(t.km() < 1 && t.end - t.start < 60_000L)) {
+        if (t.end - t.start >= 60_000L || t.km() >= 1) {
             add(trips, t);
             append(tripsFile(), TRIP_HEADER, t.csv());
             updateRecent();
@@ -269,7 +302,7 @@ final class EnergyLedger {
         if (ts > park.end) park.end = ts;
         EnergyModel.Park p = park.frozen();
         park = null;
-        if (p.parkedMs < 60_000L && p.wh() < 1) return; // a stop at the lights in P
+        if (p.parkedMs < 60_000L && !(p.wh() >= 1)) return; // a stop at the lights in P
         add(parks, p);
         append(parksFile(), PARK_HEADER, p.csv());
         saveOpen();
@@ -310,12 +343,13 @@ final class EnergyLedger {
         } catch (IOException e) { Log.w(TAG, file.getName() + " write failed", e); }
     }
 
-    /** energy-open.csv: "last,ts,left,soc", then "trip,<trip csv>" and / or "park,<park csv>". */
+    /** energy-open.csv: "last,ts,left,soc,odo", then "trip,<trip csv>" and / or "park,<park csv>". */
     synchronized void saveOpen() {
         sinceSave = 0;
         StringBuilder b = new StringBuilder();
         b.append("last,").append(lastTs).append(',').append(Double.isFinite(lastLeft) ? Math.round(lastLeft) : "")
-                .append(',').append(Double.isFinite(lastSoc) ? lastSoc : "").append('\n');
+                .append(',').append(Double.isFinite(lastSoc) ? lastSoc : "")
+                .append(',').append(Double.isFinite(lastOdo) ? lastOdo : "").append('\n');
         if (trip != null) b.append("trip,").append(trip.frozen().csv()).append('\n');
         if (park != null) b.append("park,").append(park.frozen().csv()).append('\n');
         File file = openFile(), tmp = new File(file.getPath() + ".tmp");
@@ -336,13 +370,16 @@ final class EnergyLedger {
         trips.addAll(joined.trips);
         parks.clear();
         parks.addAll(joined.parks);
+        boolean legacyCheckpoint = false;
         for (String line : lines(openFile())) {
             if (line.startsWith("last,")) {
                 String[] p = line.split(",", -1);
                 try {
+                    legacyCheckpoint = p.length == 4;
                     lastTs = Long.parseLong(p[1]);
                     lastLeft = p.length > 2 && !p[2].isEmpty() ? Double.parseDouble(p[2]) : Double.NaN;
                     lastSoc = p.length > 3 && !p[3].isEmpty() ? Double.parseDouble(p[3]) : Double.NaN;
+                    lastOdo = p.length > 4 && !p[4].isEmpty() ? Double.parseDouble(p[4]) : Double.NaN;
                 } catch (NumberFormatException | ArrayIndexOutOfBoundsException ignored) { }
             } else if (line.startsWith("trip,")) {
                 EnergyModel.Trip t = EnergyModel.Trip.parse(line.substring(5));
@@ -362,6 +399,9 @@ final class EnergyLedger {
                 }
             }
         }
+        // 1.9.1 DX11 already saved the actual CAN trip endpoint, but not the counter on the "last" line.
+        if (legacyCheckpoint && VehicleProfile.usesLynk08Signals() && trip != null && trip.end == lastTs)
+            lastOdo = trip.odoEnd;
     }
 
     private static List<String> lines(File f) {

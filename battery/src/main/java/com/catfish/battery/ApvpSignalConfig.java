@@ -63,6 +63,11 @@ final class ApvpSignalConfig {
         return null;
     }
 
+    /** DX11 has a dedicated China-market table; neighboring platform tables can map its IDs to other signals. */
+    static Map<String, Integer> loadDx11(File root) {
+        return read(new File(root, "dx11_cn_apvp_signal_config.json"));
+    }
+
     private static Map<String, Integer> read(File file) {
         try {
             if (!file.isFile() || file.length() > MAX_BYTES) return null;
@@ -87,5 +92,11 @@ final class ApvpSignalConfig {
         if (name.length() % 2 == 0 && name.substring(0, half).equals(name.substring(half))
                 && table.containsKey(name.substring(0, half))) return name.substring(0, half);
         return null;
+    }
+
+    /** True when {@code a} and {@code b} refer to the same APVP signal, allowing Geely's doubled spelling. */
+    static boolean sameSpelling(String a, String b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) return false;
+        return a.equals(b) || a.equals(b + b) || b.equals(a + a);
     }
 }

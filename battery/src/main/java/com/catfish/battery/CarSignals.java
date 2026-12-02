@@ -113,6 +113,8 @@ final class CarSignals {
 
     /** The first source with a value, or NONE. In EVCC Open API mode, tries EVCC first and falls back per property. */
     static Value get(Q q) {
+        if (VehicleProfile.usesLynk08Signals()) return lynk08(q);
+        if (!VehicleProfile.usesE245Protocols()) return Value.NONE;
         if (q == Q.GEAR) return gear();
         if (EvccApiChannel.useEvcc()) {
             Value evcc = fromEvcc(q);
@@ -124,6 +126,49 @@ final class CarSignals {
             if (Double.isFinite(v)) return new Value(v, s.name);
         }
         return Value.NONE;
+    }
+
+    private static Value lynk08(Q q) {
+        switch (q) {
+            case SOC_DISPLAY:
+                return lynk08Value(TYPE_EV_BATTERY_PERCENTAGE, 0, 100);
+            case GEAR: {
+                Value gear = lynk08Value(CURRENT_GEAR, 1, 8);
+                return Lynk08Vhal.Signal.GEAR.valid(gear.v) && plausibleGear(gear.v, value(Q.SPEED)) ? gear : Value.NONE;
+            }
+            case SPEED: {
+                Value speed = lynk08Value(PERF_VEHICLE_SPEED, -100, 100);
+                if (speed.known()) return new Value(Math.abs(kmh(speed.v)), speed.source);
+                speed = lynk08Value(ApvpBatteryStream.SPEED_MS, -100, 100);
+                return speed.known() ? new Value(Math.abs(kmh(speed.v)), speed.source) : Value.NONE;
+            }
+            case ODOMETER: {
+                // Prefer EVCC CAN 0.1 km when active; fall back to VHAL PERF_ODOMETER (1 km).
+                Value can = evccValue(EvccApiChannel.reading(EvccApiChannel.CAN_ODOMETER, 0, 2_000_000), 1, false);
+                if (can.known()) return can;
+                Value vhal = lynk08Value(PERF_ODOMETER, 0, 2_000_000);
+                return vhal.known() ? new Value(Math.floor(vhal.v), vhal.source) : Value.NONE;
+            }
+            case RANGE_MODE:
+                return lynk08Value(ApvpBatteryStream.RANGE_MODE, 1, 2);
+            case RANGE_RATED: {
+                Value mode = lynk08Value(ApvpBatteryStream.RANGE_MODE, 1, 2);
+                if (!mode.known() || mode.v != VehicleProfile.RANGE_RATED) return Value.NONE;
+                return lynk08Value(VehicleBatteryReader.RANGE_KM, 0, 1500);
+            }
+            default:
+                // DX11 reports combined fuel + electric RANGE_REMAINING and a placeholder EV_BATTERY_LEVEL.
+                return Value.NONE;
+        }
+    }
+
+    private static Value lynk08Value(int key, double low, double high) {
+        if (EvccApiChannel.useEvcc()) {
+            EvccApiChannel.Reading r = EvccApiChannel.reading(key, low, high);
+            if (r != null) return new Value(r.value, r.displaySource());
+        }
+        VehicleBatteryReader reader = BatteryDataHub.reader();
+        return reader == null ? Value.NONE : reader.dx11Reading(key, low, high, false);
     }
 
     /** EVCC Open API reading for {@code q}, or NONE (caller immediately falls back to built-in sources). */

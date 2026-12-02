@@ -54,7 +54,7 @@ final class HealthChartView extends View {
         this.fit = fit;
         this.xMinText = xMinText;
         this.xMaxText = xMaxText;
-        stats = fit == null || Double.isNaN(fit.slope) ? "n " + x.length
+        stats = x.length == 0 ? "" : fit == null || Double.isNaN(fit.slope) ? "n " + x.length
                 : String.format(Locale.ROOT, "%s%.2f %s · R² %.2f · n %d", fit.slope < 0 ? "\u2212" : "+",
                         Math.abs(fit.slope * slopeScale), slopeUnit, fit.r2, fit.n);
         invalidate();

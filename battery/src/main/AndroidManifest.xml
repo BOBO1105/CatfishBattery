@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Read-only GEAR_SELECTION for the once-per-park SOH record (normal protection on the EX5). -->
     <uses-permission android:name="android.car.permission.CAR_POWERTRAIN" />
+    <!-- Static model identity through CarPropertyManager (normal, read only) -->
+    <uses-permission android:name="android.car.permission.CAR_INFO" />
     <!-- RANGE_REMAINING through CarPropertyManager (read only) -->
     <uses-permission android:name="android.car.permission.CAR_ENERGY" />
     <!-- Optional read-only EVCC Open API channel (user-selectable in Settings > Data connection). -->

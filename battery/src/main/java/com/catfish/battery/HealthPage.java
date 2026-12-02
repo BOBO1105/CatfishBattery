@@ -32,7 +32,7 @@ final class HealthPage extends FrameLayout {
     private final View simple, expert;
     private final HealthChartView.Ring ring;
     private final TextView soh, verdict, meta, rateKm, rateYear, projection, collectHead, collectBody, sinceNew;
-    private final View rates, collect;
+    private final View rates, collect, sinceKicker, sinceRule;
     private final LinearLayout collectTrack;
     private final HealthChartView byTime, byKm, byDiff, byUsable;
     private final LinearLayout table;
@@ -53,7 +53,7 @@ final class HealthPage extends FrameLayout {
         // the Galaxy E5 cannot read the BECM (VehicleProfile.becmSohReadable): its SOH is the BMS's, over CAN, in Park
         boolean becm = VehicleProfile.becmSohReadable();
         ChargingUi.set(kicker, becm ? "SOH from the BECM, once a day in Park · tap to read now"
-                : "SOH from the BMS over CAN, read automatically in Park");
+                : "BMS health readings are recorded when available in Park.");
         if (becm) kicker.setOnClickListener(v -> {
             BatteryDataHub.readBecmSohNow();
             android.widget.Toast.makeText(context, I18n.t("Reading the BECM (Park only)…"), android.widget.Toast.LENGTH_SHORT).show();
@@ -126,15 +126,16 @@ final class HealthPage extends FrameLayout {
         collectBody = ui.text(24, ui.muted, 400);
         ChargingUi.set(collectBody, I18n.f(becm ? "A rate needs readings over %d days and at least one SOH change. "
                 + "The BECM is read once a day when the app opens in Park."
-                : "A rate needs readings over %d days and at least one SOH change. The BMS SOH is read each time the car parks.",
+                : "A rate needs readings over %d days and at least one SOH change.",
                 HealthModel.MIN_DAYS));
         collectCol.addView(collectBody, margins(ChargingUi.fillWidth(), 14));
         // a bare View with WRAP_CONTENT height measures to all the space left; keep the divider's own 1 dp height
-        View rule = ui.divider(false);
-        ((LinearLayout.LayoutParams) rule.getLayoutParams()).topMargin = ui.dp(28);
-        collectCol.addView(rule);
-        TextView sinceKicker = ui.label(22);
-        ChargingUi.set(sinceKicker, "SINCE NEW · ASSUMES 100 % AT 0 KM");
+        sinceRule = ui.divider(false);
+        ((LinearLayout.LayoutParams) sinceRule.getLayoutParams()).topMargin = ui.dp(28);
+        collectCol.addView(sinceRule);
+        TextView sinceLabel = ui.label(22);
+        sinceKicker = sinceLabel;
+        ChargingUi.set(sinceLabel, "SINCE NEW · ASSUMES 100 % AT 0 KM");
         collectCol.addView(sinceKicker, margins(ChargingUi.fillWidth(), 28));
         sinceNew = ui.text(34, ui.text, 650);
         collectCol.addView(sinceNew, margins(ChargingUi.fillWidth(), 12));
@@ -194,20 +195,25 @@ final class HealthPage extends FrameLayout {
         ChargingUi.set(soh, m.sohText);
         ChargingUi.set(verdict, m.verdict);
         verdict.setTextColor(m.latest >= 90 ? ui.good : m.latest >= 80 ? ui.warn : Double.isNaN(m.latest) ? ui.muted : ui.danger);
-        ChargingUi.set(meta, (m.source.isEmpty() ? "No reading yet" : m.source + " · " + m.readAt) + " · " + m.kmText);
+        ChargingUi.set(meta, m.source.isEmpty() ? I18n.t("No reading yet") : m.source + " · " + m.readAt + " · " + m.kmText);
         rates.setVisibility(m.enough ? View.VISIBLE : View.GONE);
         collect.setVisibility(m.enough ? View.GONE : View.VISIBLE);
         ChargingUi.set(rateKm, m.per10kText);
         ChargingUi.set(rateYear, m.perYearText);
         ChargingUi.set(projection, m.projection.isEmpty() ? "No drop yet" : m.projection);
-        ChargingUi.set(collectHead, m.collecting);
+        boolean hasReadings = Double.isFinite(m.latest);
+        ChargingUi.set(collectHead, hasReadings ? m.collecting : UiFormat.MISSING);
+        collectTrack.setVisibility(hasReadings ? View.VISIBLE : View.GONE);
+        sinceKicker.setVisibility(hasReadings ? View.VISIBLE : View.GONE);
+        sinceRule.setVisibility(hasReadings ? View.VISIBLE : View.GONE);
+        sinceNew.setVisibility(hasReadings ? View.VISIBLE : View.GONE);
         ui.track(collectTrack, 0, 100.0 * m.collectDays / HealthModel.MIN_DAYS);
         ChargingUi.set(sinceNew, m.sinceNew.isEmpty() ? UiFormat.MISSING : m.sinceNew);
 
         String d0 = m.table.isEmpty() ? "" : m.table.get(m.table.size() - 1)[0].split(" ")[0] + " " + m.table.get(m.table.size() - 1)[0].split(" ")[1];
         String d1 = m.table.isEmpty() ? "" : m.table.get(0)[0].split(" ")[0] + " " + m.table.get(0)[0].split(" ")[1];
-        byTime.setNote(m.roughNote);
-        byKm.setNote(m.roughNote);
+        byTime.setNote(hasReadings ? m.roughNote : "");
+        byKm.setNote(hasReadings ? m.roughNote : "");
         byTime.setData(m.days, m.pctsAll, m.byTime, d0, d1);
         byKm.setData(m.kms, m.pctsKm, m.byKm, kmLabel(m.kms, true), kmLabel(m.kms, false));
         byDiff.setData(m.diffs, m.pctsDiff, m.byDiff, mvLabel(m.diffs, true), mvLabel(m.diffs, false));
@@ -221,7 +227,7 @@ final class HealthPage extends FrameLayout {
         if (m.table.isEmpty()) {
             TextView none = ui.text(22, ui.muted, 400);
             ChargingUi.set(none, VehicleProfile.becmSohReadable() ? "No SOH reading yet: open the app once in Park."
-                    : "No SOH reading yet: it is read when the car is in Park.");
+                    : "No battery health reading has been reported yet.");
             table.addView(none, margins(ChargingUi.fillWidth(), 16));
         }
     }
@@ -239,8 +245,8 @@ final class HealthPage extends FrameLayout {
         // at a mild pack temperature (or before temperatures were kept), since the window shrinks in the cold
         double[][] mild = HealthModel.mildOnly(rows, x, y);
         boolean enough = mild[0].length >= 2 && mild[0][mild[0].length - 1] - mild[0][0] >= HealthModel.MIN_DAYS;
-        byUsable.setNote(enough ? I18n.t("trend from readings at 15-35 °C pack temperature")
-                : I18n.f("rough until %d days of readings (%d so far)", HealthModel.MIN_DAYS, n == 0 ? 0 : (int) x[n - 1] + 1));
+        byUsable.setNote(n == 0 ? "" : enough ? I18n.t("trend from readings at 15-35 °C pack temperature")
+                : I18n.f("rough until %d days of readings (%d so far)", HealthModel.MIN_DAYS, (int) x[n - 1] + 1));
         byUsable.setData(x, y, enough ? HealthModel.fit(mild[0], mild[1]) : null,
                 n == 0 ? "" : UiFormat.date(rows.get(0).ts, zone), n == 0 ? "" : UiFormat.date(rows.get(n - 1).ts, zone));
         int live = VehicleProfile.usableWh();

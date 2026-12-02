@@ -80,6 +80,7 @@ final class CellsModel {
         int[][] ranges = moduleRanges(cellCount);
         for (int m = 0; m < MODULE_NAMES.length; m++) {
             int first = ranges[m][0], count = ranges[m][1];
+            if (count == 0) continue;
             List<Tile> tiles = new ArrayList<>();
             int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE, seen = 0;
             long sum = 0;
@@ -103,7 +104,7 @@ final class CellsModel {
         for (int s = 1; s <= sensorCount; s++) {
             Integer v = temps.get(s);
             // the place names are those of the 12-sensor packs (EX5, Galaxy E5); other packs show the numbers only
-            String name = sensorCount == SENSORS ? " \u00b7 " + I18n.t(SENSOR_NAMES[s - 1]) : "";
+            String name = VehicleProfile.hasEx5PackDrawing() && sensorCount == SENSORS ? " \u00b7 " + I18n.t(SENSOR_NAMES[s - 1]) : "";
             sensors.add(new Tile("S" + s + name, StatusFormat.whole(v, " \u00b0C"),
                     v == null ? WAIT : tempBand(v), tempMarks.of(v)));
         }
@@ -111,8 +112,8 @@ final class CellsModel {
     }
 
     /** Out of the LFP cell bounds (below 2.8 V or above 3.65 V), as CELL_BAD in the WebView. */
-    static boolean cellBad(int mv) {
-        return mv < 2800 || mv > 3650;
+    static boolean cellBad(double mv) {
+        return VehicleProfile.hasLfpReference() && (mv < 2800 || mv > 3650);
     }
 
     /** Traffic light by distance from the pack median: 2 / 8 mV, or out of bounds. */
@@ -144,11 +145,11 @@ final class CellsModel {
     /** The pack's temperature sensors (HvBattCellTNr, via the reader), 12 when not known yet; at most MAX_SENSORS. */
     static int sensorCount(JSONObject data) {
         int n = data == null ? 0 : data.optInt("expectedCellTempCount", 0);
-        return n >= 1 && n <= VehicleProfile.MAX_SENSORS ? n : SENSORS;
+        return n >= 1 && n <= VehicleProfile.MAX_SENSORS ? n : VehicleProfile.hasEx5PackDrawing() ? SENSORS : 0;
     }
 
     /** Valid sensor temperatures by sensor number (1-12, -40..120 °C), only while the stream is up. */
-    static Map<Integer, Integer> sensorTemps(JSONObject data) { return sensorTemps(data, SENSORS); }
+    static Map<Integer, Integer> sensorTemps(JSONObject data) { return sensorTemps(data, sensorCount(data)); }
 
     static Map<Integer, Integer> sensorTemps(JSONObject data, int sensorCount) {
         Map<Integer, Integer> out = new LinkedHashMap<>();

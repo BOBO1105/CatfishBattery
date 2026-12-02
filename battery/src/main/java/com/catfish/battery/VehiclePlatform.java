@@ -11,19 +11,26 @@ import java.util.regex.Pattern;
  * Do not use ro.product.model or the APVP config folder name: this EX5 (e245) ships its APVP table as p145_j1.
  */
 enum VehiclePlatform {
-    EX5("Geely EX5"), EX5_EMI("Geely EX5 EM-i"), EX2("Geely EX2");
+    EX5("Geely EX5"), EX5_EMI("Geely EX5 EM-i"), EX2("Geely EX2"), LYNK_08("Lynk & Co 08");
 
-    private static final Pattern CODE = Pattern.compile("(?<![a-z0-9])(e245|p145|e22|p22)(?![a-z0-9])");
+    private static final Pattern CODE = Pattern.compile("(?<![a-z0-9])(e245|p145|e22|p22|dx11)(?![a-z0-9])");
+    private static final Pattern DX11_VARIANT = Pattern.compile("(?<![a-z0-9])dx11[-_]a[0-9]+(?![a-z0-9])");
     final String title;
 
     VehiclePlatform(String title) { this.title = title; }
 
+    static boolean isDx11Variant(String product) {
+        return product != null && DX11_VARIANT.matcher(product.toLowerCase(Locale.ROOT)).find();
+    }
+
     static VehiclePlatform of(String product) {
+        if (isDx11Variant(product)) return null;
         Matcher m = CODE.matcher(product == null ? "" : product.toLowerCase(Locale.ROOT));
         if (!m.find()) return null;
         switch (m.group(1)) {
             case "e245": return EX5;
             case "p145": return EX5_EMI;
+            case "dx11": return LYNK_08;
             default: return EX2;
         }
     }

@@ -45,6 +45,7 @@ public final class BatteryActivity extends Activity {
     private ScheduledExecutorService poller;
     private ScheduledFuture<?> tick;
     private int ticks;
+    private volatile VehicleProfile.Route displayedRoute;
 
     private static final String CAR_ENERGY = "android.car.permission.CAR_ENERGY";
 
@@ -54,7 +55,6 @@ public final class BatteryActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        VehicleProfile.init(this);
         BatteryService.start(this);
         BatteryDataHub.acquire(this);
         // range (RANGE_REMAINING) needs the car's energy permission; ask once, the range probe picks it up when granted
@@ -69,6 +69,7 @@ public final class BatteryActivity extends Activity {
         tabs = new Button[] { findViewById(R.id.battery_tab_status), findViewById(R.id.battery_tab_energy), findViewById(R.id.battery_tab_charging),
                 findViewById(R.id.battery_tab_history), findViewById(R.id.battery_tab_health), findViewById(R.id.battery_tab_data),
                 findViewById(R.id.battery_tab_settings) };
+        displayedRoute = VehicleProfile.route();
         status = new StatusPage(this);
         energy = new EnergyPage(this);
         charging = new ChargingPage(this);
@@ -243,12 +244,21 @@ public final class BatteryActivity extends Activity {
 
     /** Background thread, once a second while resumed. */
     private void onTick() {
+        if (displayedRoute != VehicleProfile.route()) {
+            main.post(() -> {
+                if (!resumed || displayedRoute == VehicleProfile.route()) return;
+                displayedRoute = VehicleProfile.route();
+                recreate();
+            });
+            return;
+        }
         String now = page;
         if ("status".equals(now)) {
             pollStatus();
             return;
         }
         main.post(() -> {
+            updateVehicleTitle();
             if (!resumed || !now.equals(page) || ++ticks < SLOW_REFRESH_S) return;
             ticks = 0;
             if ("charging".equals(now)) charging.refresh();

@@ -169,6 +169,54 @@ public class ApvpSignalConfigTest {
         assertTrue("resolved " + plan.resolved + ", missing " + plan.missing, plan.resolved >= 42);
     }
 
+    @Test public void dx11UsesOnlyItsFirmwareTableAndKeepsDisplaySocSeparate() throws Exception {
+        File root = Files.createTempDirectory("libapvp-dx11").toFile();
+        Files.write(new File(root, "apvp_signal_config.json").toPath(), CONFIG_244520.getBytes(StandardCharsets.UTF_8));
+        assertNull(ApvpSignalConfig.loadDx11(root));
+        assertEquals(0, ApvpBatteryStream.plan(null, true).resolved);
+
+        // Two exports from the same 08 generation put these names on different IDs.
+        for (int offset : new int[]{0, 1}) {
+            String config = "[" + entry("HvBattUDc", 308282720 + offset) + ","
+                    + entry("DispHvBattLvlOfChrg", 308282691 + offset) + ","
+                    + entry("DstEstimdToEmptyForDrvgElec", 306185543 + offset) + ","
+                    + entry("PA_HvBattCellUIInfo_Res", 309332729) + ","
+                    + entry("HvBattSoc", 308282810) + "]";
+            Files.write(new File(root, "dx11_cn_apvp_signal_config.json").toPath(), config.getBytes(StandardCharsets.UTF_8));
+            ApvpBatteryStream.Plan plan = ApvpBatteryStream.plan(ApvpSignalConfig.loadDx11(root), true);
+            assertEquals(3, plan.resolved);
+            assertEquals(308282720 + offset, idFor(plan, "HvBattUDc"));
+            String request = new String(ApvpBatteryStream.subscription(plan), StandardCharsets.ISO_8859_1);
+            assertFalse(request.contains("PA_HvBattCellUIInfo_Res"));
+            assertFalse(request.contains("HvBattSoc"));
+            List<double[]> got = new ArrayList<>();
+            ApvpBatteryStream.Listener out = listener(got, null);
+            ApvpBatteryStream.decodeSignal(signal(308282720 + offset, "HvBattUDc", 392f), plan, out, null);
+            ApvpBatteryStream.decodeSignal(signal(308282691 + offset, "DispHvBattLvlOfChrg", 76.6f), plan, out, null);
+            ApvpBatteryStream.decodeSignal(signal(306185543 + offset, "", 169f), plan, out, null);
+            ApvpBatteryStream.decodeSignal(signal(308282720 + offset, "HvBattIDc1", 1.6f), plan, out, null);
+            ApvpBatteryStream.decodeSignal(signal(308282721 + offset, "HvBattUDc", 395f), plan, out, null);
+            assertEquals(3, got.size());
+            assertArrayEquals(new double[]{VehicleBatteryReader.BATT_VOLTAGE_V, 392}, got.get(0), 0);
+            assertArrayEquals(new double[]{ApvpBatteryStream.DX11_DISPLAY_SOC, 76.6}, got.get(1), 0.00001);
+            assertArrayEquals(new double[]{ApvpBatteryStream.DX11_ELECTRIC_RANGE, 169}, got.get(2), 0);
+        }
+    }
+
+    @Test public void dx11RejectsParkedSentinelsWithoutLosingRealZeroMeasurements() {
+        assertFalse(ApvpBatteryStream.lynk08ValueValid(VehicleBatteryReader.DCDC_HI_A, -410));
+        assertFalse(ApvpBatteryStream.lynk08ValueValid(306185647, 2047)); // 0x7ff charge time
+        assertFalse(ApvpBatteryStream.lynk08ValueValid(VehicleBatteryReader.DCDC_ACTIVE, 0.5));
+        assertFalse(ApvpBatteryStream.lynk08ScalarSupported(ApvpBatteryStream.CELL_U_MAX));
+        assertTrue(ApvpBatteryStream.lynk08ValueValid(VehicleBatteryReader.DC_CHARGE_KW, 0));
+        assertEquals("HvBattCap", ApvpBatteryStream.lynk08SignalNames().get(VehicleBatteryReader.HV_BATT_CAP));
+        ApvpBatteryStream.Plan plan = ApvpBatteryStream.plan(Map.of("IDcDcActHiSide", 308282722), true);
+        List<double[]> readings = new ArrayList<>();
+        ApvpBatteryStream.decodeSignal(signal(308282722, "IDcDcActHiSide", -410f), plan, listener(readings, null), null);
+        assertEquals(1, readings.size());
+        assertTrue(Double.isNaN(readings.get(0)[1]));
+    }
+
     @Test public void builtInIsStableAcrossCalls() { assertSame(ApvpBatteryStream.BUILT_IN, ApvpBatteryStream.BUILT_IN); }
 
     private static int idFor(ApvpBatteryStream.Plan plan, String name) {

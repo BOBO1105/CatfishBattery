@@ -108,5 +108,31 @@ public class StatusFactsTest {
         StatusFacts g = facts("{\"streamConnected\":true,\"cells\":[],\"energyEstWh\":10100,\"vehicle\":{\"kwh\":49.56,\"usableWh\":43200}}", null);
         assertEquals("\u2248 10.1 kWh", g.remaining);
         assertEquals("23 % of usable · estimate", g.remainingNote);
+        assertEquals(false, g.hybridSummary);
+    }
+
+    @Test
+    public void hybridSummaryFillsLiveVehicleFactsWhenCellBusAbsent() throws Exception {
+        String data = "{\"streamConnected\":true,\"rangeKm\":176,\"cells\":[],\"cellTemps\":[],"
+                + "\"signals\":{\"ODOMETER\":{\"v\":73247,\"src\":\"VHAL\"}},"
+                + "\"hybrid\":{\"combinedRangeKm\":342,\"fuelRangeKm\":164,\"fuelPct\":18,"
+                + "\"tripAvgElc\":17.8,\"tripAvgFuel\":0.1,\"cabinTempC\":27.1,\"ambientTempC\":19.0,"
+                + "\"tirePressureFl\":2.6,\"tirePressureFr\":2.5,\"tirePressureRl\":2.6,\"tirePressureRr\":2.6,"
+                + "\"maintenanceKm\":12491,\"maintenanceDays\":331,\"driveMode\":16,\"hybridBatteryMode\":3,"
+                + "\"regenLevel\":1,\"engineRpm\":0,\"engineMileageKm\":9954,\"fuelSavedL\":47.6,"
+                + "\"energyDrivingPct\":89,\"energyClimatePct\":4,\"energyBatteryPct\":1,\"energyOtherPct\":6,"
+                + "\"thermalRunaway\":0,\"batteryWarning\":1}}";
+        StatusFacts f = facts(data, null);
+        assertTrue(f.hybridSummary);
+        assertEquals("Standard \u00b7 Force charge", f.hyBadgeTop);
+        assertEquals("17.8 kWh/100km", f.hyBadgeBottom);
+        assertEquals("342 km", f.hyVal[0]);
+        assertEquals("18 %", f.hyVal[1]);
+        assertEquals("17.8", f.hyVal[2]);
+        assertEquals("27\u00b0 / 19\u00b0", f.hyVal[3]);
+        assertEquals("2.6 / 2.5", f.hyVal[4]);
+        assertEquals("12491 km", f.hyVal[5]);
+        assertTrue(f.hyLegendLeft.contains("86.4"));
+        assertTrue(f.hyLegendMid.contains("89%"));
     }
 }

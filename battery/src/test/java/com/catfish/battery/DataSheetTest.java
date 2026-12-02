@@ -61,6 +61,51 @@ public class DataSheetTest {
         assertTrue(csv.contains("\"Usable energy ÷ nominal: ageing (SOH), the BMS's reserve and cold all take a share\""));
     }
 
+    @Test public void reportedCapacityAndSignedCurrentKeepTheirOwnSourcesInTheExport() throws Exception {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        VehicleProfile.observeNominalWh(33_100);
+        JSONObject d = new JSONObject().put("vehicle", new JSONObject(VehicleProfile.json()))
+                .put("battVoltageV", 380).put("battCurrentA", -5)
+                .put("signals", new JSONObject().put("ODOMETER", new JSONObject().put("v", 321.4).put("src", "EVCC · CAN Odometer")))
+                .put("telemetrySources", new JSONObject().put("battVoltageV", "read voltage")
+                        .put("battCurrentA", "read current").put("nominalWh", "read capacity"));
+        List<DataSheet.Row> rows = DataSheet.rows(d, true);
+        assertEquals("33.10 kWh", find(rows, "Reported pack capacity").value);
+        assertEquals("read capacity", find(rows, "Reported pack capacity").source);
+        assertEquals("321.4 km", find(rows, "Odometer").value);
+        assertEquals("EVCC · CAN Odometer", find(rows, "Odometer").source);
+        EnergyModel.Trip trip = new EnergyModel.Trip(1, 2, 321.4, 322.5, 0, 0, 0, 0, 0, 0, 0, 0);
+        assertEquals("1.1 km", EnergyPage.tripDistance(trip));
+        assertEquals("2 km", EnergyPage.tripDistance(new EnergyModel.Trip(1, 2, 321, 323, 0, 0, 0, 0, 0, 0, 0, 0)));
+        assertEquals("0.0 km", EnergyPage.tripDistance(new EnergyModel.Trip(1, 2, 321.4, 321.4, 0, 0, 0, 0, 0, 0, 0, 0)));
+        assertEquals(UiFormat.MISSING, EnergyPage.tripDistance(new EnergyModel.Trip(1, 2, Double.NaN, 323, 0, 0, 0, 0, 0, 0, 0, 0)));
+        assertEquals(UiFormat.MISSING, EnergyPage.tripDistance(new EnergyModel.Trip(1, 2, 321, Double.NaN, 0, 0, 0, 0, 0, 0, 0, 0)));
+        assertEquals(UiFormat.MISSING, EnergyPage.tripDistance(new EnergyModel.Trip(1, 2, 323, 321, 0, 0, 0, 0, 0, 0, 0, 0)));
+        assertEquals("read current", find(rows, "Pack current").source);
+        assertEquals("Positive = out of the pack", find(rows, "Pack current").how);
+        assertEquals(UiFormat.MISSING, find(rows, "Usable energy").value);
+        assertEquals(UiFormat.MISSING, find(rows, "Cells in series").value);
+        assertEquals("", find(rows, "State of health").source);
+        assertTrue(!DataSheet.csv(rows, "test").contains("0x293"));
+    }
+
+    @Test public void modelSourceAndOdometerResolutionFollowTheReading() throws Exception {
+        JSONObject vehicle = new JSONObject().put("modelName", "Geely EX5").put("modelSource", "VHAL INFO_MODEL");
+        JSONObject odometer = new JSONObject().put("v", 12000.5).put("src", "EVCC CAN BkpOfDstTrvldHiResl");
+        JSONObject data = new JSONObject().put("vehicle", vehicle).put("signals", new JSONObject().put("ODOMETER", odometer));
+        List<DataSheet.Row> rows = DataSheet.rows(data, false);
+        assertEquals("VHAL INFO_MODEL", find(rows, "Model").source);
+        assertEquals("12000.5 km", find(rows, "Odometer").value);
+        vehicle.put("modelAuto", false);
+        odometer.put("v", 12000).put("src", "VHAL PERF_ODOMETER");
+        rows = DataSheet.rows(data, false);
+        assertEquals("Settings", find(rows, "Model").source);
+        assertEquals("12000 km", find(rows, "Odometer").value);
+        vehicle.remove("modelSource");
+        vehicle.put("modelAuto", true);
+        assertEquals("", find(DataSheet.rows(data, false), "Model").source);
+    }
+
     @Test public void theOdometerComesFromTheZoneControllerFrame() {
         // a made-up 12,345 km written with the DBC's Motorola bit order into a zeroed 64-byte CAN FD frame
         byte[] frame = new byte[64];
@@ -134,5 +179,41 @@ public class DataSheetTest {
         assertEquals("Needs 30 km of driving", notes[SchematicData.RANGE_REAL_VIEW]);
         assertTrue(Double.isNaN(share[SchematicData.RANGE_REAL_VIEW]));
         assertEquals(267, SchematicData.rangeNumber("\u2248 267"), 0);
+    }
+
+    @Test public void hybridTripAndChassisRowsPopulateFromHybridObject() throws Exception {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        JSONObject d = new JSONObject()
+                .put("signals", new JSONObject().put("ODOMETER", new JSONObject().put("v", 73247).put("src", "EVCC · VHAL PERF_ODOMETER")))
+                .put("isgVoltageV", 385.5).put("isgCurrentA", 0.0)
+                .put("flow", new JSONObject().put("whlMotV", 0.0).put("whlMotA", 0.0).put("whlMotW", 0.0))
+                .put("hybrid", new JSONObject()
+                        .put("fuelRangeKm", 164).put("combinedRangeKm", 342).put("fuelPct", 18)
+                        .put("driveMode", 16).put("hybridBatteryMode", 3).put("regenLevel", 1)
+                        .put("engineMileageKm", 9954).put("fuelSavedL", 47.6).put("engineRpm", 0)
+                        .put("tripAvgElc", 17.8).put("tripAvgFuel", 0.1).put("tripDistanceKm", 3029.2)
+                        .put("tripAvgSpeed", 33.0).put("tripDurationS", 330300)
+                        .put("energyDrivingPct", 89).put("energyClimatePct", 4)
+                        .put("energyBatteryPct", 1).put("energyOtherPct", 6)
+                        .put("cabinTempC", 27.1).put("ambientTempC", 19.0)
+                        .put("batteryWarning", 1).put("thermalRunaway", 0)
+                        .put("tirePressureFl", 2.6).put("tirePressureFr", 2.5)
+                        .put("tirePressureRl", 2.6).put("tirePressureRr", 2.6)
+                        .put("tireTempFl", 20).put("tireTempFr", 17)
+                        .put("tireTempRl", 17).put("tireTempRr", 17)
+                        .put("maintenanceKm", 12491).put("maintenanceDays", 331)
+                        .put("v2lEnergyKwh", 0.7).put("chargeMaxCurrentA", 32));
+        List<DataSheet.Row> rows = DataSheet.rows(d, false);
+        assertEquals("164 km", find(rows, "Fuel range").value);
+        assertEquals("342 km", find(rows, "Combined range").value);
+        assertEquals("Standard", find(rows, "Drive mode").value);
+        assertEquals("Force charge", find(rows, "Battery usage mode").value);
+        assertEquals("63293 km (86.4 %)", find(rows, "Pure EV mileage").value);
+        assertEquals("17.8 kWh/100km", find(rows, "Car avg electric use").value);
+        assertEquals("89 %", find(rows, "Energy split · Driving").value);
+        assertEquals("27.1 °C", find(rows, "Cabin temperature").value);
+        assertEquals("2.6 / 2.5 / 2.6 / 2.6 bar", find(rows, "Tire pressure (FL/FR/RL/RR)").value);
+        assertEquals("20 / 17 / 17 / 17 °C", find(rows, "Tire temperature (FL/FR/RL/RR)").value);
+        assertEquals("0.7 kWh", find(rows, "Last V2L energy").value);
     }
 }

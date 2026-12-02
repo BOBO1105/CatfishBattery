@@ -40,7 +40,7 @@ final class SchematicReadings {
     static Band cellBand(double value, double median) {
         if (!Double.isFinite(value)) return Band.WAIT;
         double delta = Math.abs(value - median);
-        if (value < 2800 || value > 3650 || delta > 8) return Band.DANGER;
+        if (CellsModel.cellBad(value) || delta > 8) return Band.DANGER;
         return delta > 2 ? Band.WARN : Band.GOOD;
     }
 
@@ -78,7 +78,7 @@ final class SchematicReadings {
 
     /** "391.5 V × 2.7 A = 1.1 kW OUT": the pack's volts times amps, then the power with its direction. */
     static String powerLine(double volts, double amps) {
-        return UiFormat.fixed(volts,1," V") + " \u00d7 " + UiFormat.fixed(Math.abs(amps),1," A") + " = "
+        return UiFormat.fixed(volts,1," V") + " \u00d7 " + UiFormat.fixed(VehicleProfile.hasVerifiedCurrentDirection() ? Math.abs(amps) : amps,1," A") + " = "
                 + packPower(volts * amps);
     }
 
@@ -95,6 +95,10 @@ final class SchematicReadings {
         JSONObject flow = data.optJSONObject("flow");
         double v2lW = opt(flow,"v2lV",0,300) * opt(flow,"v2lA",0,100);
         if (v2lW >= 50) return INLET_V2L;
+        String kind = flow == null ? "" : flow.optString("dx11ChargingKind");
+        if ("dc".equals(kind)) return INLET_DC;
+        if ("ac".equals(kind)) return INLET_AC;
+        if (!VehicleProfile.hasVerifiedCurrentDirection()) return INLET_NONE;
         double amps = opt(data,"battCurrentA",-1000,1000);
         if (!(amps < -.5)) return INLET_NONE;
         if (FlowGeometry.plugged(Double.NaN,opt(flow,"dcHandle",0,5))) return INLET_DC;
@@ -107,6 +111,7 @@ final class SchematicReadings {
     }
 
     static String packPower(double watts) {
+        if (!VehicleProfile.hasVerifiedCurrentDirection()) return UiFormat.power(watts);
         double absolute = Math.abs(watts);
         return UiFormat.power(absolute) + (absolute >= 30 ? " " + I18n.t(watts < 0 ? "IN" : "OUT") : "");
     }

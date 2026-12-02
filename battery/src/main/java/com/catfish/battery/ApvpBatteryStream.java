@@ -16,6 +16,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
@@ -47,11 +49,18 @@ final class ApvpBatteryStream implements AutoCloseable {
     // range under rated conditions, in either display mode: 269 km at 60 % on the car, 2026-12-01).
     static final int SENSOR_COUNT = 0x7F000001, RANGE_MODE = 0x7F000002, FULL_RANGE = 0x7F000003, RATED_REMAIN = 0x7F000004,
             SPEED_MS = 0x7F000005; // VehSpdLgtA: vehicle speed in m/s (= PERF_VEHICLE_SPEED, which the VHAL stream never sends here)
+    // App keys for DX11-specific measurements: display SOC, electric range, P3 traction motor, hybrid & charging detail.
+    static final int DX11_DISPLAY_SOC = 0x7F000006, DX11_ELECTRIC_RANGE = 0x7F000007,
+            WHL_MOT_A = 0x7F000008, WHL_MOT_V = 0x7F000009,
+            DX11_AC_CHARGE_W = 0x7F00000A, DX11_V2L_POWER_W = 0x7F00000B, DX11_V2L_ENERGY_KWH = 0x7F00000C,
+            DX11_ENGINE_RPM = 0x7F00000D, DX11_PROPULSION_MODE = 0x7F00000E, DX11_BATT_USAGE_MODE = 0x7F00000F,
+            DX11_THERM_PRECOND = 0x7F000010, DX11_POWER_LIMIT = 0x7F000011, DX11_TOTAL_CHRG_MIN = 0x7F000012;
     private static final int[] POLLED = {RANGE_MODE};
     private static final int[] IDS = {308282803,308282801,CELL_UI_ARRAY,CELL_TEMP_ARRAY,308282837,308282838,308282836,308282129,308282181,306185790,308282947,308282958,306185644,308282795,
             306184675,306184674,306184676,308281832,308282990,306184741,306185030,308282798,
             306185657,306185799,308282952,308282950,306185797,306185645,306184632,306184633,308282806,306185647,308282987,291504192,308282946,308282944,306185807,306185808,306185842,
-            308282810,306185663,CELL_U_MAX,CELL_U_MIN,CELL_T_SENSOR,CELL_T_VALUE,SENSOR_COUNT,RANGE_MODE,FULL_RANGE,RATED_REMAIN,SPEED_MS};
+            308282810,306185663,CELL_U_MAX,CELL_U_MIN,CELL_T_SENSOR,CELL_T_VALUE,SENSOR_COUNT,RANGE_MODE,FULL_RANGE,RATED_REMAIN,SPEED_MS,DX11_DISPLAY_SOC,DX11_ELECTRIC_RANGE,WHL_MOT_A,WHL_MOT_V,
+            DX11_AC_CHARGE_W,DX11_V2L_POWER_W,DX11_V2L_ENERGY_KWH,DX11_ENGINE_RPM,DX11_PROPULSION_MODE,DX11_BATT_USAGE_MODE,DX11_THERM_PRECOND,DX11_POWER_LIMIT,DX11_TOTAL_CHRG_MIN};
     private static final String[] NAMES = {"HvBattUDc","HvBattIDc1","PA_HvBattCellUIInfo_Res","PA_HvBattCellTinfo_Res","HvBattTMax","HvBattTMin","HvBattTAvg","VehBattUSysU","BattSocRaw","DcDcActvd","IDcDcActHiSide","IDcDcActLoSideIDcDcActLoSide","DCChrgSt","DCChaPwrAct",
             "HvCabinThermPwrCns","HvBattThermPwrCns","HvConvPwrAct","IsgIDc","IsgUDc","TotDrvPwrAct","BattCpEstimdRaw","HvBattCap",
             "HvSysRlyStsHvSysRlySts","OnBdChrgrSt","OnBdChrgrUAct","OnBdChrgrIAct","OnBdChrgrHndlSts1","DCChrgnHndlSts","ChrgLidAcSts","ChrgLidDCorAcDcSts","TotSingleChrgEgy","HvBattChrgnTiEstimd","RemnTiOfDrvChrg","PrpsnHvBattUsgOfChrgTarSOC","DchaUAct","DchaIAct","DischrgPwrExceedWarn","DischrgPwrExceedFlt","HvBattFullChrgCaution",
@@ -61,8 +70,91 @@ final class ApvpBatteryStream implements AutoCloseable {
             "HvBattVoltMaxSerlNr","CellUMax","CellUMin",
             // per-sensor cell temperature as two plain signals (build 244520 has no PA_HvBattCellTinfo_Res struct)
             "HvBattCellTInfoHvBattTSnsrNr","HvBattCellTInfoHvBattSnsrT",
-            "HvBattCellTNr","ShowTypOfDTESet","DstEstimdToEmptyForTarSoc1","DstEstimdToEmptyForDrvgElecPred","VehSpdLgtA"};
+            "HvBattCellTNr","ShowTypOfDTESet","DstEstimdToEmptyForTarSoc1","DstEstimdToEmptyForDrvgElecPred","VehSpdLgtA","DispHvBattLvlOfChrg","DstEstimdToEmptyForDrvgElec","WhlMotSysIdc","WhlMotSysUdc",
+            "ACChaPwrAct","DchaPwrAct","DchaEgyAct","EngNSafeEngN","DispOfPrpsnMod","PrpsnHvBattUsgModAct","HvBattSupChrgThermSts","HvBattLimnIndcn","TotChrgDischTime"};
     private static final String CELL_TEMP_STRUCT = "PA_HvBattCellTinfo_Res";
+
+    // Canonical app keys only. The APVP service always receives the name and the ID from its own DX11 table.
+    // Bounds are acceptance limits in the app's display units, not specifications for any battery variant.
+    private enum Dx11Scalar {
+        PACK_V(VehicleBatteryReader.BATT_VOLTAGE_V, 1, 1000),
+        PACK_A(VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000),
+        PACK_AH(VehicleBatteryReader.HV_BATT_CAP, 1, 1000),
+        LV_V(VehicleBatteryReader.LV_BATTERY_V, 1, 24),
+        DCDC_ACTIVE(VehicleBatteryReader.DCDC_ACTIVE, 0, 1),
+        DCDC_HIGH_A(VehicleBatteryReader.DCDC_HI_A, 0, 50),
+        DCDC_LOW_A(VehicleBatteryReader.DCDC_LO_A, 0, 300),
+        DCDC_W(VehicleBatteryReader.DCDC_W, 0, 10000),
+        DC_STATE(VehicleBatteryReader.DC_CHARGE_STATE, 0, 13),
+        DC_KW(VehicleBatteryReader.DC_CHARGE_KW, 0, 400),
+        CABIN_W(VehicleBatteryReader.CABIN_THERM_W, 0, 40000),
+        BATTERY_THERM_W(VehicleBatteryReader.BATT_THERM_W, 0, 40000),
+        ISG_A(VehicleBatteryReader.ISG_CURRENT_A, -1000, 1000),
+        ISG_V(VehicleBatteryReader.ISG_VOLTAGE_V, 0, 1000),
+        WHL_MOT_A(ApvpBatteryStream.WHL_MOT_A, -1000, 1000),
+        WHL_MOT_V(ApvpBatteryStream.WHL_MOT_V, 0, 1000),
+        TOT_DRIVE_PWR(VehicleBatteryReader.TOT_DRIVE_PWR, -1_000_000, 1_000_000),
+        HV_RELAY(306185657, 0, 3),
+        OBC_STATE(306185799, 0, 12),
+        OBC_V(308282952, 0, 1000),
+        OBC_A(308282950, 0, 200),
+        AC_PLUG(306185797, 0, 10),
+        DC_PLUG(306185645, 0, 5),
+        AC_LID(306184632, 1, 2),
+        DC_LID(306184633, 1, 2),
+        SESSION_KWH(308282806, 0, 200),
+        CHARGE_MINUTES(306185647, 0, 2046), // 2047 (0x7ff) while disconnected
+        DISCHARGE_V(308282946, 0, 1000),
+        DISCHARGE_A(308282944, 0, 200),
+        RANGE_MODE(ApvpBatteryStream.RANGE_MODE, 1, 2),
+        SPEED_MS(ApvpBatteryStream.SPEED_MS, -100, 100),
+        DISPLAY_SOC(DX11_DISPLAY_SOC, 0, 100),
+        ELECTRIC_RANGE(DX11_ELECTRIC_RANGE, 0, 1500),
+        AC_CHARGE_W(DX11_AC_CHARGE_W, 0, 50000),
+        V2L_POWER_W(DX11_V2L_POWER_W, 0, 50000),
+        V2L_ENERGY_KWH(DX11_V2L_ENERGY_KWH, 0, 200),
+        ENGINE_RPM(DX11_ENGINE_RPM, 0, 10000),
+        PROPULSION_MODE(DX11_PROPULSION_MODE, 0, 20),
+        BATT_USAGE_MODE(DX11_BATT_USAGE_MODE, 0, 7),
+        THERM_PRECOND(DX11_THERM_PRECOND, 0, 5),
+        POWER_LIMIT(DX11_POWER_LIMIT, 0, 10),
+        TOTAL_CHRG_MIN(DX11_TOTAL_CHRG_MIN, 0, 100000);
+
+        final int key;
+        final double minimum, maximum;
+
+        Dx11Scalar(int key, double minimum, double maximum) {
+            this.key = key;
+            this.minimum = minimum;
+            this.maximum = maximum;
+        }
+    }
+
+    private static final Map<Integer, Dx11Scalar> DX11_SCALARS = new LinkedHashMap<>();
+    private static final Map<Integer, String> DX11_NAMES;
+    static {
+        for (Dx11Scalar signal : Dx11Scalar.values()) DX11_SCALARS.put(signal.key, signal);
+        Map<Integer, String> names = new LinkedHashMap<>();
+        for (int i = 0; i < IDS.length; i++) {
+            if (DX11_SCALARS.containsKey(IDS[i])) names.put(IDS[i], NAMES[i]);
+        }
+        DX11_NAMES = Collections.unmodifiableMap(names);
+    }
+
+    static Map<Integer, String> lynk08SignalNames() { return DX11_NAMES; }
+
+    static boolean lynk08ScalarSupported(int key) { return DX11_SCALARS.containsKey(key); }
+
+    static boolean lynk08ValueValid(int key, double value) {
+        Dx11Scalar signal = DX11_SCALARS.get(key);
+        if (signal == null || !Double.isFinite(value) || value < signal.minimum || value > signal.maximum) return false;
+        // APVP type 0x00400000 is Int32/Enum. DX11 integer/enum app keys also enforce whole numbers.
+        boolean wholeNumber = (key & 0x00ff0000) == 0x00400000 || key == DX11_ELECTRIC_RANGE || key == RANGE_MODE
+                || key == DX11_AC_CHARGE_W || key == DX11_V2L_POWER_W || key == DX11_PROPULSION_MODE
+                || key == DX11_BATT_USAGE_MODE || key == DX11_THERM_PRECOND || key == DX11_POWER_LIMIT
+                || key == DX11_TOTAL_CHRG_MIN;
+        return !wholeNumber || value == Math.rint(value);
+    }
 
     /** What is actually sent: the car's id and spelling per {@link #IDS} index; null name = not subscribed. */
     static final class Plan {
@@ -70,6 +162,9 @@ final class ApvpBatteryStream implements AutoCloseable {
         final String[] names = new String[IDS.length];
         final List<String> missing = new ArrayList<>();
         int resolved;
+        final boolean dx11;
+
+        Plan(boolean dx11) { this.dx11 = dx11; }
     }
     /** The hardcoded table (fw 1.2/1.3 era); used when the car's signal_config.json cannot be read. */
     static final Plan BUILT_IN = plan(null);
@@ -84,15 +179,25 @@ final class ApvpBatteryStream implements AutoCloseable {
      * built-in ids and names are sent unchanged (the old behaviour).
      */
     static Plan plan(Map<String, Integer> table) {
-        Plan plan = new Plan();
+        return plan(table, false);
+    }
+
+    static Plan plan(Map<String, Integer> table, boolean dx11) {
+        Plan plan = new Plan(dx11);
         boolean plainTemps = table != null && !table.containsKey(CELL_TEMP_STRUCT);
         for (int i = 0; i < IDS.length; i++) {
+            if (dx11) {
+                if (!lynk08ScalarSupported(IDS[i]) || table == null) continue;
+            } else if (IDS[i] >= DX11_DISPLAY_SOC && IDS[i] <= DX11_TOTAL_CHRG_MIN) {
+                continue;
+            }
             if (table == null) {
                 if (!plainCellTemp(i) && !tableOnly(i)) { plan.ids[i] = IDS[i]; plan.names[i] = NAMES[i]; plan.resolved++; }
                 continue;
             }
             if (plainCellTemp(i) && !plainTemps) continue;
-            String name = ApvpSignalConfig.carName(table, NAMES[i]);
+            String name = dx11 ? NAMES[i] : ApvpSignalConfig.carName(table, NAMES[i]);
+            if (dx11 && !table.containsKey(name)) name = null;
             if (name == null) { plan.missing.add(NAMES[i]); continue; }
             plan.ids[i] = table.get(name); plan.names[i] = name; plan.resolved++;
         }
@@ -100,6 +205,11 @@ final class ApvpBatteryStream implements AutoCloseable {
     }
 
     static Plan resolvePlan() {
+        if (VehicleProfile.usesLynk08Signals()) {
+            Map<String, Integer> table = ApvpSignalConfig.loadDx11(ApvpSignalConfig.ROOT);
+            return plan(table, true);
+        }
+        if (!VehicleProfile.usesE245Protocols()) return plan(null, true); // mismatched manual override on DX11
         Map<String, Integer> table = ApvpSignalConfig.load(ApvpSignalConfig.ROOT);
         if (table == null) { Log.i(TAG, "No APVP signal table; using built-in signal ids"); return BUILT_IN; }
         Plan plan = plan(table);
@@ -161,36 +271,55 @@ final class ApvpBatteryStream implements AutoCloseable {
 
     /** Reads the {@link #POLLED} signals once (readSignal) and again every {@link #POLL_S} s while this connection lives. */
     private void poll(long attempt, Plan active) {
-        if (closed || attempt != generation) return;
-        ManagedChannel ch = channel;
+        ManagedChannel ch;
+        synchronized (this) {
+            if (!current(attempt, active)) return;
+            ch = channel;
+        }
         for (int key : POLLED) for (int i = 0; i < IDS.length; i++) {
             if (IDS[i] != key || active.names[i] == null || ch == null) continue;
             try {
                 byte[] reply = ClientCalls.blockingUnaryCall(ch, READ, CallOptions.DEFAULT.withDeadlineAfter(3, TimeUnit.SECONDS),
                         identify(active.ids[i], active.names[i]));
-                if (attempt == generation) decodeSignal(reply, active, listener, null);
+                synchronized (this) {
+                    if (!current(attempt, active)) return;
+                    decodeSignal(reply, active, listener, null);
+                }
             } catch (RuntimeException e) { Log.d(TAG, "APVP read of " + active.names[i] + " failed: " + e.getMessage()); }
         }
-        worker.schedule(() -> poll(attempt, active), POLL_S, TimeUnit.SECONDS);
+        synchronized (this) {
+            if (current(attempt, active)) worker.schedule(() -> poll(attempt, active), POLL_S, TimeUnit.SECONDS);
+        }
     }
 
-    private void connect() {
+    private boolean current(long attempt, Plan active) {
+        if (closed || attempt != generation) return false;
+        return active.dx11 ? VehicleProfile.usesLynk08Signals() : VehicleProfile.usesE245Protocols();
+    }
+
+    private synchronized void connect() {
         if (closed) return;
         final long attempt = ++generation;
         try {
             releaseTransport();
             if (plan == null) plan = resolvePlan();
             final Plan active = plan;
+            if (active.resolved == 0) {
+                listener.connected(false);
+                return;
+            }
             final TempMux mux = new TempMux(); // per connection: the server's initial values restart it
             channel = OkHttpChannelBuilder.forAddress(HOST, PORT).usePlaintext().build();
             call = channel.newCall(DESCRIPTOR, CallOptions.DEFAULT);
             StreamObserver<byte[]> response = new StreamObserver<byte[]>() {
                 @Override public void onNext(byte[] value) {
-                    if (closed || attempt != generation) return;
-                    try {
-                        decodeUpdate(value, active, mux, listener);
-                        if (!healthy) { healthy = true; listener.connected(true); Log.i(TAG, "APVP battery subscription receiving"); }
-                    } catch (RuntimeException e) { Log.w(TAG, "Rejected malformed APVP battery payload", e); }
+                    synchronized (ApvpBatteryStream.this) {
+                        if (!current(attempt, active)) return;
+                        try {
+                            decodeUpdate(value, active, mux, listener);
+                            if (!healthy) { healthy = true; listener.connected(true); Log.i(TAG, "APVP battery subscription receiving"); }
+                        } catch (RuntimeException e) { Log.w(TAG, "Rejected malformed APVP battery payload", e); }
+                    }
                 }
                 @Override public void onError(Throwable t) { dropped(attempt); }
                 @Override public void onCompleted() { dropped(attempt); }
@@ -205,8 +334,9 @@ final class ApvpBatteryStream implements AutoCloseable {
         }
     }
 
-    private void dropped(long attempt) {
+    private synchronized void dropped(long attempt) {
         if (closed || attempt != generation) return;
+        generation++;
         healthy = false; listener.connected(false);
         Log.w(TAG, "APVP battery subscription disconnected");
         worker.schedule(this::connect, 5, TimeUnit.SECONDS);
@@ -298,7 +428,12 @@ final class ApvpBatteryStream implements AutoCloseable {
         // Replies are reported under the app's own id (IDS), whatever id this firmware uses.
         int index=-1;for(int i=0;i<IDS.length;i++) {
             if(plan.names[i]==null) continue;
-            if(name.isEmpty()?id==plan.ids[i]:name.equals(plan.names[i]) || name.equals(NAMES[i])) index=i;
+            if (plan.dx11) {
+                // A name/ID disagreement can identify a different property on another revision of DX11.
+                if (name.isEmpty() ? id == plan.ids[i] : name.equals(plan.names[i]) && (id == 0 || id == plan.ids[i])) index = i;
+            } else if (name.isEmpty() ? id == plan.ids[i] : name.equals(plan.names[i]) || name.equals(NAMES[i])) {
+                index = i;
+            }
         }
         if(index<0) return;
         id=IDS[index];
@@ -306,14 +441,14 @@ final class ApvpBatteryStream implements AutoCloseable {
         Double scalar=null;
         if(!struct && floats!=null && floats.length==4) {
             float value=ByteBuffer.wrap(floats).order(ByteOrder.LITTLE_ENDIAN).getFloat();
-            if(Float.isFinite(value)) scalar=(double)value;
+            if(plan.dx11 || Float.isFinite(value)) scalar=(double)value;
         } else if(!struct && floats==null) {
             Long value=integer!=null?integer:varint;
             if(value!=null) scalar=(double)value;
         }
         if(scalar!=null) {
             if(id==CELL_T_SENSOR || id==CELL_T_VALUE) { if(pair!=null) pair[id==CELL_T_SENSOR?0:1]=scalar; }
-            else listener.scalar(id,scalar);
+            else listener.scalar(id, plan.dx11 && !lynk08ValueValid(id, scalar) ? Double.NaN : scalar);
         }
         if(struct && bytes!=null) {
             int[] data=structData(bytes,id==CELL_UI_ARRAY?24:6);
@@ -371,5 +506,5 @@ final class ApvpBatteryStream implements AutoCloseable {
         if (channel != null) try { channel.shutdownNow(); } catch (Exception ignored) { }
         call = null; channel = null;
     }
-    @Override public void close() { closed = true; generation++; worker.shutdownNow(); releaseTransport(); }
+    @Override public synchronized void close() { closed = true; generation++; worker.shutdownNow(); releaseTransport(); }
 }

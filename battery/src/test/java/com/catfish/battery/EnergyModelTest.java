@@ -12,6 +12,22 @@ public class EnergyModelTest {
     private static final double N = Double.NaN;
     private static final long H = 3_600_000L;
 
+    @Test public void canTenthsRoundTripThroughTripHistory() {
+        EnergyModel.Trip trip = new EnergyModel.Trip(1L, 2L, 12345.9, 12346.1, 0, 0, 0, 0,
+                Double.NaN, Double.NaN, 80, 79);
+        EnergyModel.Trip restored = EnergyModel.Trip.parse(trip.csv());
+        assertEquals(12345.9, restored.odoStart, 0);
+        assertEquals(12346.1, restored.odoEnd, 0);
+        assertEquals(0.2, restored.km(), 1e-9);
+    }
+
+    @Test public void aMissingCanEndpointDoesNotDiluteOtherTripsRangeAchievement() {
+        EnergyModel.Trip known = new EnergyModel.Trip(0, H, 10, 25, 0, 0, 0, 0, N, N, 90, 85, 100, 85);
+        EnergyModel.Trip missing = new EnergyModel.Trip(H, 2 * H, 25, N, 0, 0, 0, 0, N, N, 85, 80, 85, 70);
+        EnergyModel.Summary summary = EnergyModel.summarize(Arrays.asList(known, missing), Collections.emptyList(), 0, 2 * H, 0);
+        assertEquals(1d, summary.achievement(), 0);
+    }
+
     @Test public void aTripAcrossTheEdgeCountsByItsShareOfTime() {
         assertEquals(0.5, EnergyModel.share(0, 10, 5, 100), 0);
         assertEquals(1, EnergyModel.share(5, 5, 0, 10), 0);

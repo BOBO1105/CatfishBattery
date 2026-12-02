@@ -16,13 +16,68 @@ public class VehicleProfileTest {
 
     @Test public void galaxyE5IsTheE245ModelNotTheOverseasEx5() {
         assertSame(VehicleProfile.Model.GALAXY_E5, VehicleProfile.detectModel("E245", "antora1000_e245", null));
-        assertSame(VehicleProfile.Model.GALAXY_E5, VehicleProfile.detectModel("", "", "999722"));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("", "", "999722"));
+        assertSame(VehicleProfile.Model.GALAXY_E5, VehicleProfile.detectModel("", "antora1000_e245", "999722"));
         assertSame(VehicleProfile.Model.EX5, VehicleProfile.detectModel("Geely EX5", "antora1000_e245", null));
         // other cars on the e245 platform are not the Galaxy E5
         assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("E245-A1", "antora1000_e245", null));
         assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("E06_E245-A2-LITE", "antora1000_e245", null));
         assertSame(VehicleProfile.Model.EX5_EMI, VehicleProfile.detectModel("x", "antora1000_p145_eu", null));
         assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("sdk_gcar", "sdk_gcar_x86", null));
+    }
+
+    @Test public void sharedVhalIdentifiersNeverOverrideTheConfirmedVehicleBuild() {
+        VehicleProfile.Identification car = VehicleProfile.identify("se1000_dx11_slave", "", "SiEngine");
+        assertSame(VehicleProfile.Model.LYNK_08, car.model);
+        assertEquals("Build.MODEL", car.source);
+        assertEquals("Build.PRODUCT", VehicleProfile.identify("", "se1000_dx11_slave_car", "SiEngine").source);
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("", "", "SiEngine"));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("DX11-A1", "pikes_p177", "999722"));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("DX11-A1", "pikes_p177", "领克 08"));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("E245-A1", "antora1000_e245", "999722"));
+        assertSame(VehicleProfile.Model.EX5, VehicleProfile.detectModel("Geely EX5", "antora1000_e245", "999722"));
+        assertSame(VehicleProfile.Model.EX5_EMI, VehicleProfile.detectModel("Geely EX5", "antora1000_p145_eu", "999722"));
+    }
+
+    @Test public void aModelNameRecognizesTheFamilyAndOnlyHardwareEvidenceOpensOldDx11Channels() throws Exception {
+        VehicleProfile.Identification family = VehicleProfile.identify("", "", "领克 08 EM-P");
+        VehicleProfile.applyIdentity(family);
+        assertSame(VehicleProfile.Model.LYNK_08, VehicleProfile.detectedModel());
+        assertSame(VehicleProfile.Route.UNMATCHED, VehicleProfile.route());
+        assertFalse(VehicleProfile.becmSohReadable());
+        assertEquals("VHAL INFO_MODEL", new org.json.JSONObject(VehicleProfile.json()).getString("modelSource"));
+        VehicleProfile.applyIdentity(VehicleProfile.identify("", "", " DX11 "));
+        assertSame(VehicleProfile.Route.DX11, VehicleProfile.route());
+        VehicleProfile.applyIdentity(family);
+        assertSame(VehicleProfile.Route.DX11, VehicleProfile.route());
+        VehicleProfile.setManual(VehicleProfile.Model.EX5);
+        VehicleProfile.applyIdentity(VehicleProfile.identify("", "", "se1000_dx11_slave"));
+        assertSame(VehicleProfile.Model.EX5, VehicleProfile.model());
+        assertSame(VehicleProfile.Route.UNMATCHED, VehicleProfile.route());
+        VehicleProfile.setManual(null);
+        assertSame(VehicleProfile.Route.DX11, VehicleProfile.route());
+    }
+
+    @Test public void existingPackagesKeepTheirHistoryWhenTheSharedReaderSelectsTheirOriginalProtocol() {
+        assertEquals("battery-history", BatteryDataHub.historyFolder(VehicleProfile.Route.E245, "com.catfish.battery"));
+        assertEquals("battery-history-dx11", BatteryDataHub.historyFolder(VehicleProfile.Route.DX11, "com.catfish.battery"));
+        assertEquals("battery-history", BatteryDataHub.historyFolder(VehicleProfile.Route.DX11, "com.catfish.battery.lynk08"));
+        assertEquals("battery-history-e245", BatteryDataHub.historyFolder(VehicleProfile.Route.E245, "com.catfish.battery.lynk08"));
+        assertEquals("battery-history-unmatched", BatteryDataHub.historyFolder(VehicleProfile.Route.UNMATCHED, "com.catfish.battery"));
+    }
+
+    @Test public void detectedNmcRetainsNominalEnergyWithoutUsingLfpCellThresholds() throws Exception {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        VehicleProfile.observeCellMax(4.05);
+        VehicleProfile.observeCells(100);
+        VehicleProfile.observeCapacity(100);
+        assertTrue(VehicleProfile.nmcPack());
+        assertFalse(VehicleProfile.hasLfpReference());
+        assertFalse(CellsModel.cellBad(4050));
+        assertEquals(36.5, new org.json.JSONObject(VehicleProfile.json()).getDouble("kwh"), 0.001);
+        VehicleProfile.setManual(VehicleProfile.Model.LYNK_08);
+        assertFalse(VehicleProfile.nmcPack());
+        assertTrue(Double.isNaN(VehicleProfile.energyKwh()));
     }
 
     @Test public void thePackComesFromTheBmsAlone() {
@@ -63,6 +118,77 @@ public class VehicleProfileTest {
         assertEquals(9, VehicleProfile.sensorCount());
         VehicleProfile.observeSensorCount(8);
         assertEquals(8, VehicleProfile.sensorCount());
+    }
+
+    @Test public void dx11ScopesObservationsAndKeepsCapacitySeparateFromAvailableEnergy() throws Exception {
+        assertSame(VehicleProfile.Model.LYNK_08, VehicleProfile.detectModel("DX11", "", null));
+        assertSame(VehicleProfile.Model.LYNK_08, VehicleProfile.detectModel("", "DX11", null));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("DX110", "p171", null));
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.EX5);
+        VehicleProfile.observeCells(116);
+        VehicleProfile.observeUsableEnergy(42_000);
+        VehicleProfile.observeSocWindow(3, 100);
+        VehicleProfile.setManual(VehicleProfile.Model.LYNK_08);
+        assertTrue(VehicleProfile.usesLynk08Signals());
+        assertFalse(VehicleProfile.becmSohReadable());
+        assertEquals(0, VehicleProfile.cellCount());
+        assertEquals(0, VehicleProfile.sensorCount());
+        assertEquals(0, VehicleProfile.usableWh());
+        assertTrue(Double.isNaN(VehicleProfile.displaySoc(70)));
+        VehicleProfile.observeNominalWh(36_500);
+        assertEquals("Reported pack capacity 36.5 kWh", VehicleProfile.packSummary());
+        assertEquals(36.5, VehicleProfile.energyKwh(), .001);
+        assertTrue(new org.json.JSONObject(VehicleProfile.json()).isNull("kwh"));
+        assertTrue(Double.isNaN(VehicleProfile.whPerSoc()));
+        VehicleProfile.observeCells(101);
+        VehicleProfile.observeCapacity(90);
+        assertTrue(Double.isNaN(VehicleProfile.nominalKwh(101, 90)));
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        VehicleProfile.setManual(VehicleProfile.Model.EX5);
+        assertFalse(VehicleProfile.usesE245Protocols());
+        assertFalse(VehicleProfile.becmSohReadable());
+        assertTrue(Double.isNaN(VehicleProfile.energyKwh()));
+    }
+
+    @Test public void dx11ShowsVerifiedFlowAndSchematicWithoutEx5CellOrLfpAssumptions() throws Exception {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        assertTrue(VehicleProfile.hasVerifiedCurrentDirection());
+        assertTrue(VehicleProfile.showsPackSchematic());
+        assertFalse(VehicleProfile.hasEx5PackDrawing());
+        org.json.JSONObject live = new org.json.JSONObject().put("streamConnected", true)
+                .put("battVoltageV", 385).put("battCurrentA", 1.0).put("dcdcOn", true)
+                .put("dcdcW", 300).put("lvBatteryV", 14.0).put("dcdcLoA", 21.5)
+                .put("vehicle", new org.json.JSONObject().put("ah", 113.0).put("reportedKwh", 43.48));
+        SchematicData view = new SchematicData(live);
+        assertEquals("385 W OUT", view.packPower);
+        assertTrue(view.hvOn);
+        assertFalse(view.charging);
+        assertEquals("In use", view.powerState);
+        assertEquals("400 V", view.packTag);
+        assertEquals("300 W", view.dcInPower);
+        assertEquals("ZCU report", view.dcInVA);
+        assertEquals("", view.dcEfficiency);
+        assertEquals(0, view.cells.length);
+        assertEquals(0, view.temperatures.length);
+        assertEquals("-- sensors", StatusFacts.from(live).sensorCount);
+        assertEquals("113.0 Ah", StatusFacts.from(live).nominalNote);
+        assertTrue(CellsModel.from(live).modules.isEmpty());
+
+        org.json.JSONObject dc = new org.json.JSONObject().put("streamConnected", true)
+                .put("battVoltageV", 360).put("battCurrentA", -10)
+                .put("flow", new org.json.JSONObject().put("dx11ChargingKind", "dc"));
+        SchematicData charge = new SchematicData(dc);
+        assertTrue(charge.charging);
+        assertEquals("Charging", charge.powerState);
+        assertEquals(SchematicReadings.INLET_DC, charge.inlet);
+        assertEquals("DC", charge.inletName);
+        assertEquals("3.6 kW", charge.chargePower);
+
+        live.put("expectedCellTempCount", 12);
+        assertFalse(new SchematicData(live).namedSensors);
+        assertEquals("S1", CellsModel.from(live).sensors.get(0).label);
+        assertEquals(CellsModel.GOOD, CellsModel.cellBand(3800, 3800));
+        assertEquals(SchematicReadings.Band.GOOD, SchematicReadings.cellBand(3800, 3800));
     }
 
     @Test public void anEmiIsToldApartByItsPlatform() {

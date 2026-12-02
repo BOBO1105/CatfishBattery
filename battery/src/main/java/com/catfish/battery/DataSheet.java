@@ -46,6 +46,21 @@ final class DataSheet {
     }
 
     private JSONArray sessions;
+    private JSONObject telemetrySources;
+
+    private String source(String field, String fallback) {
+        return telemetrySources == null ? fallback : telemetrySources.optString(field, "");
+    }
+
+    private String sources(String fallback, String... fields) {
+        if (telemetrySources == null) return fallback;
+        java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        for (String field : fields) {
+            String name = source(field, "");
+            if (!name.isEmpty()) names.add(name);
+        }
+        return String.join(" / ", names);
+    }
 
     /**
      * Typed paid amounts and charger kWh (owner, 2026-12-01): the only high-confidence money and loss figures. With
@@ -80,120 +95,275 @@ final class DataSheet {
     private void build(JSONObject d, boolean withCells) {
         JSONObject sig = d.optJSONObject("signals"), flow = d.optJSONObject("flow"), v = d.optJSONObject("vehicle"),
                 bms = d.optJSONObject("bms"), win = d.optJSONObject("socWindow"), use = d.optJSONObject("energyUse"),
-                soh = d.optJSONObject("soh"), totals = d.optJSONObject("totals");
+                soh = d.optJSONObject("soh"), totals = d.optJSONObject("totals"), hy = d.optJSONObject("hybrid");
         double volts = n(d, "battVoltageV"), amps = n(d, "battCurrentA"), lv = n(d, "lvBatteryV");
         double hiA = n(d, "dcdcHiA"), loA = n(d, "dcdcLoA");
         double nominalKwh = n(v, "kwh"), usable = Double.isFinite(n(bms, "leftWh")) ? n(bms, "leftWh") + n(bms, "roomWh") : n(v, "usableWh");
 
+        telemetrySources = d.optJSONObject("telemetrySources");
+        if (telemetrySources == null && VehicleProfile.reportsPackCapacity()) telemetrySources = new JSONObject();
+        boolean detailed = telemetrySources != null;
         group("Vehicle", "车辆");
-        row("Model", "车型", v == null ? "" : v.optString("modelName"), "Build.MODEL",
-                "From the head unit's build; pinned in Settings if wrong", "取自车机系统型号；识别错误时可在设置中指定");
+        String modelSource = v == null ? "" : v.optString("modelSource");
+        if (v != null && !v.optBoolean("modelAuto", true)) modelSource = t("Settings", "设置");
+        row("Model", "车型", v == null ? "" : v.optString("modelName"), modelSource,
+                "Detected from the head unit or vehicle model, or selected in Settings", "根据车机和车辆上报的型号识别，也可在设置中指定");
         String ch = d.optString("dataChannel", "evcc");
         row("Data channel", "数据通道", "native".equals(ch) ? t("Built-in channels", "自有通道") : t("EVCC Open API (auto fallback)", "EVCC 开放 API（自动回退）"),
                 t("Settings", "设置"), "Switchable in Settings > Data connection", "可在 设置 › 数据连接 中切换");
         double gear = sigV(sig, "GEAR");
         row("Gear", "挡位", Double.isFinite(gear) ? gearName((int) gear) : "", src(sig, "GEAR"), "VehicleGear: P = 4, R = 2, N = 1, D = 8", "车辆挡位枚举：P=4，R=2，N=1，D=8");
-        row("Speed", "车速", f(sigV(sig, "SPEED"), 1, " km/h"), src(sig, "SPEED"), "The signal is m/s; x 3.6", "信号单位为 m/s，乘以 3.6 换算为 km/h");
-        boolean fineOdo = src(sig, "ODOMETER").contains("Hi") || src(sig, "ODOMETER").contains("TotDst");
-        row("Odometer", "总里程", f(sigV(sig, "ODOMETER"), fineOdo ? 1 : 0, " km"), src(sig, "ODOMETER"),
-                "0.1 km from CAN TotDstTrvld / BkpOfDstTrvldHiResl when the car forwards them, else the 1 km value",
-                "车辆转发 CAN TotDstTrvld / BkpOfDstTrvldHiResl 时精度 0.1 km，否则用 1 km 精度的值");
+        row("Speed", "车速", f(sigV(sig, "SPEED"), 1, " km/h"), src(sig, "SPEED"), "Speed in km/h", "以 km/h 显示车速");
+        String odoSource = src(sig, "ODOMETER");
+        double odoVal = sigV(sig, "ODOMETER");
+        boolean fineOdo = (Double.isFinite(odoVal) && Math.abs(odoVal - Math.rint(odoVal)) > 1e-6)
+                || odoSource.contains("BkpOfDstTrvldHiResl") || odoSource.contains("TotDstTrvld")
+                || (VehicleProfile.supportsCanOdometerOverride() && odoSource.contains("CAN"));
+        row("Odometer", "总里程", f(odoVal, fineOdo ? 1 : 0, " km"), odoSource,
+                VehicleProfile.supportsCanOdometerOverride()
+                        ? "0.1 km from EVCC CAN when available, else VHAL PERF_ODOMETER (1 km)"
+                        : "0.1 km from CAN TotDstTrvld / BkpOfDstTrvldHiResl when the car forwards them, else the 1 km value",
+                VehicleProfile.supportsCanOdometerOverride()
+                        ? "EVCC CAN 可用时精度 0.1 km，否则回退到 VHAL PERF_ODOMETER（1 km）"
+                        : "车辆转发 CAN TotDstTrvld / BkpOfDstTrvldHiResl 时精度 0.1 km，否则用 1 km 精度的值");
 
         group("Charge level", "电量");
         double bmsSoc = sigV(sig, "SOC_BMS"), shown = sigV(sig, "SOC_DISPLAY");
         row("Displayed SOC", "表显 SOC", f(shown, 1, " %"), src(sig, "SOC_DISPLAY"),
-                "(BMS SOC − window min) ÷ (window max − window min) × 100; matches the cluster when rounded",
-                "（BMS SOC − 窗口下限）÷（窗口上限 − 窗口下限）× 100，四舍五入后与仪表一致");
+                "Cluster SOC reported by the vehicle, or BMS SOC mapped to a verified usable window",
+                "读取车辆表显 SOC，具备已验证窗口时可由 BMS SOC 映射");
         row("BMS SOC", "BMS SOC", f(bmsSoc, 2, " %"), src(sig, "SOC_BMS"), "The battery's own SOC over its whole window",
                 "电池管理系统自己的 SOC，按整个电量窗口计算");
-        row("Car SOC", "车机 SOC", f(n(d, "socCar"), 0, " %"), "VHAL TYPE_EV_BATTERY_PERCENTAGE", "Whole numbers, as on the cluster", "整数，与仪表显示一致");
+        row("Car SOC", "车机 SOC", f(n(d, "socCar"), 0, " %"), source("socCar", "VHAL TYPE_EV_BATTERY_PERCENTAGE"), "As reported by the head unit", "取自车机上报值");
         row("SOC window", "SOC 窗口", join(" – ", f(n(win, "min"), 1, " %"), f(n(win, "max"), 1, " %")),
-                "CAN 0x293 HvBattSocLimMin / Max", "The part of the BMS SOC the car may use; the cluster's 0–100 % maps onto it",
+                source("socWindow", "CAN 0x293 HvBattSocLimMin / Max"), "The part of the BMS SOC the car may use; the cluster's 0–100 % maps onto it",
                 "车辆可以使用的 BMS SOC 范围；表显 0–100 % 对应这一段");
 
         group("Battery pack", "电池包");
-        row("Cells in series", "串数", f(n(v, "seenCells"), 0, ""), "PA_HvBattCellUIInfo_Res frame 0", "Reported by the BMS", "BMS 上报");
-        row("Capacity", "容量", f(n(v, "ah"), 1, " Ah"), "HvBattCap", "Reported by the BMS (rated, not aged)", "BMS 上报的额定容量，不含衰减");
-        boolean nmc = VehicleProfile.nmcPack();
-        row("Nominal energy", "标称电量", f(nominalKwh, 2, " kWh"), "",
-                nmc ? "Cells × capacity × 3.65 V (NMC: a cell was seen above 3.75 V)" : "Cells × capacity × 3.2 V (LFP; no cell above 3.75 V seen)",
-                nmc ? "串数 × 容量 × 3.65 V（三元锂：曾出现高于 3.75 V 的单体）" : "串数 × 容量 × 3.2 V（磷酸铁锂：未出现高于 3.75 V 的单体）");
-        row("Pack voltage", "电池包电压", f(volts, 1, " V"), "HvBattUDc", "Measured", "实测");
-        row("Pack current", "电池包电流", f(amps, 1, " A"), "HvBattIDc1", "Positive = out of the pack", "正值为放电");
+        row("Cells in series", "串数", n(v, "seenCells") > 0 ? f(n(v, "seenCells"), 0, "") : "", source("seenCells", "PA_HvBattCellUIInfo_Res frame 0"), "Reported by the BMS", "BMS 上报");
+        row("Capacity", "容量", f(n(v, "ah"), 1, " Ah"), source("hvBattCap", "HvBattCap"), "Reported by the BMS (rated, not aged)", "BMS 上报的额定容量，不含衰减");
+        if (VehicleProfile.reportsPackCapacity()) {
+            row("Reported pack capacity", "车机报告容量", f(n(v, "reportedKwh"), 2, " kWh"), source("nominalWh", ""),
+                    "Capacity reported by the head unit, converted from Wh", "车机上报的容量，由 Wh 换算");
+        } else {
+            boolean nmc = VehicleProfile.nmcPack();
+            row("Nominal energy", "标称电量", f(nominalKwh, 2, " kWh"), "",
+                    nmc ? "Cells × capacity × 3.65 V (NMC: a cell was seen above 3.75 V)" : "Cells × capacity × 3.2 V (LFP; no cell above 3.75 V seen)",
+                    nmc ? "串数 × 容量 × 3.65 V（三元锂：曾出现高于 3.75 V 的单体）" : "串数 × 容量 × 3.2 V（磷酸铁锂：未出现高于 3.75 V 的单体）");
+        }
+        row("Pack voltage", "电池包电压", f(volts, 1, " V"), source("battVoltageV", "HvBattUDc"), "Measured", "实测");
+        row("Pack current", "电池包电流", f(amps, 1, " A"), source("battCurrentA", "HvBattIDc1"), VehicleProfile.hasVerifiedCurrentDirection() ? "Positive = out of the pack" : "Signed current as reported", VehicleProfile.hasVerifiedCurrentDirection() ? "正值为放电" : "保留车机上报的电流正负号");
         row("Pack power", "电池包功率", f(volts * amps / 1000, 2, " kW"), "", "Voltage × current", "电压 × 电流");
         double hi = n(d, "cellMaxV"), lo = n(d, "cellMinV");
-        row("Highest cell", "最高单体", f(hi * 1000, 0, " mV"), "CellUMax", "BMS's own maximum", "BMS 上报的最高单体电压");
-        row("Lowest cell", "最低单体", f(lo * 1000, 0, " mV"), "CellUMin", "BMS's own minimum", "BMS 上报的最低单体电压");
+        row("Highest cell", "最高单体", f(hi * 1000, 0, " mV"), source("cellMaxV", "CellUMax"), "BMS's own maximum", "BMS 上报的最高单体电压");
+        row("Lowest cell", "最低单体", f(lo * 1000, 0, " mV"), source("cellMinV", "CellUMin"), "BMS's own minimum", "BMS 上报的最低单体电压");
         row("Cell spread", "单体压差", f((hi - lo) * 1000, 0, " mV"), "", "Highest − lowest", "最高 − 最低");
         row("Temperature max / min / avg", "温度 最高 / 最低 / 平均",
                 join(" / ", f(n(d, "battTempMaxC"), 1, " °C"), f(n(d, "battTempMinC"), 1, " °C"), f(n(d, "battTempAvgC"), 1, " °C")),
-                "HvBattTMax / TMin / TAvg", "Reported by the BMS", "BMS 上报");
-        row("Temperature sensors", "温度传感器", f(n(v, "sensors"), 0, ""), "HvBattCellTNr", "Reported by the BMS", "BMS 上报");
+                sources("HvBattTMax / TMin / TAvg", "battTempMaxC", "battTempMinC", "battTempAvgC"), "Reported by the BMS", "BMS 上报");
+        row("Temperature sensors", "温度传感器", n(v, "sensors") > 0 ? f(n(v, "sensors"), 0, "") : "", source("sensors", "HvBattCellTNr"), "Reported by the BMS", "BMS 上报");
         double sohPct = Double.isFinite(n(bms, "sohPct")) ? n(bms, "sohPct") : n(soh, "pct");
-        row("State of health", "健康度 SOH", f(sohPct, 1, " %"), Double.isFinite(n(bms, "sohPct")) ? "CAN 0x293 HvBattEgyCdn" : "BECM DID 496D / CAN",
-                "Reported by the BMS, 0.5 % steps over CAN", "BMS 上报；CAN 上的精度为 0.5 %");
+        row("State of health", "健康度 SOH", f(sohPct, 1, " %"), source("sohPct", Double.isFinite(n(bms, "sohPct")) ? "CAN 0x293 HvBattEgyCdn" : "BECM DID 496D / CAN"),
+                "Reported by the BMS", "BMS 上报");
 
         group("Energy", "能量");
         double left = n(d, "energyWh"), est = n(d, "energyEstWh");
         row("Energy left", "剩余电量", Double.isFinite(left) ? f(left / 1000, 2, " kWh") : Double.isFinite(est) ? "≈ " + f(est / 1000, 2, " kWh") : "",
                 src(sig, "ENERGY_LEFT"), "The BMS's energy still available; else window × SOC (≈)",
                 "BMS 计算的当前可放出电量；读不到时用 可用总电量 × SOC 估算（≈）");
-        row("Room to full", "可充入电量", f(n(bms, "roomWh") / 1000, 2, " kWh"), "CAN 0x298 HvBattEgyAvlChrg1", "Energy the pack can still take", "还能充进去的电量");
-        row("Usable energy", "可用总电量", f(usable / 1000, 2, " kWh"), "CAN 0x286 + 0x298", "Energy left + room to full: the BMS's whole window today, with ageing and temperature",
+        row("Room to full", "可充入电量", f(n(bms, "roomWh") / 1000, 2, " kWh"), source("roomWh", "CAN 0x298 HvBattEgyAvlChrg1"), "Energy the pack can still take", "还能充进去的电量");
+        row("Usable energy", "可用总电量", f(usable / 1000, 2, " kWh"), detailed ? src(sig, "USABLE") : "CAN 0x286 + 0x298", "Energy left + room to full: the BMS's whole window today, with ageing and temperature",
                 "剩余电量 + 可充入电量：BMS 当前的整个可用窗口，已计入衰减和温度");
         row("Usable vs nominal", "可用 / 标称", f(usable / 10 / nominalKwh, 1, " %"), "",
                 "Usable energy ÷ nominal: ageing (SOH), the BMS's reserve and cold all take a share",
                 "可用总电量 ÷ 标称电量：衰减（SOH）、BMS 保留电量和低温都会让它变小");
         row("Energy per 1 % SOC", "每 1 % SOC 电量", f(usable / 100, 0, " Wh"), "", "Usable energy ÷ 100", "可用总电量 ÷ 100");
-        row("BMS reading age", "BMS 数据时间", f(n(bms, "ageMs") / 1000, 0, " s"), "canspi (MQTT, subscribe only)", "Read once a minute; the frames are not forwarded in every car state",
+        row("BMS reading age", "BMS 数据时间", f(n(bms, "ageMs") / 1000, 0, " s"), source("bms", "canspi (MQTT, subscribe only)"), "Read once a minute; the frames are not forwarded in every car state",
                 "每分钟读取一次；部分车辆状态下这些帧不转发");
 
         group("Range", "续航");
         double mode = sigV(sig, "RANGE_MODE");
         String rangeSrc = d.optString("rangeSource", "");
-        row("Car range", "车机续航", f(n(d, "rangeKm"), 0, " km"), rangeSrc.isEmpty() ? "VHAL RANGE_REMAINING" : rangeSrc, "As the car shows it, under its display mode", "车机显示的续航，跟随车机的显示模式");
+        row(detailed ? "Displayed electric range" : "Car range", detailed ? "仪表纯电续航" : "车机续航", f(n(d, "rangeKm"), 0, " km"), rangeSrc.isEmpty() ? source("rangeKm", "VHAL RANGE_REMAINING") : rangeSrc, "As the car shows it, under its display mode", "车机显示的续航，跟随车机的显示模式");
+        if (detailed) {
+            row("Estimated electric range (APVP)", "纯电预估续航（APVP）", f(n(flow, "dx11EstimatedRangeKm"), 0, " km"),
+                    source("dx11EstimatedRangeKm", ""), "Separately reported electric range estimate", "单独上报的纯电预估里程");
+        }
+        if (hy != null) {
+            row("Fuel range", "燃油续航", f(n(hy, "fuelRangeKm"), 0, " km"), source("fuelRangeKm", ""),
+                    "Estimated remaining range on fuel", "车机估算的剩余燃油续航");
+            row("Combined range", "综合续航", f(n(hy, "combinedRangeKm"), 0, " km"), source("combinedRangeKm", ""),
+                    "Combined electric and fuel range reported by VHAL RANGE_REMAINING", "VHAL RANGE_REMAINING 上报的油电综合续航");
+        }
         row("Range display mode", "续航显示模式", mode == 1 ? t("Rated", "标称") : mode == 2 ? t("Dynamic", "动态") : "", src(sig, "RANGE_MODE"), "1 = rated, 2 = dynamic", "1 = 标称，2 = 动态");
         row("Rated-condition range", "标准工况续航", f(sigV(sig, "RANGE_RATED"), 0, " km"), src(sig, "RANGE_RATED"), "Remaining range under rated conditions, in either mode", "按标准工况算的剩余续航，两种模式下都有");
         row("Range at charge target", "目标 SOC 续航", f(sigV(sig, "FULL_RANGE"), 0, " km"), src(sig, "FULL_RANGE"), "Range once charged to the target SOC", "充到目标 SOC 后的续航");
         row("Rated range", "标称续航", f(n(v, "ratedKm"), 0, " km"), "", "Fitted from rated-condition range vs SOC, read at 100 %", "用标准工况续航与 SOC 拟合直线，取 100 % 处的值");
-        double whPerKm = n(use, "whPerKm");
+        double whPerKm = VehicleProfile.hasVerifiedCurrentDirection() ? n(use, "whPerKm") : Double.NaN;
         row("Measured driving use", "实测行驶电耗", f(whPerKm / 10, 1, " kWh/100km"), "App (trip ledger)",
                 "Pack energy out − regen, over the last " + (int) EnergyModel.REAL_KM + " km driven", "电池输出 − 动能回收，按最近 200 km 行驶计算");
         double realLeft = Double.isFinite(left) ? left : est;
         row("Real range", "真实续航", n(use, "km") >= EnergyModel.REAL_MIN_KM ? f(realLeft / whPerKm, 0, " km") : "", "",
                 "Energy left ÷ measured driving use (needs 50 km)", "剩余电量 ÷ 实测行驶电耗（需累计 50 km）");
 
+        if (hy != null) {
+            group("Hybrid & powertrain", "混动与动力");
+            double driveMode = n(hy, "driveMode");
+            row("Drive mode", "驾驶模式", Double.isFinite(driveMode) ? I18n.t(Lynk08Vhal.driveModeLabel(driveMode)) : "",
+                    source("driveMode", ""), "Current vehicle drive mode selection", "车辆当前驾驶模式");
+            double apvpUsage = n(hy, "apvpBatteryUsageMode"), vhalUsage = n(hy, "hybridBatteryMode");
+            String battModeText = Double.isFinite(apvpUsage) && apvpUsage > 0 ? I18n.t(Lynk08Vhal.apvpBatteryUsageLabel(apvpUsage))
+                    : Double.isFinite(vhalUsage) ? I18n.t(Lynk08Vhal.hybridBatteryModeLabel(vhalUsage)) : "";
+            String battModeSrc = Double.isFinite(apvpUsage) && apvpUsage > 0 ? source("apvpBatteryUsageMode", "") : source("hybridBatteryMode", "");
+            row("Battery usage mode", "电池能量管理", battModeText, battModeSrc,
+                    "Hybrid energy management strategy (Normal / Hold / Smart hold / Force charge)", "混动保电/强制保电策略");
+            row("Hybrid hold target SOC", "保电目标 SOC", f(n(hy, "hybridHoldSoc"), 0, " %"), source("hybridHoldSoc", ""),
+                    "Configured target SOC for battery hold or charge mode", "设定的保电或行车充电目标电量");
+            double regen = n(hy, "regenLevel");
+            row("Energy regeneration", "能量回收等级", Double.isFinite(regen) ? I18n.t(Lynk08Vhal.regenLevelLabel(regen)) : "",
+                    source("regenLevel", ""), "Regenerative braking strength level", "动能回收强度等级");
+            double propMode = n(hy, "propulsionMode");
+            row("Propulsion state", "动力驱动状态", Double.isFinite(propMode) ? I18n.t(Lynk08Vhal.propulsionStateLabel(propMode)) : "",
+                    source("propulsionMode", ""), "Active EV / engine / charging drive state", "当前电驱、发动机直驱或发电状态");
+            row("Engine speed", "发动机转速", f(n(hy, "engineRpm"), 0, " rpm"), source("engineRpm", ""),
+                    "Live engine RPM reported by VDDM", "VDDM 上报的实时发动机转速");
+            row("Fuel level", "燃油液位", f(n(hy, "fuelPct"), 0, " %"), source("fuelPct", ""),
+                    "Remaining fuel tank percentage", "油箱剩余油量百分比");
+            double engKm = n(hy, "engineMileageKm");
+            String evKmText = "";
+            if (Double.isFinite(odoVal) && Double.isFinite(engKm) && odoVal >= engKm && odoVal > 0) {
+                double evKm = odoVal - engKm;
+                evKmText = f(evKm, 0, " km") + " (" + f(evKm / odoVal * 100, 1, " %") + ")";
+            }
+            row("Pure EV mileage", "纯电累计里程", evKmText, "",
+                    "Odometer − engine mileage, and share of total distance", "总里程 − 发动机累计里程，及其占总里程比例");
+            row("Engine mileage", "发动机累计里程", f(engKm, 0, " km"), source("engineMileageKm", ""),
+                    "Cumulative distance driven with the engine", "发动机累计介入行驶里程");
+            row("Estimated fuel saved", "累计节油估算", f(n(hy, "fuelSavedL"), 1, " L"), source("fuelSavedL", ""),
+                    "Vehicle-estimated fuel saved over total mileage", "车机统计的总里程估算节油量");
+
+            group("Car trip computer & energy split", "车机行程与能耗分布");
+            row("Car avg electric use", "车机平均电耗", f(n(hy, "tripAvgElc"), 1, " kWh/100km"), source("tripAvgElc", ""),
+                    "Head-unit trip computer subtotal average electric consumption", "车机小计行程统计的平均电耗");
+            row("Car avg fuel use", "车机平均油耗", f(n(hy, "tripAvgFuel"), 1, " L/100km"), source("tripAvgFuel", ""),
+                    "Head-unit trip computer subtotal average fuel consumption", "车机小计行程统计的平均油耗");
+            row("Trip distance", "车机小计里程", f(n(hy, "tripDistanceKm"), 1, " km"), source("tripDistanceKm", ""),
+                    "Subtotal trip distance tracked by the head unit", "车机当前小计统计的总行驶里程");
+            row("Trip avg speed", "车机平均车速", f(n(hy, "tripAvgSpeed"), 1, " km/h"), source("tripAvgSpeed", ""),
+                    "Subtotal average speed tracked by the head unit", "车机当前小计统计的平均车速");
+            double tripSec = n(hy, "tripDurationS");
+            row("Trip duration", "车机行驶时长", Double.isFinite(tripSec) ? UiFormat.duration(tripSec / 60.0) : "",
+                    source("tripDurationS", ""), "Subtotal driving time tracked by the head unit", "车机当前小计统计的累计行驶时长");
+            row("Energy split · Driving", "能耗占比 · 驱动", f(n(hy, "energyDrivingPct"), 0, " %"), source("energyDrivingPct", ""),
+                    "Share of electrical energy used for propulsion", "用于驱动行驶的电量占比");
+            row("Energy split · Climate", "能耗占比 · 空调", f(n(hy, "energyClimatePct"), 0, " %"), source("energyClimatePct", ""),
+                    "Share of electrical energy used for cabin climate", "用于座舱空调的电量占比");
+            row("Energy split · Battery thermal", "能耗占比 · 电池温控", f(n(hy, "energyBatteryPct"), 0, " %"), source("energyBatteryPct", ""),
+                    "Share of electrical energy used for battery thermal management", "用于电池加热/冷却温控的电量占比");
+            row("Energy split · Other", "能耗占比 · 其他", f(n(hy, "energyOtherPct"), 0, " %"), source("energyOtherPct", ""),
+                    "Share of electrical energy used by low-voltage and other systems", "用于低压电子与其他系统的电量占比");
+        }
+
         group("DC-DC and 12 V", "DC-DC 与 12 V");
         Object on = d.opt("dcdcOn");
-        row("DC-DC", "DC-DC 状态", on instanceof Boolean ? ((Boolean) on ? t("On", "开启") : t("Off", "关闭")) : "", "DcDcActvd", "Converter running", "转换器是否工作");
-        row("HV side current", "高压侧电流", f(hiA, 1, " A"), "IDcDcActHiSide", "Measured by the converter", "DC-DC 实测");
+        row("DC-DC", "DC-DC 状态", on instanceof Boolean ? ((Boolean) on ? t("On", "开启") : t("Off", "关闭")) : "", source("dcdcOn", "DcDcActvd"), "Converter running", "转换器是否工作");
+        row("HV side current", "高压侧电流", f(hiA, 1, " A"), source("dcdcHiA", "IDcDcActHiSide"), "Measured by the converter", "DC-DC 实测");
         row("HV side power", "高压侧功率", f(volts * hiA, 0, " W"), "", "Pack voltage × HV side current: what the converter takes", "电池包电压 × 高压侧电流：DC-DC 从高压取的功率");
-        row("12 V side current", "低压侧电流", f(loA, 1, " A"), "IDcDcActLoSide", "Measured by the converter", "DC-DC 实测");
-        row("12 V voltage", "12 V 电压", f(lv, 1, " V"), "VehBattUSysU", "System voltage (the converter's output while it runs)", "12 V 系统电压（DC-DC 工作时即其输出电压）");
+        row("12 V side current", "低压侧电流", f(loA, 1, " A"), source("dcdcLoA", "IDcDcActLoSide"), "Measured by the converter", "DC-DC 实测");
+        row("12 V voltage", "12 V 电压", f(lv, 1, " V"), source("lvBatteryV", "VehBattUSysU"), "System voltage (the converter's output while it runs)", "12 V 系统电压（DC-DC 工作时即其输出电压）");
         row("12 V side power", "低压侧功率", f(lv * loA, 0, " W"), "", "12 V voltage × 12 V side current: what the 12 V loads and battery get",
                 "12 V 电压 × 低压侧电流：12 V 用电器和蓄电池实际得到的功率");
         row("Converter efficiency", "转换效率", f(lv * loA / (volts * hiA) * 100, 0, " %"), "", "12 V side ÷ HV side (rough at low load)", "低压侧 ÷ 高压侧（负载小时误差较大）");
-        row("Converter power (ZCU)", "DC-DC 功率（ZCU）", f(n(d, "dcdcW"), 0, " W"), "HvConvPwrAct", "The zone controller's figure, 20 W steps", "区域控制器给出的值，精度 20 W");
-        row("12 V battery SOC", "12 V 蓄电池 SOC", f(n(d, "socRaw"), 1, " %"), "BattSocRaw (ZCU battery sensor)",
+        row("Converter power (ZCU)", "DC-DC 功率（ZCU）", f(n(d, "dcdcW"), 0, " W"), source("dcdcW", "HvConvPwrAct"), "The zone controller's figure, 20 W steps", "区域控制器给出的值，精度 20 W");
+        row("12 V battery SOC", "12 V 蓄电池 SOC", f(n(d, "socRaw"), 1, " %"), source("socRaw", "BattSocRaw (ZCU battery sensor)"),
                 "From the 12 V battery sensor; sits near 100 % while the DC-DC keeps it charged", "来自 12 V 蓄电池传感器；DC-DC 持续补电时通常接近 100 %");
 
         group("Loads", "负载");
-        double motor = n(d, "isgVoltageV") * n(d, "isgCurrentA");
-        row("Motor", "电机", f(motor, 0, " W"), "IsgUDc × IsgIDc", "Inverter voltage × current", "电机控制器电压 × 电流");
-        row("Cabin climate", "座舱空调", f(n(d, "cabinThermW"), 0, " W"), "HvCabinThermPwrCns", "Reported", "车辆上报");
-        row("Battery thermal", "电池热管理", f(n(d, "battThermW"), 0, " W"), "HvBattThermPwrCns", "Reported", "车辆上报");
+        double isgV = n(d, "isgVoltageV"), isgA = n(d, "isgCurrentA"), isg = isgV * isgA;
+        double whlV = n(flow, "whlMotV"), whlA = n(flow, "whlMotA"), whl = n(flow, "whlMotW");
+        double motor = Double.isFinite(isg) && Double.isFinite(whl) ? isg + whl : Double.isFinite(isg) ? isg : whl;
+        row("Motor", "电机", f(motor, 0, " W"), sources("IsgUDc × IsgIDc", "isgVoltageV", "isgCurrentA", "whlMotV", "whlMotA"), "Inverter voltage × current", "电机控制器电压 × 电流");
+        if (hy != null) {
+            row("P1 ISG motor", "P1 发电/驱动电机", join(" · ", f(isgV, 1, " V"), f(isgA, 1, " A"), f(isg, 0, " W")),
+                    sources("IsgUDc / IsgIDc", "isgVoltageV", "isgCurrentA"), "P1 motor bus voltage, current and power", "P1 电机母线电压、电流与功率");
+            row("P3 traction motor", "P3 驱动电机", join(" · ", f(whlV, 1, " V"), f(whlA, 1, " A"), f(whl, 0, " W")),
+                    sources("WhlMotSysUdc / Idc", "whlMotV", "whlMotA"), "P3 drive motor bus voltage, current and power", "P3 驱动电机母线电压、电流与功率");
+        }
+        row("Cabin climate", "座舱空调", f(n(d, "cabinThermW"), 0, " W"), source("cabinThermW", "HvCabinThermPwrCns"), "Reported", "车辆上报");
+        row("Battery thermal", "电池热管理", f(n(d, "battThermW"), 0, " W"), source("battThermW", "HvBattThermPwrCns"), "Reported", "车辆上报");
 
         group("Charging", "充电");
-        row("Energy of the last charge", "本次 / 上次充入", f(n(flow, "chargeKwh"), 1, " kWh"), "TotSingleChrgEgy", "Reported by the BMS", "BMS 上报");
-        row("Charge time left", "充满剩余时间", f(n(flow, "chargeEtaMin"), 0, " min"), "HvBattChrgnTiEstimd", "Reported; 2047 = not charging", "车辆上报；2047 表示未在充电");
-        row("Charge target", "充电目标 SOC", f(n(flow, "targetSoc"), 0, " %"), "PrpsnHvBattUsgOfChrgTarSOC", "Reported", "车辆上报");
-        row("DC charge power", "直流充电功率", f(n(d, "dcChargeKw"), 1, " kW"), "DCChaPwrAct", "Reported", "车辆上报");
-        row("AC charger", "交流充电机", join(" · ", f(n(flow, "obcV"), 0, " V"), f(n(flow, "obcA"), 1, " A")), "OnBdChrgrUAct / IAct", "Reported", "车辆上报");
+        if (detailed) {
+            String kind = flow == null ? "" : flow.optString("dx11ChargingKind");
+            row("Charging type", "充电类型", "dc".equals(kind) ? t("DC charging", "直流充电") : "ac".equals(kind) ? t("AC charging", "交流充电") : "",
+                    source("dx11ChargingKind", ""), "Vehicle-reported charging state", "依据车辆上报的充电状态");
+            double cs = n(flow, "dx11ChargeState");
+            row("Charge state", "充电状态", Double.isFinite(cs) ? f(cs, 0, "") + " (" + I18n.t(Lynk08Vhal.chargeStateLabel(cs)) + ")" : "",
+                    source("dx11ChargeState", ""),
+                    "0/1/3/4 idle or ended, 2 AC, 15/24/28 DC, 8 V2L", "0/1/3/4 空闲或结束，2 交流充，15/24/28 直流充，8 对外放电");
+            double ps = n(flow, "dx11ConnectorState");
+            row("Charge connector", "充电枪连接", Double.isFinite(ps) ? f(ps, 0, "") + " (" + I18n.t(Lynk08Vhal.connectorStateLabel(ps)) + ")" : "",
+                    source("dx11ConnectorState", ""),
+                    "10/18 disconnected, 2/9/13/14/19/20/21 connected", "10/18 未连接，2/9/13/14/19/20/21 已连接");
+        }
+        if (hy != null) {
+            double plugType = n(hy, "chargePlugType");
+            row("Charge plug type", "充电枪类型", Double.isFinite(plugType) ? I18n.t(Lynk08Vhal.plugTypeLabel(plugType)) : "",
+                    source("chargePlugType", ""), "AC, DC or V2L plug classification", "交流、直流或对外放电枪类型");
+            row("Max AC current limit", "交流最大电流限制", f(n(hy, "chargeMaxCurrentA"), 0, " A"), source("chargeMaxCurrentA", ""),
+                    "Configured AC charging current limit", "车机设定的交流充电最大电流");
+            row("AC charge power", "交流充电功率", f(n(hy, "acChargeW"), 0, " W"), source("acChargeW", ""),
+                    "Active AC charging power reported by VDDM", "VDDM 上报的实时交流充电功率");
+            row("V2L discharge power", "对外放电功率", f(n(hy, "v2lPowerW"), 0, " W"), source("v2lPowerW", ""),
+                    "Active V2L external discharge power", "实时对外放电（V2L）功率");
+            row("Last V2L energy", "单次对外放电量", f(n(hy, "v2lEnergyKwh"), 1, " kWh"), source("v2lEnergyKwh", ""),
+                    "Energy delivered during the current or last V2L discharge", "本次或上次对外放电累计电量");
+            double chrgMin = n(hy, "totalChrgMin");
+            row("Last charge/discharge duration", "充放电时长", Double.isFinite(chrgMin) ? UiFormat.duration(chrgMin) : "",
+                    source("totalChrgMin", ""), "Total duration reported by TotChrgDischTime", "车辆上报的充放电时长");
+        }
+        row("Energy of the last charge", "本次 / 上次充入", f(n(flow, "chargeKwh"), 1, " kWh"), source("chargeKwh", "TotSingleChrgEgy"), "Reported by the BMS", "BMS 上报");
+        row("Charge time left", "充满剩余时间", f(n(flow, "chargeEtaMin"), 0, " min"), source("chargeEtaMin", "HvBattChrgnTiEstimd"), "Reported; 2047 = not charging", "车辆上报；2047 表示未在充电");
+        row("Charge target", "充电目标 SOC", f(n(flow, "targetSoc"), 0, " %"), source("targetSoc", "PrpsnHvBattUsgOfChrgTarSOC"), "Reported", "车辆上报");
+        row("DC charge power", "直流充电功率", f(n(d, "dcChargeKw"), 1, " kW"), source("dcChargeKw", "DCChaPwrAct"), "Reported", "车辆上报");
+        row("AC charger", "交流充电机", join(" · ", f(n(flow, "obcV"), 0, " V"), f(n(flow, "obcA"), 1, " A")), sources("OnBdChrgrUAct / IAct", "obcV", "obcA"), "Reported", "车辆上报");
+
+        if (hy != null) {
+            group("Environment, safety & chassis", "环境、安全与车况");
+            row("Cabin temperature", "座舱温度", f(n(hy, "cabinTempC"), 1, " °C"), source("cabinTempC", ""),
+                    "Measured interior cabin temperature", "车内座舱实测温度");
+            row("Ambient temperature", "车外环境温度", f(n(hy, "ambientTempC"), 1, " °C"), source("ambientTempC", ""),
+                    "Measured exterior ambient temperature", "车外环境实测温度");
+            double warn = n(hy, "batteryWarning");
+            row("Battery status indicator", "电池状态指示", Double.isFinite(warn) ? I18n.t(Lynk08Vhal.batteryWarningLabel(warn)) : "",
+                    source("batteryWarning", ""), "Vehicle HV battery warning indicator color", "车辆高压电池状态指示灯");
+            double runaway = n(hy, "thermalRunaway");
+            row("Thermal runaway monitor", "热失控监测", Double.isFinite(runaway) ? I18n.t(Lynk08Vhal.thermalRunawayLabel(runaway)) : "",
+                    source("thermalRunaway", ""), "Battery thermal runaway warning status", "动力电池热失控告警监测状态");
+            double precond = n(hy, "thermPrecond");
+            row("Supercharge thermal conditioning", "超充预热/温控", Double.isFinite(precond) ? I18n.t(Lynk08Vhal.thermPrecondLabel(precond)) : "",
+                    source("thermPrecond", ""), "Fast-charge battery thermal preconditioning status", "快充电池预热与温控状态");
+            String tpmsP = join(" / ", f(n(hy, "tirePressureFl"), 1, ""), f(n(hy, "tirePressureFr"), 1, ""),
+                    f(n(hy, "tirePressureRl"), 1, ""), f(n(hy, "tirePressureRr"), 1, ""));
+            row("Tire pressure (FL/FR/RL/RR)", "胎压（左前/右前/左后/右后）", tpmsP.isEmpty() ? "" : tpmsP + " bar",
+                    sources("", "tirePressureFl", "tirePressureFr", "tirePressureRl", "tirePressureRr"),
+                    "Four-wheel TPMS pressure in bar", "四轮胎压传感器读数（bar）");
+            String tpmsT = join(" / ", f(n(hy, "tireTempFl"), 0, ""), f(n(hy, "tireTempFr"), 0, ""),
+                    f(n(hy, "tireTempRl"), 0, ""), f(n(hy, "tireTempRr"), 0, ""));
+            row("Tire temperature (FL/FR/RL/RR)", "胎温（左前/右前/左后/右后）", tpmsT.isEmpty() ? "" : tpmsT + " °C",
+                    sources("", "tireTempFl", "tireTempFr", "tireTempRl", "tireTempRr"),
+                    "Four-wheel TPMS temperature in °C", "四轮胎温传感器读数（°C）");
+            row("Next service mileage", "距下次保养里程", f(n(hy, "maintenanceKm"), 0, " km"), source("maintenanceKm", ""),
+                    "Remaining distance to scheduled maintenance", "距离下次定期保养的剩余里程");
+            row("Next service time", "距下次保养天数", f(n(hy, "maintenanceDays"), 0, t(" days", " 天")), source("maintenanceDays", ""),
+                    "Remaining days to scheduled maintenance", "距离下次定期保养的剩余天数");
+        }
 
         typed();
 
         group("Totals since reset", "清零后累计");
-        row("Used", "用电", f(n(totals, "usedWh") / 1000, 2, " kWh"), "App", "Pack power out, integrated every 10 s", "电池输出功率，每 10 秒积分");
+        if (!VehicleProfile.hasVerifiedCurrentDirection()) totals = null;
+        row("Used", "用电", f(n(totals, "usedWh") / 1000, 2, " kWh"), "App", "Pack power out, integrated every second", "电池输出功率，每秒积分");
         row("Charged", "充电", f(n(totals, "chargedWh") / 1000, 2, " kWh"), "App", "Pack power in while plugged in", "插枪时电池输入功率积分");
         row("Regen", "动能回收", f(n(totals, "regenWh") / 1000, 2, " kWh"), "App", "Pack power in while driving", "行驶中电池输入功率积分");
 
@@ -203,14 +373,14 @@ final class DataSheet {
         for (int i = 0; cells != null && i < cells.length(); i++) {
             JSONObject c = cells.optJSONObject(i);
             if (c == null) continue;
-            row("Cell " + c.optInt("cell"), "单体 " + c.optInt("cell"), f(n(c, "millivolts"), 0, " mV"), "PA_HvBattCellUIInfo_Res", "Reported by the BMS", "BMS 上报");
+            row("Cell " + c.optInt("cell"), "单体 " + c.optInt("cell"), f(n(c, "millivolts"), 0, " mV"), source("cells", "PA_HvBattCellUIInfo_Res"), "Reported by the BMS", "BMS 上报");
         }
         group("Temperature sensors", "温度传感器");
         JSONArray temps = d.optJSONArray("cellTemps");
         for (int i = 0; temps != null && i < temps.length(); i++) {
             JSONObject c = temps.optJSONObject(i);
             if (c == null) continue;
-            row("Sensor " + c.optInt("sensor"), "传感器 " + c.optInt("sensor"), f(n(c, "tempC"), 0, " °C"), "HvBattCellTInfo", "Reported by the BMS", "BMS 上报");
+            row("Sensor " + c.optInt("sensor"), "传感器 " + c.optInt("sensor"), f(n(c, "tempC"), 0, " °C"), source("cellTemps", "HvBattCellTInfo"), "Reported by the BMS", "BMS 上报");
         }
     }
 

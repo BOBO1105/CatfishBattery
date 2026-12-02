@@ -69,10 +69,10 @@ final class PackEnergy {
     private static volatile long odometerAt, odometerHiAt;
 
     /** The odometer from CAN 0x160 (1 km steps) while fresh, else NaN. */
-    static double odometerKm(long now) { return now - odometerAt <= FRESH_MS ? odometerKm : Double.NaN; }
+    static double odometerKm(long now) { return VehicleProfile.usesE245Protocols() && now - odometerAt <= FRESH_MS ? odometerKm : Double.NaN; }
 
     /** The odometer in 0.1 km (CAN TotDstTrvld 0x103, else BkpOfDstTrvldHiResl 0x3C0) while fresh, else NaN. */
-    static double odometerHiResKm(long now) { return now - odometerHiAt <= FRESH_MS ? odometerHiKm : Double.NaN; }
+    static double odometerHiResKm(long now) { return VehicleProfile.usesE245Protocols() && now - odometerHiAt <= FRESH_MS ? odometerHiKm : Double.NaN; }
 
     /** The 0.1 km odometer in a snapshot: TotDstTrvld, else BkpOfDstTrvldHiResl; NaN when neither frame came. */
     static double hiResOdometer(CanSpiDecoder.Snapshot snapshot) {
@@ -90,6 +90,7 @@ final class PackEnergy {
     private final Supplier<Double> soc;
     private final List<Entry> entries = new ArrayList<>();
     private ScheduledExecutorService executor;
+    private volatile long generation;
     private boolean recordedThisPark;
 
     PackEnergy(File dir, Supplier<Integer> gear, Supplier<CanSpiDecoder.Snapshot> fetch, Supplier<Double> soc) {
@@ -102,6 +103,7 @@ final class PackEnergy {
 
     /** The latest BMS reading: EVCC first (when in EVCC mode and live), else the native canspi CAN reading. */
     static Reading latest() {
+        if (!VehicleProfile.usesE245Protocols()) return null;
         if (EvccApiChannel.useEvcc()) {
             Reading ev = EvccApiChannel.bmsEnergyReading(System.currentTimeMillis());
             if (ev != null) return ev;
@@ -110,7 +112,7 @@ final class PackEnergy {
     }
 
     /** Native canspi reading only (ignoring EVCC), for Settings channel diagnostics. */
-    static Reading nativeLatest() { return latest; }
+    static Reading nativeLatest() { return VehicleProfile.usesE245Protocols() ? latest : null; }
 
     /** Test hook. */
     static void setLatest(Reading r) { latest = r; }
@@ -135,30 +137,41 @@ final class PackEnergy {
     private static boolean valid(double wh) { return Double.isFinite(wh) && wh >= 0 && wh < INVALID_WH; }
 
     synchronized void start() {
-        if (executor != null) return;
+        if (executor != null || !VehicleProfile.usesE245Protocols()) return;
         executor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "CFPackEnergy"); t.setDaemon(true); return t;
         });
-        executor.schedule(this::run, 2, TimeUnit.SECONDS);
+        long poll = generation;
+        executor.schedule(() -> run(poll), 2, TimeUnit.SECONDS);
     }
 
-    private void run() {
-        try { tick(System.currentTimeMillis()); }
+    private void run(long poll) {
+        try { tick(System.currentTimeMillis(), poll); }
         catch (RuntimeException e) { Log.w(TAG, "BMS energy poll failed", e); }
-        boolean moving = CarSignals.value(CarSignals.Q.SPEED) > 2;
         synchronized (this) {
-            if (executor != null) executor.schedule(this::run, moving ? MOVING_POLL_S : POLL_S, TimeUnit.SECONDS);
+            if (executor == null || poll != generation) return;
+            boolean moving = CarSignals.value(CarSignals.Q.SPEED) > 2;
+            executor.schedule(() -> run(poll), moving ? MOVING_POLL_S : POLL_S, TimeUnit.SECONDS);
         }
     }
 
     synchronized void stop() {
         if (executor != null) executor.shutdownNow();
         executor = null;
+        generation++;
     }
 
-    void tick(long now) {
+    void tick(long now) { tick(now, generation); }
+
+    private void tick(long now, long poll) {
+        if (poll != generation || !VehicleProfile.usesE245Protocols()) return;
         Reading evcc = EvccApiChannel.useEvcc() ? EvccApiChannel.bmsEnergyReading(now) : null;
-        CanSpiDecoder.Snapshot snapshot = fetch.get();
+        accept(now, poll, evcc, fetch.get());
+    }
+
+    // A blocking CAN poll may return after a model switch has retired the old recorder.
+    private synchronized void accept(long now, long poll, Reading evcc, CanSpiDecoder.Snapshot snapshot) {
+        if (poll != generation || !VehicleProfile.usesE245Protocols()) return;
         double odo = snapshot == null ? Double.NaN : CanSpiDecoder.ODOMETER.value(snapshot);
         if (odo > 0 && odo < 2_000_000) { odometerKm = odo; odometerAt = now; }
         double hi = hiResOdometer(snapshot);
@@ -171,15 +184,13 @@ final class PackEnergy {
         if (active == null) return;
         VehicleProfile.observeUsableEnergy(active.usableWh());
         Integer g = gear.get();
-        synchronized (this) {
-            if (g == null || g != SohRecorder.GEAR_PARK) { recordedThisPark = false; return; }
-            if (recordedThisPark) return;
-            recordedThisPark = true;
-            if (!shouldRecord(entries.isEmpty() ? null : entries.get(entries.size() - 1), now)) return;
-            Double s = soc.get();
-            double t = snapshot == null ? Double.NaN : CanSpiDecoder.HV_BATT_T_AVG.value(snapshot);
-            append(new Entry(now, active.usableWh(), s == null ? Double.NaN : s, t > -40 && t < 80 ? t : Double.NaN));
-        }
+        if (g == null || g != SohRecorder.GEAR_PARK) { recordedThisPark = false; return; }
+        if (recordedThisPark) return;
+        recordedThisPark = true;
+        if (!shouldRecord(entries.isEmpty() ? null : entries.get(entries.size() - 1), now)) return;
+        Double s = soc.get();
+        double t = snapshot == null ? Double.NaN : CanSpiDecoder.HV_BATT_T_AVG.value(snapshot);
+        append(new Entry(now, active.usableWh(), s == null ? Double.NaN : s, t > -40 && t < 80 ? t : Double.NaN));
     }
 
     static boolean shouldRecord(Entry last, long now) { return last == null || now - last.ts >= MIN_GAP_MS; }

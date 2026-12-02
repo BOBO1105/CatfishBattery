@@ -107,6 +107,47 @@ public class EnergyLedgerTest {
         assertEquals(5, Files.readAllLines(new File(dir, "trips.csv").toPath()).size());
     }
 
+    @Test public void dx11RecordsAvailableOdometerEndpointsAndEnergyThroughRestart() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        EnergyLedger ledger = new EnergyLedger(dir);
+        long t = 1_000_000;
+        ledger.sample(s(t, D, 35, 12345.9, 10, N, 80, false));
+        ledger.sample(s(t + 10_000, D, 35, 12346.1, 10, N, 79.9, false).withEnergy(28, 0));
+        ledger.saveOpen();
+        EnergyModel.Trip restored = new EnergyLedger(dir).trips().get(0);
+        assertEquals(0.2, restored.km(), 1e-9);
+        assertEquals(28, restored.usedWh, 0.5);
+    }
+
+    @Test public void dx11TracksWholeKmFallbackTripsAndParkDrain() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        EnergyLedger ledger = new EnergyLedger(dir);
+        long t = 1_000_000;
+        ledger.sample(s(t, D, 50, 73247, 15, N, 72.8, false));
+        for (int i = 1; i <= 12; i++) {
+            ledger.sample(s(t + i * 10_000L, D, 50, 73247 + (i >= 6 ? 1 : 0), 15, N, 72.8 - i * 0.1, false).withEnergy(42, 0));
+        }
+        ledger.sample(s(t + 130_000L, P, 0, 73248, 0.35, N, 71.6, false));
+        ledger.sample(s(t + 400_000L, P, 0, 73248, 0.35, N, 71.6, false));
+        assertEquals(1, ledger.trips().size());
+        assertEquals(1.0, ledger.trips().get(0).km(), 1e-9);
+        assertTrue(ledger.trips().get(0).usedWh > 400);
+        assertEquals(1, ledger.parks().size());
+        assertTrue(Double.isFinite(ledger.parks().get(0).wh()));
+    }
+
+    @Test public void dx11CanContinueAnOldAppsOpenTripWithAMatchingCheckpoint() throws Exception {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        long end = 1_070_000L;
+        EnergyModel.Trip old = new EnergyModel.Trip(1_000_000L, end, 100.1, 101.0, N, N, 0, 0, N, N, 85, 84);
+        Files.write(new File(dir, "energy-open.csv").toPath(),
+                ("last," + end + ",,84\ntrip," + old.csv() + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        EnergyLedger ledger = new EnergyLedger(dir);
+        ledger.sample(s(end + 180_000L, D, 40, 102.1, N, N, 83, false));
+        assertEquals(1, ledger.trips().size());
+        assertEquals(2.0, ledger.trips().get(0).km(), 1e-9);
+    }
+
     @Test public void aTripKeepsTheRatedRemainingRangeAtItsEnds() {
         EnergyLedger l = new EnergyLedger(dir);
         long t = 1_000_000;
@@ -171,6 +212,62 @@ public class EnergyLedgerTest {
         assertEquals(105.88 - 100.14, trip.km(), 1e-6);
         // 11 + 11 steps at 10 kW (the first sample after the gap has no step), plus the gap: (79.64 - 79.11) x 400 Wh
         assertEquals(22 * 10 * 10 / 3.6 + 0.53 * 400, trip.usedWh, 0.5);
+    }
+
+    @Test public void aRestartMidDriveBridgesOnlyPlausibleTravelFromTheLastSample() {
+        EnergyLedger ledger = new EnergyLedger(dir);
+        long t = 1_000_000L;
+        ledger.sample(s(t, D, 45, 100, 8, N, 80, false));
+        ledger.sample(s(t + 10_000, D, 45, 101.2, 8, N, 79, false));
+        ledger.saveOpen();
+        ledger = new EnergyLedger(dir);
+        ledger.sample(s(t + 190_000, D, 45, 103.1, 8, N, 78, false));
+        assertEquals(1, ledger.trips().size());
+        assertEquals(3.1, ledger.trips().get(0).km(), 1e-9);
+
+        // A counter discontinuity is neither a continuation nor hours of parked consumption.
+        ledger.sample(s(t + 370_000, D, 45, 900, 8, N, 75, false));
+        assertEquals(2, ledger.trips().size());
+        assertTrue(ledger.parks().isEmpty());
+    }
+
+    @Test public void travelBetweenParkedEndpointsIsNotParkedEnergyOrTime() {
+        EnergyLedger ledger = new EnergyLedger(dir);
+        long t = 1_000_000L;
+        ledger.sample(s(t, P, 0, 100.0, 0, 20_000, 60, false));
+        ledger.sample(s(t + 3_600_000L, P, 0, 110.3, 0, 18_000, 55, false));
+        for (EnergyModel.Park park : ledger.parks()) {
+            assertEquals(0, park.offlineWh, 0);
+            assertEquals(0, park.parkedMs);
+        }
+    }
+
+    @Test public void dx11MissingCounterCannotBridgeUsingAnOlderSample() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        EnergyLedger ledger = new EnergyLedger(dir);
+        long t = 1_000_000L;
+        ledger.sample(s(t, D, 40, 12345.9, 8, N, 80, false));
+        for (int i = 1; i <= 6; i++)
+            ledger.sample(s(t + i * 10_000L, D, 40, N, 8, N, 79, false).withEnergy(30, 7));
+        ledger.sample(s(t + 240_000L, D, 40, 12346.9, 8, N, 78, false));
+        assertEquals(2, ledger.trips().size());
+        assertEquals(180, ledger.trips().get(0).usedWh, 0.5);
+        assertEquals(42, ledger.trips().get(0).regenWh, 0.5);
+        assertTrue(ledger.parks().isEmpty());
+    }
+
+    /** E245 asleep overnight: the 0.1 km CAN odometer before the sleep, the floored 1 km VHAL value at the wake. */
+    @Test public void aParkKeepsItsDrainAcrossTheOdometerResolutionSwitch() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        VehicleProfile.observeUsableEnergy(43_200);
+        EnergyLedger l = new EnergyLedger(dir);
+        l.sample(s(1_000_000L, P, 0, 12345.6, 0, N, 61, false));
+        assertTrue(l.mayBeParkedGap(P, 0, 12345));
+        l.sample(s(4_600_000L, P, 0, 12345, 0, N, 60, false));
+        assertEquals(1, l.parks().size());
+        assertEquals(432, l.parks().get(0).offlineWh, 0.5);
+        // a kilometre or more is a drive the app did not see, not parking
+        assertTrue(!l.mayBeParkedGap(P, 0, 12346.1));
     }
 
     @Test public void withoutTheBmsTheOfflineDropComesFromTheSoc() {

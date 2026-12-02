@@ -2,6 +2,8 @@ package com.catfish.battery;
 
 import android.content.Context;
 
+import java.io.File;
+
 /**
  * One battery reader + logger shared by every consumer (the web console and the in-app Battery
  * category), so the APVP subscription, the CSV logger exist once no matter
@@ -9,7 +11,7 @@ import android.content.Context;
  * stops them.
  */
 final class BatteryDataHub {
-    private static VehicleBatteryReader reader;
+    private static volatile VehicleBatteryReader reader;
     private static BatteryLogger logger;
     private static SohRecorder soh;
     private static PackEnergy energy;
@@ -25,14 +27,39 @@ final class BatteryDataHub {
         appContext = app;
         I18n.init(app);
         VehicleProfile.init(app);
+        startChannels(app);
+        VehicleBatteryReader owner = reader;
+        // Static CarPropertyManager reads can wait for the car service. The activity never waits for this probe.
+        new Thread(() -> {
+            String value = CarProps.infoModel(app);
+            synchronized (BatteryDataHub.class) {
+                if (owner == reader) observeInfoModel(app, value);
+            }
+        }, "Catfish-model").start();
+    }
+
+    static File historyDir(Context context) {
+        return new File(context.getFilesDir(), historyFolder(VehicleProfile.route(), context.getPackageName()));
+    }
+
+    // Each existing package retains its original data when updated. A different protocol gets its own open sessions.
+    static String historyFolder(VehicleProfile.Route route, String packageName) {
+        boolean originalDx11 = "com.catfish.battery.lynk08".equals(packageName);
+        if (route == VehicleProfile.Route.UNMATCHED) return "battery-history-unmatched";
+        if ((route == VehicleProfile.Route.DX11) == originalDx11) return "battery-history";
+        return route == VehicleProfile.Route.DX11 ? "battery-history-dx11" : "battery-history-e245";
+    }
+
+    private static void startChannels(Context app) {
         EvccApiChannel.init(app);
         reader = new VehicleBatteryReader(app);
         CarSignals.carCurrentGear = SohRecorder.carCurrentGear(app);
         CarSignals.carGear = SohRecorder.carGear(app);
         // the gRPC stream never pushes RANGE_REMAINING: read it through CarPropertyManager every 20 s
-        reader.setRangeProbe(SohRecorder.carRange(app));
-        logger = new BatteryLogger(app, reader);
-        ledger = new EnergyLedger(new java.io.File(app.getFilesDir(), "battery-history"));
+        if (VehicleProfile.usesE245Protocols()) reader.setRangeProbe(SohRecorder.carRange(app));
+        File dir = historyDir(app);
+        logger = new BatteryLogger(dir, reader);
+        ledger = new EnergyLedger(dir);
         logger.ledger = ledger;
         logger.onAlert = soc -> announce(app, soc);
         // a finished charge: ask for the amount paid and the charger's kWh, when the driver turned that on
@@ -43,10 +70,11 @@ final class BatteryDataHub {
             double g = CarSignals.value(CarSignals.Q.GEAR);
             return Double.isFinite(g) ? (int) Math.round(g) : null;
         };
-        soh = new SohRecorder(new java.io.File(app.getFilesDir(), "battery-history"), gearSupplier,
+        soh = new SohRecorder(dir, gearSupplier,
                 () -> {
                     Double evccSoh = EvccApiChannel.bmsSohPct();
-                    return evccSoh != null ? evccSoh : SohRecorder.fetchEgyCdn();
+                    if (evccSoh != null) return evccSoh;
+                    return VehicleProfile.usesE245Protocols() ? Double.valueOf(SohRecorder.fetchEgyCdn()) : null;
                 });
         soh.setOdometer(() -> CarSignals.value(CarSignals.Q.ODOMETER));
         VehicleBatteryReader cellsFrom = reader;
@@ -55,12 +83,12 @@ final class BatteryDataHub {
             Long max = BatteryLogger.cellMv(s.cells, s.cellMaxV, true), min = BatteryLogger.cellMv(s.cells, s.cellMinV, false);
             return max == null || min == null ? Double.NaN : (double) (max - min);
         });
-        soh.start();
+        if (VehicleProfile.usesE245Protocols()) soh.start();
         // the BMS's energy left and usable window from EVCC (when enabled) or CAN (canspi, subscribe-only)
-        energy = new PackEnergy(new java.io.File(app.getFilesDir(), "battery-history"), gearSupplier,
+        energy = new PackEnergy(dir, gearSupplier,
                 SohRecorder::fetchEnergySnapshot,
                 () -> cellsFrom.read().soc);
-        energy.start();
+        if (VehicleProfile.usesE245Protocols()) energy.start();
     }
 
     /** The charge alert: a toast over whatever is on screen, and a notification that stays until read. */
@@ -82,6 +110,10 @@ final class BatteryDataHub {
 
     static synchronized void release() {
         if (users == 0 || --users > 0) return;
+        stopChannels();
+    }
+
+    private static void stopChannels() {
         logger.stop();
         soh.stop();
         energy.stop();
@@ -93,6 +125,37 @@ final class BatteryDataHub {
         energy = null;
         ledger = null;
         reader = null;
+    }
+
+    /** Stop old subscriptions before changing the protocol, retaining the service/activity reference count. */
+    static synchronized boolean selectVehicle(Context context, String name) {
+        VehicleProfile.Route target = VehicleProfile.routeFor(VehicleProfile.detectedModel(), VehicleProfile.modelOf(name));
+        return changeProfile(context, target, () -> VehicleProfile.save(context, name));
+    }
+
+    static void observeEvccModel(Context app, String value) {
+        // The channel worker must finish its current callback before a profile change retires its session.
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            synchronized (BatteryDataHub.class) {
+                if (users > 0 && EvccApiChannel.confirmsInfoModel(value)) observeInfoModel(app, value);
+            }
+        });
+    }
+
+    private static void observeInfoModel(Context app, String value) {
+        if (value == null || value.isEmpty()) return;
+        VehicleProfile.Identification found = VehicleProfile.identify(android.os.Build.MODEL, android.os.Build.PRODUCT, value);
+        if (!VehicleProfile.acceptsIdentity(found)) return;
+        VehicleProfile.Route target = VehicleProfile.routeFor(found.model, VehicleProfile.manualChoice(), found.familyNameOnly);
+        changeProfile(app, target, () -> VehicleProfile.applyIdentity(found));
+    }
+
+    private static boolean changeProfile(Context app, VehicleProfile.Route target, Runnable apply) {
+        boolean changed = target != VehicleProfile.route();
+        if (changed && users > 0) stopChannels();
+        apply.run();
+        if (changed && users > 0) startChannels(app.getApplicationContext());
+        return changed;
     }
 
     /** Called when the app opens: the BECM SOH read, at most once per day and only in Park (see BecmSoh). */
@@ -109,7 +172,7 @@ final class BatteryDataHub {
         soh.readBecmNow(() -> BecmSoh.read(app));
     }
 
-    static synchronized VehicleBatteryReader reader() { return reader; }
+    static VehicleBatteryReader reader() { return reader; }
     static synchronized BatteryLogger logger() { return logger; }
     static synchronized SohRecorder soh() { return soh; }
     static synchronized PackEnergy energy() { return energy; }
@@ -117,12 +180,14 @@ final class BatteryDataHub {
 
     /** The BMS usable-window history (once per park) for the Health page; empty when nothing holds the hub. */
     static java.util.List<PackEnergy.Entry> usableEntries() {
+        if (!VehicleProfile.usesE245Protocols()) return java.util.Collections.emptyList();
         PackEnergy e = energy();
         return e == null ? new java.util.ArrayList<>() : e.entries();
     }
 
     /** SOH history for the Health page, oldest first; empty when nothing holds the hub. */
     static java.util.List<SohRecorder.Entry> sohEntries() {
+        if (!VehicleProfile.usesE245Protocols()) return java.util.Collections.emptyList();
         SohRecorder s = soh();
         return s == null ? new java.util.ArrayList<>() : s.entries();
     }
@@ -143,9 +208,15 @@ final class BatteryDataHub {
         // every quantity with its source (CarSignals), the BMS's own energy figures and its SOC window, for the pages
         PackEnergy.Reading bms = PackEnergy.latest();
         long now = System.currentTimeMillis();
-        Double evCarSoc = EvccApiChannel.useEvcc() ? EvccApiChannel.scalar(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100) : null;
-        Float nativeCarSoc = VhalStream.floats().get(CarSignals.TYPE_EV_BATTERY_PERCENTAGE);
-        Double carSoc = evCarSoc != null ? evCarSoc : (nativeCarSoc == null || !Float.isFinite(nativeCarSoc) ? null : nativeCarSoc.doubleValue());
+        Double carSoc;
+        if (!VehicleProfile.usesE245Protocols()) {
+            CarSignals.Value display = CarSignals.get(CarSignals.Q.SOC_DISPLAY);
+            carSoc = display.known() ? display.v : null;
+        } else {
+            Double evCarSoc = EvccApiChannel.useEvcc() ? EvccApiChannel.scalar(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100) : null;
+            Float nativeCarSoc = VhalStream.floats().get(CarSignals.TYPE_EV_BATTERY_PERCENTAGE);
+            carSoc = evCarSoc != null ? evCarSoc : (nativeCarSoc == null || !Float.isFinite(nativeCarSoc) ? null : nativeCarSoc.doubleValue());
+        }
         json = json.substring(0, json.length() - 1) + ",\"socCar\":" + (carSoc == null ? "null" : carSoc)
                 + ",\"dataChannel\":\"" + EvccApiChannel.modeName() + "\""
                 + ",\"signals\":" + CarSignals.valuesJson()
@@ -156,7 +227,7 @@ final class BatteryDataHub {
         SohRecorder s = soh();
         if (s == null) return json;
         Integer gear = s.gearNow(System.currentTimeMillis());
-        return json.substring(0, json.length() - 1) + ",\"soh\":" + s.json() + ",\"gear\":" + gear
+        return json.substring(0, json.length() - 1) + ",\"soh\":" + (VehicleProfile.usesE245Protocols() ? s.json() : "null") + ",\"gear\":" + gear
                 + ",\"leftParkMs\":" + s.trip.leftParkMs() + "}";
     }
 
@@ -221,7 +292,7 @@ final class BatteryDataHub {
                     .put("exportedAt", now).put("exportedAtLocal", HistoryExport.stamp(now, tz)).put("timeZone", tz.getID())
                     .put("language", I18n.zh() ? "zh" : "en")
                     .put("vehicle", new org.json.JSONObject().put("model", VehicleProfile.title())
-                            .put("pack", VehicleProfile.packSummary()).put("usableWh", VehicleProfile.usableWh())
+                            .put("pack", VehicleProfile.packSummary()).put("usableWh", VehicleProfile.usableWh() > 0 ? VehicleProfile.usableWh() : org.json.JSONObject.NULL)
                             .put("socWindowMin", Double.isFinite(VehicleProfile.socWindowMin()) ? VehicleProfile.socWindowMin() : null)
                             .put("socWindowMax", Double.isFinite(VehicleProfile.socWindowMax()) ? VehicleProfile.socWindowMax() : null))
                     .put("current", new org.json.JSONObject(dataJson()))

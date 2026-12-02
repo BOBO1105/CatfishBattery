@@ -207,6 +207,47 @@ final class EvccApiChannel {
     private static final List<Binding> BINDINGS = buildBindings();
     private static final Map<Integer, Binding> BINDING_BY_KEY = indexBindings();
 
+    // DX11 is a plug-in hybrid. Its standard RANGE_REMAINING is the combined fuel/electric range.
+    // APVP IDs also shift between builds, so use its names and subscribe only within their source.
+    private static final Lynk08Vhal.Signal[] DX11_VHAL = Lynk08Vhal.Signal.values();
+    private static final Map<PropertySelector, Integer> DX11_KEYS = dx11Keys();
+    private static final Map<Integer, List<PropertySelector>> DX11_BY_KEY = dx11ByKey();
+
+    private static Map<PropertySelector, Integer> dx11Keys() {
+        Map<PropertySelector, Integer> keys = new LinkedHashMap<>();
+        for (Lynk08Vhal.Signal s : DX11_VHAL) {
+            int key = (s == Lynk08Vhal.Signal.DISPLAY || s == Lynk08Vhal.Signal.CLUSTER)
+                    ? CarSignals.TYPE_EV_BATTERY_PERCENTAGE
+                    : s == Lynk08Vhal.Signal.RANGE ? VehicleBatteryReader.RANGE_KM : s.key;
+            keys.put(vhal(s.id, s.area), key);
+        }
+        for (Map.Entry<Integer, String> e : ApvpBatteryStream.lynk08SignalNames().entrySet()) {
+            keys.put(apvp(e.getValue()), e.getKey());
+        }
+        return Collections.unmodifiableMap(keys);
+    }
+
+    private static PropertySelector vhal(int id) {
+        return vhal(id, 0);
+    }
+
+    private static PropertySelector vhal(int id, int areaId) {
+        return new PropertySelector((long) id, "", Source.VHAL, areaId, null);
+    }
+
+    private static PropertySelector apvp(String name) {
+        return new PropertySelector(null, name, Source.APVP, 0, null);
+    }
+
+    private static Map<Integer, List<PropertySelector>> dx11ByKey() {
+        Map<Integer, List<PropertySelector>> byKey = new HashMap<>();
+        for (Map.Entry<PropertySelector, Integer> e : DX11_KEYS.entrySet()) {
+            byKey.computeIfAbsent(e.getValue(), k -> new ArrayList<>()).add(e.getKey());
+        }
+        byKey.get(CarSignals.TYPE_EV_BATTERY_PERCENTAGE).addAll(byKey.get(ApvpBatteryStream.DX11_DISPLAY_SOC));
+        return byKey;
+    }
+
     private static List<Binding> buildBindings() {
         List<Binding> b = new ArrayList<>();
         // SOC
@@ -361,6 +402,9 @@ final class EvccApiChannel {
     private static ScheduledFuture<?> pollTask;
     private static int retryAttempt;
     private static long lastSequence;
+    private static String sessionInfoModel;
+    private static boolean waitingForVhalModel;
+
     private static boolean resyncPending;
 
     // Live EVCC readings, keyed by selector (and resolved by priority per internal key)
@@ -376,6 +420,11 @@ final class EvccApiChannel {
     private static volatile long lastDataAtMs;
     private static volatile long lastCellAtMs;
     private static volatile String cellSource = "", cellTempSource = "";
+    private static final String KEY_ODO_SELECTOR = "dx11CanOdometer", KEY_ODO_UNIT = "dx11CanOdometerUnit";
+    private static volatile String odometerOverride = "", odometerUnit = "km";
+    private static volatile Lynk08CanOdometer canOdometer;
+    private static volatile PropertySelector manualOdometer;
+
     private static volatile List<PropertySelector> activeSelectors = Collections.emptyList();
 
     static {
@@ -403,6 +452,7 @@ final class EvccApiChannel {
         SharedPreferences prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         Mode saved = Mode.parse(prefs.getString(KEY_MODE, Mode.EVCC.id));
         synchronized (LOCK) {
+            configureCanOdometer(prefs.getString(KEY_ODO_SELECTOR, ""), prefs.getString(KEY_ODO_UNIT, "km"));
             mode = saved;
             started = true;
             if (mode == Mode.EVCC) {
@@ -432,6 +482,30 @@ final class EvccApiChannel {
     static boolean useEvcc() { return mode == Mode.EVCC; }
     static State state() { return state; }
     static boolean isConnected() { return mode == Mode.EVCC && state == State.CONNECTED; }
+
+    static String odometerOverride() { return odometerOverride; }
+    static String odometerUnit() { return odometerUnit; }
+
+    static boolean setOdometerOverride(Context context, String nameOrId, String unit) {
+        String text = nameOrId == null ? "" : nameOrId.trim();
+        if (!text.isEmpty() && (Lynk08CanOdometer.manualSelector(text) == null || !Lynk08CanOdometer.validUnit(unit))) return false;
+        String selectedUnit = text.isEmpty() ? "km" : unit;
+        synchronized (LOCK) {
+            if (text.equals(odometerOverride) && selectedUnit.equals(odometerUnit)) return true;
+            context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_ODO_SELECTOR, text).putString(KEY_ODO_UNIT, selectedUnit).apply();
+            configureCanOdometer(text, selectedUnit);
+        }
+        reconnect();
+        return true;
+    }
+
+    static void configureCanOdometer(String text, String unit) {
+        odometerOverride = text;
+        odometerUnit = unit;
+        manualOdometer = Lynk08CanOdometer.manualSelector(text);
+        replaceCanOdometer(null);
+    }
 
     /** Saves the mode and applies it immediately (connects on EVCC, unbinds and clears cache on NATIVE). */
     static void setMode(Context context, Mode newMode) {
@@ -536,6 +610,20 @@ final class EvccApiChannel {
     /** The first live EVCC reading for {@code key} inside [lo, hi], or null when EVCC is off or lacks it. */
     static Reading reading(int key, double lo, double hi) {
         if (mode != Mode.EVCC) return null;
+        if (VehicleProfile.usesLynk08Signals()) {
+            if (key == CAN_ODOMETER) {
+                Lynk08CanOdometer target = canOdometer;
+                if (target == null) return null;
+                SourceState current = SOURCE_STATES.get(Source.CAN);
+                if (current != null && (!Status.AVAILABLE.equals(current.state)
+                        || (target.generation > 0 && current.sourceGeneration > target.generation))) return null;
+                Reading value = BY_SELECTOR.get(target.selector);
+                return value != null && value.value >= lo && value.value <= hi ? value : null;
+            }
+            List<PropertySelector> selectors = DX11_BY_KEY.get(key);
+            return selectors == null ? null : findReading(selectors, lo, hi);
+        }
+        if (!VehicleProfile.usesE245Protocols()) return null;
         Binding b = BINDING_BY_KEY.get(key);
         if (b == null) return null;
         Reading hit = findReading(b.canSelectors, lo, hi);
@@ -562,14 +650,14 @@ final class EvccApiChannel {
     static long lastCellUpdateAtMs() { return mode == Mode.EVCC ? lastCellAtMs : 0L; }
 
     static List<VehicleBatteryReader.CellSample> cells() {
-        if (mode != Mode.EVCC || CELLS.isEmpty()) return Collections.emptyList();
+        if (mode != Mode.EVCC || !VehicleProfile.usesE245Protocols() || CELLS.isEmpty()) return Collections.emptyList();
         List<VehicleBatteryReader.CellSample> out = new ArrayList<>(CELLS.values());
         Collections.sort(out, Comparator.comparingInt(a -> a.cell));
         return out;
     }
 
     static List<VehicleBatteryReader.CellTemp> cellTemps() {
-        if (mode != Mode.EVCC || CELL_TEMPS.isEmpty()) return Collections.emptyList();
+        if (mode != Mode.EVCC || !VehicleProfile.usesE245Protocols() || CELL_TEMPS.isEmpty()) return Collections.emptyList();
         List<VehicleBatteryReader.CellTemp> out = new ArrayList<>();
         for (int sensor = 1; sensor <= VehicleProfile.MAX_SENSORS; sensor++) {
             Integer t = CELL_TEMPS.get(sensor);
@@ -766,17 +854,19 @@ final class EvccApiChannel {
             boolean hasDir = sInfo.has(Permission.PROPERTY_DIRECTORY);
 
             List<SourceState> states = hasDir ? opened.querySourceStates() : Collections.emptyList();
-            SOURCE_STATES.clear();
-            for (SourceState ss : states) SOURCE_STATES.put(ss.source, ss);
 
             synchronized (LOCK) {
                 if (epoch != myEpoch || !started || mode != Mode.EVCC) {
                     safeClose(opened);
                     return;
                 }
+                SOURCE_STATES.clear();
+                for (SourceState ss : states) SOURCE_STATES.put(ss.source, ss);
                 apiInfo = info;
                 sessionInfo = sInfo;
                 activeSession = opened;
+                SourceState vhal = SOURCE_STATES.get(Source.VHAL);
+                waitingForVhalModel = vhal == null || !Status.AVAILABLE.equals(vhal.state);
                 cancelTask(bindTimeoutTask);
                 bindTimeoutTask = null;
                 retryAttempt = 0;
@@ -792,8 +882,16 @@ final class EvccApiChannel {
             }
             notifyListeners();
 
+            readInfoModel(myEpoch, opened);
+            synchronized (LOCK) {
+                if (epoch != myEpoch || activeSession != opened) return; // identity may have switched the profile
+            }
+            discoverCanOdometer(myEpoch, opened, states);
             List<PropertySelector> selectors = buildSelectors(states);
-            activeSelectors = selectors;
+            synchronized (LOCK) {
+                if (epoch != myEpoch || activeSession != opened) return;
+                activeSelectors = selectors;
+            }
             if (hasListen) {
                 subscribeBatch(myEpoch, opened, selectors);
                 scheduleRangeModeRefresh(myEpoch);
@@ -824,16 +922,99 @@ final class EvccApiChannel {
     private static void refreshSourceStates(long myEpoch, SessionProxy session) {
         try {
             List<SourceState> refreshed = session.querySourceStates();
+            boolean retryModel;
             synchronized (LOCK) {
-                if (epoch != myEpoch || !started || mode != Mode.EVCC) return;
+                if (epoch != myEpoch || session != activeSession || !started || mode != Mode.EVCC) return;
+                SourceState previous = SOURCE_STATES.get(Source.VHAL);
                 SOURCE_STATES.clear();
                 for (SourceState ss : refreshed) SOURCE_STATES.put(ss.source, ss);
+                retryModel = modelSourceChanged(previous, SOURCE_STATES.get(Source.VHAL));
             }
+            if (retryModel) readInfoModel(myEpoch, session);
             notifyListeners();
         } catch (RemoteException ignored) { }
     }
 
-    private static List<PropertySelector> buildSelectors(List<SourceState> states) {
+    /** The model is a static string, read independently of the numeric battery profile on this worker. */
+    private static void readInfoModel(long myEpoch, SessionProxy session) {
+        synchronized (LOCK) {
+            if (epoch != myEpoch || session != activeSession || sessionInfo == null
+                    || !sessionInfo.has(Permission.PROPERTY_READ) || state != State.CONNECTED) return;
+        }
+        PropertyRecord record;
+        try {
+            record = session.readProperty(vhal(CarProps.INFO_MODEL), false);
+        } catch (RemoteException | RuntimeException unavailable) {
+            return;
+        }
+        String model = infoModel(record);
+        if (model == null) return;
+        Context app;
+        synchronized (LOCK) {
+            if (epoch != myEpoch || session != activeSession || state != State.CONNECTED) return;
+            SourceState source = SOURCE_STATES.get(Source.VHAL);
+            if (source != null && (Status.UNAVAILABLE.equals(source.state)
+                    || (source.sourceGeneration > 0 && record.descriptor.sourceGeneration > 0
+                    && source.sourceGeneration != record.descriptor.sourceGeneration))) return;
+            sessionInfoModel = model;
+            waitingForVhalModel = false;
+            app = appContext;
+        }
+        if (app != null) BatteryDataHub.observeEvccModel(app, model);
+    }
+
+    /** Recheck inside the hub before applying an observation delivered outside the channel lock. */
+    static boolean confirmsInfoModel(String model) {
+        synchronized (LOCK) {
+            return model != null && model.equals(sessionInfoModel) && state == State.CONNECTED && activeSession != null;
+        }
+    }
+
+    static String infoModel(PropertyRecord record) {
+        if (!EvccApiProtocol.isUsable(record) || !Source.VHAL.equals(record.resolvedSource)) return null;
+        PropertyDescriptor d = record.descriptor;
+        if (d == null || !Source.VHAL.equals(d.source) || d.areaId != 0 || d.canonicalId != CarProps.INFO_MODEL
+                || !"STRING".equalsIgnoreCase(d.dataType) || !EvccApiProtocol.ValueType.STRING.equals(record.value.type)
+                || record.value.observedAt < 0 || record.value.stringValue == null) return null;
+        if (record.requestedSelector != null && !record.requestedSelector.equals(vhal(CarProps.INFO_MODEL))) return null;
+        String model = record.value.stringValue.trim();
+        return model.isEmpty() ? null : model;
+    }
+
+    /** This optional CAN lookup must never disconnect a working VHAL/APVP session. */
+    private static void discoverCanOdometer(long myEpoch, SessionProxy session, List<SourceState> states) {
+        if (!VehicleProfile.usesLynk08Signals() || !odometerOverride.isEmpty()) return;
+        SessionInfo info = sessionInfo;
+        if (info == null || !info.has(Permission.PROPERTY_DIRECTORY)
+                || (!states.isEmpty() && !anySourceActive(states, Source.CAN))) return;
+        Lynk08CanOdometer target = null;
+        try {
+            target = Lynk08CanOdometer.discover(session::canDirectory);
+        } catch (RemoteException | RuntimeException e) {
+            Log.i(TAG, "CAN odometer directory unavailable");
+        }
+        synchronized (LOCK) {
+            if (epoch != myEpoch || activeSession != session || !odometerOverride.isEmpty()) return;
+            replaceCanOdometer(target);
+        }
+    }
+
+    static void replaceCanOdometer(Lynk08CanOdometer target) {
+        if (canOdometer != null) BY_SELECTOR.remove(canOdometer.selector);
+        canOdometer = target;
+    }
+
+    static List<PropertySelector> buildSelectors(List<SourceState> states) {
+        if (VehicleProfile.usesLynk08Signals()) {
+            // Keeping both scoped sources subscribed lets a currently-off source come back online.
+            List<PropertySelector> selectors = new ArrayList<>(DX11_KEYS.keySet());
+            Lynk08CanOdometer target = canOdometer;
+            PropertySelector manual = manualOdometer;
+            if (manual != null) selectors.add(manual);
+            else if (target != null) selectors.add(target.selector);
+            return selectors;
+        }
+        if (!VehicleProfile.usesE245Protocols()) return Collections.emptyList();
         boolean includeCan = states.isEmpty() || anySourceActive(states, Source.CAN);
         boolean includeGeely = states.isEmpty() || anySourceActive(states, Source.GEELY_CAPI, Source.GEELY_AIDL);
         List<PropertySelector> out = new ArrayList<>();
@@ -890,6 +1071,9 @@ final class EvccApiChannel {
                 synchronized (LOCK) { if (epoch != myEpoch) return; }
                 List<PropertySelector> chunk = selectors.subList(i, Math.min(selectors.size(), i + EvccApiProtocol.MAX_BATCH_SIZE));
                 List<PropertyRecord> records = session.readProperties(chunk, false);
+                synchronized (LOCK) {
+                    if (epoch != myEpoch || activeSession != session) return;
+                }
                 for (PropertyRecord r : records) acceptRecord(r, now);
             }
             notifyListeners();
@@ -905,21 +1089,24 @@ final class EvccApiChannel {
     private static void scheduleRangeModeRefresh(long myEpoch) {
         synchronized (LOCK) {
             cancelTask(pollTask);
-            if (epoch != myEpoch || worker == null || worker.isShutdown()) return;
+            if (epoch != myEpoch || worker == null || worker.isShutdown()
+                    || (!VehicleProfile.usesE245Protocols() && !VehicleProfile.usesLynk08Signals())) return;
             pollTask = worker.scheduleWithFixedDelay(() -> {
                 SessionProxy s;
                 synchronized (LOCK) {
                     if (epoch != myEpoch || activeSession == null) return;
                     s = activeSession;
                 }
-                // ShowTypOfDTESet is an APVP control signal that is not pushed on change; refresh once a minute.
+                // ShowTypOfDTESet is an APVP control signal that is not pushed on change; read promptly and refresh every minute.
                 Reading cur = reading(ApvpBatteryStream.RANGE_MODE, 1, 2);
                 if (cur != null && !Source.APVP.equals(cur.source)) return;
+                PropertySelector sel = VehicleProfile.usesLynk08Signals()
+                        ? apvp("ShowTypOfDTESet") : PropertySelector.byName("ShowTypOfDTESet");
                 try {
-                    PropertyRecord rec = s.readProperty(PropertySelector.byName("ShowTypOfDTESet"), true);
+                    PropertyRecord rec = s.readProperty(sel, true);
                     if (rec != null) acceptRecord(rec, System.currentTimeMillis());
                 } catch (RemoteException ignored) { }
-            }, RANGE_MODE_POLL_S, RANGE_MODE_POLL_S, TimeUnit.SECONDS);
+            }, 2L, RANGE_MODE_POLL_S, TimeUnit.SECONDS);
         }
     }
 
@@ -1031,21 +1218,44 @@ final class EvccApiChannel {
         notifyListeners();
     }
 
+    /** Caller holds LOCK. Repeated AVAILABLE notifications in one generation do not reread static data. */
+    private static boolean modelSourceChanged(SourceState previous, SourceState current) {
+        boolean available = current != null && Status.AVAILABLE.equals(current.state);
+        boolean restored = available && (waitingForVhalModel || previous == null
+                || !Status.AVAILABLE.equals(previous.state) || previous.sourceGeneration != current.sourceGeneration);
+        waitingForVhalModel = !available;
+        if (!available || restored) sessionInfoModel = null;
+        return restored;
+    }
+
     static void handleSourceState(long myEpoch, SourceState ss) {
         if (ss == null || ss.source.isEmpty()) return;
-        SourceState prev = SOURCE_STATES.put(ss.source, ss);
-        if (Status.UNAVAILABLE.equals(ss.state)) {
-            invalidateSourceValues(ss.source);
-        } else if (Status.AVAILABLE.equals(ss.state)) {
+        SourceState prev;
+        boolean retryModel;
+        synchronized (LOCK) {
+            if (myEpoch > 0 && epoch != myEpoch) return;
+            prev = SOURCE_STATES.put(ss.source, ss);
+            retryModel = Source.VHAL.equals(ss.source) && modelSourceChanged(prev, ss);
+        }
+        boolean dx11Reset = VehicleProfile.usesLynk08Signals() && prev != null
+                && (!Status.AVAILABLE.equals(ss.state) || prev.sourceGeneration != ss.sourceGeneration);
+        if (Status.UNAVAILABLE.equals(ss.state) || dx11Reset) invalidateSourceValues(ss.source);
+        if (Status.AVAILABLE.equals(ss.state)) {
             boolean cameUp = prev == null || !Status.AVAILABLE.equals(prev.state) || prev.sourceGeneration != ss.sourceGeneration;
-            if (cameUp && myEpoch > 0) {
+            if ((cameUp || retryModel) && myEpoch > 0) {
                 // Rebuild selectors in case GEELY_CAPI / GEELY_AIDL or another source just became available.
                 SessionProxy s;
                 List<PropertySelector> updated;
+                List<SourceState> sources = new ArrayList<>(SOURCE_STATES.values());
                 synchronized (LOCK) {
                     if (epoch != myEpoch || activeSession == null) return;
                     s = activeSession;
-                    updated = buildSelectors(new ArrayList<>(SOURCE_STATES.values()));
+                }
+                if (retryModel) readInfoModel(myEpoch, s);
+                if (Source.CAN.equals(ss.source)) discoverCanOdometer(myEpoch, s, sources);
+                synchronized (LOCK) {
+                    if (epoch != myEpoch || activeSession != s) return;
+                    updated = buildSelectors(sources);
                     activeSelectors = updated;
                 }
                 if (!readPollFallback) subscribeBatch(myEpoch, s, updated);
@@ -1137,6 +1347,9 @@ final class EvccApiChannel {
     }
 
     private static void clearDataCaches() {
+        sessionInfoModel = null;
+        waitingForVhalModel = false;
+        canOdometer = null;
         BY_SELECTOR.clear();
         DIAG_BY_KEY.clear();
         SOURCE_STATES.clear();
@@ -1167,6 +1380,11 @@ final class EvccApiChannel {
 
     static void acceptRecord(PropertyRecord rec, long now) {
         if (rec == null) return;
+        if (VehicleProfile.usesLynk08Signals()) {
+            acceptDx11Record(rec, now);
+            return;
+        }
+        if (!VehicleProfile.usesE245Protocols()) return;
         PropertySelector sel = rec.requestedSelector;
         Integer key = sel == null ? null : SELECTOR_TO_KEY.get(sel);
         if (key == null && rec.descriptor != null) {
@@ -1265,6 +1483,127 @@ final class EvccApiChannel {
         }
     }
 
+    /** Only match DX11 global VHAL IDs or firmware-resolved APVP names. An AUTO record from
+     * another subscription must never seed this model's cache, even when its numeric ID matches. */
+    private static void acceptDx11Record(PropertyRecord rec, long now) {
+        PropertyDescriptor d = rec.descriptor;
+        PropertySelector selector = rec.requestedSelector;
+        Lynk08CanOdometer target = canOdometer;
+        PropertySelector manual = manualOdometer;
+        boolean manualRecord = manual != null && (manual.equals(selector)
+                || (selector == null && d != null && Source.CAN.equals(d.source)
+                && (manual.id != null ? manual.id == d.canonicalId : manual.name.equals(d.name))));
+        if (manualRecord && staleDx11Source(Source.CAN, d)) return;
+        if (manualRecord && EvccApiProtocol.isUsable(rec) && (rec.resolvedSource.isEmpty() || Source.CAN.equals(rec.resolvedSource))) {
+            // A name specified by the driver may initially be pending. Resolve it against the
+            // actual source/area/units on a usable event, including on reconnection.
+            Lynk08CanOdometer resolved = Lynk08CanOdometer.match(d, manual, odometerUnit);
+            if (resolved != null && !resolved.same(target)) {
+                replaceCanOdometer(resolved);
+                target = resolved;
+            }
+        }
+        boolean odometer = target != null && (manualRecord || target.selector.equals(selector)
+                || (selector == null && d != null && Source.CAN.equals(d.source) && target.id == d.canonicalId));
+        if (odometer) selector = target.selector;
+        if (selector == null && d != null) {
+            if (Source.VHAL.equals(d.source)) selector = vhal((int) d.canonicalId, d.areaId);
+            else if (Source.APVP.equals(d.source) && d.areaId == 0) selector = findDx11ApvpSelector(d);
+        }
+        Integer key = odometer ? Integer.valueOf(CAN_ODOMETER) : DX11_KEYS.get(selector);
+        if (key == null) return;
+        if (staleDx11Source(selector.source, d)) return;
+        if (!EvccApiProtocol.isUsable(rec)) {
+            BY_SELECTOR.remove(selector);
+            String status = rec.value != null && !Status.AVAILABLE.equals(rec.value.status)
+                    ? rec.value.status : rec.status;
+            DIAG_BY_KEY.put(key, new PropDiag(status, selector.source, selector.name, rec.message));
+            return;
+        }
+        int expectedArea = selector.areaId == null ? 0 : selector.areaId;
+        if (d == null || d.areaId != expectedArea || !selector.source.equals(d.source)
+                || (!rec.resolvedSource.isEmpty() && !selector.source.equals(rec.resolvedSource))
+                || (selector.id != null ? selector.id != d.canonicalId : !dx11NameMatches(selector, d))) {
+            BY_SELECTOR.remove(selector);
+            return;
+        }
+        Lynk08Vhal.Signal vhalSig = Source.VHAL.equals(d.source) ? Lynk08Vhal.byIdAndArea((int) d.canonicalId, d.areaId) : null;
+        if (vhalSig != null && vhalSig.integerType()
+                && (!("INT32".equalsIgnoreCase(d.dataType) || "ENUM".equalsIgnoreCase(d.dataType))
+                || !(EvccApiProtocol.ValueType.LONG.equals(rec.value.type)
+                || EvccApiProtocol.ValueType.STRING.equals(rec.value.type)))) {
+            BY_SELECTOR.remove(selector);
+            return;
+        }
+        double value = dx11Number(rec.value, d.dataType);
+        boolean valid;
+        if (odometer) {
+            value = target.kilometres(value, rec.value.type);
+            // Identity, generation and unit were already resolved on discovery. Some event
+            // descriptors omit the description; a conflicting unit or another generation still fails.
+            Lynk08CanOdometer current = Lynk08CanOdometer.match(d, target.selector, target.unit);
+            valid = target.same(current) && Double.isFinite(value);
+        } else {
+            valid = Source.VHAL.equals(d.source) ? (vhalSig != null && vhalSig.valid(value))
+                    : ApvpBatteryStream.lynk08ValueValid(key, value);
+        }
+        if (!valid) {
+            BY_SELECTOR.remove(selector);
+            return;
+        }
+
+        String name = normalizePropName(key, rec, d.name);
+        noteSourceLive(d.source, d.sourceGeneration, now);
+        BY_SELECTOR.put(selector, new Reading(value, d.source, name, now));
+        DIAG_BY_KEY.put(key, new PropDiag(Status.AVAILABLE, d.source, name, ""));
+        lastDataAtMs = now;
+        if (key == VehicleBatteryReader.HV_BATT_CAP) VehicleProfile.observeCapacity(value);
+        if (key == Lynk08Vhal.CAPACITY_WH) VehicleProfile.observeNominalWh(value);
+    }
+
+    private static PropertySelector findDx11ApvpSelector(PropertyDescriptor d) {
+        PropertySelector exact = apvp(d.name);
+        if (DX11_KEYS.containsKey(exact)) return exact;
+        for (PropertySelector candidate : DX11_KEYS.keySet()) {
+            if (Source.APVP.equals(candidate.source) && dx11NameMatches(candidate, d)) return candidate;
+        }
+        return exact;
+    }
+
+    private static boolean dx11NameMatches(PropertySelector selector, PropertyDescriptor d) {
+        if (selector.name.equals(d.name) || ApvpSignalConfig.sameSpelling(selector.name, d.name)) return true;
+        for (String alias : d.aliases) {
+            if (selector.name.equals(alias) || ApvpSignalConfig.sameSpelling(selector.name, alias)) return true;
+        }
+        return false;
+    }
+
+    private static boolean staleDx11Source(String source, PropertyDescriptor descriptor) {
+        SourceState current = SOURCE_STATES.get(source);
+        return current != null && (Status.UNAVAILABLE.equals(current.state)
+                || (descriptor != null && descriptor.sourceGeneration > 0 && descriptor.sourceGeneration < current.sourceGeneration));
+    }
+
+    private static double dx11Number(EvccApiProtocol.Value value, String descriptorType) {
+        if (EvccApiProtocol.ValueType.LONG.equals(value.type) || EvccApiProtocol.ValueType.DOUBLE.equals(value.type)) {
+            return EvccApiProtocol.parseDouble(value);
+        }
+        String dt = descriptorType == null ? "" : descriptorType.trim().toUpperCase(Locale.ROOT);
+        if (EvccApiProtocol.ValueType.BOOLEAN.equals(value.type)) {
+            if (dt.equals("BOOLEAN") || dt.equals("BOOL") || dt.contains("ENUM") || dt.contains("INT")) {
+                return EvccApiProtocol.parseDouble(value);
+            }
+            return Double.NaN;
+        }
+        // Some providers transport numeric primitives or APVP enums ("1 (ConversionToLVSide)") as strings.
+        // Accept numeric/enum descriptors via EvccApiProtocol.parseDouble; never parse opaque structs or text labels.
+        if (!EvccApiProtocol.ValueType.STRING.equals(value.type)) return Double.NaN;
+        if (dt.isEmpty() || dt.equals("FLOAT") || dt.equals("DOUBLE") || dt.contains("INT") || dt.contains("ENUM")) {
+            return EvccApiProtocol.parseDouble(value);
+        }
+        return Double.NaN;
+    }
+
     /**
      * Corrects EVCC's VhalPropertyNames display typo where AOSP GEAR_SELECTION (0x11400400) and CURRENT_GEAR
      * (0x11400401) are mislabeled as HVAC_FAN_SPEED / HVAC_FAN_DIRECTION while still carrying real gear values.
@@ -1314,6 +1653,9 @@ final class EvccApiChannel {
             boolean a = r != null && r.apvpConnected();
             if (v && a) return I18n.t("Built-in channels") + " · VHAL · APVP";
             if (v) return I18n.t("Built-in channels") + " · VHAL";
+            if (r != null && r.hasLynk08VhalValues()) {
+                return I18n.t("Built-in channels") + (a ? " · CarPropertyManager · APVP" : " · CarPropertyManager");
+            }
             if (a) return I18n.t("Built-in channels") + " · APVP";
             return I18n.t("Built-in channels") + " · " + I18n.t("Waiting for car");
         }
@@ -1344,7 +1686,7 @@ final class EvccApiChannel {
         boolean apvpUp = reader != null && reader.apvpConnected();
         int vhalCnt = VhalStream.floats().size() + VhalStream.ints().size();
         int apvpCnt = reader == null ? 0 : reader.nativeApvpScalarCount();
-        PackEnergy.Reading bms = PackEnergy.nativeLatest();
+        PackEnergy.Reading bms = VehicleProfile.usesE245Protocols() ? PackEnergy.nativeLatest() : null;
         boolean canFresh = bms != null && bms.fresh(now);
         long canAgeS = bms == null ? -1 : Math.max(0, (now - bms.atMs) / 1000L);
 
@@ -1372,10 +1714,21 @@ final class EvccApiChannel {
         // Vehicle
         out.add(signalRow("Vehicle", "Gear", CarSignals.Q.GEAR, CarSignals.CURRENT_GEAR, v -> gearText((int) Math.round(v)), evcc));
         out.add(signalRow("Vehicle", "Speed", CarSignals.Q.SPEED, CarSignals.PERF_VEHICLE_SPEED, v -> UiFormat.fixed(v, 1, " km/h"), evcc));
-        out.add(signalRow("Vehicle", "Odometer", CarSignals.Q.ODOMETER, CarSignals.PERF_ODOMETER, v -> UiFormat.fixed(v, 1, " km"), evcc));
+        int odometerKey = VehicleProfile.usesLynk08Signals() && (canOdometer != null || manualOdometer != null)
+                ? CAN_ODOMETER : CarSignals.PERF_ODOMETER;
+        out.add(signalRow("Vehicle", "Odometer", CarSignals.Q.ODOMETER, odometerKey,
+                v -> UiFormat.fixed(v, Math.abs(v - Math.rint(v)) > 1e-6 ? 1 : 0, " km"), evcc));
         // Charge level
         out.add(signalRow("Charge level", "BMS SOC", CarSignals.Q.SOC_BMS, VehicleBatteryReader.SOC_APVP, v -> UiFormat.fixed(v, 2, " %"), evcc));
-        out.add(scalarRow("Charge level", "Car SOC", r, CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100, "VHAL TYPE_EV_BATTERY_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));
+        if (VehicleProfile.usesLynk08Signals()) {
+            out.add(signalRow("Charge level", "Car SOC", CarSignals.Q.SOC_DISPLAY, CarSignals.TYPE_EV_BATTERY_PERCENTAGE,
+                    v -> UiFormat.fixed(v, 1, " %"), evcc));
+            out.add(scalarRow("Battery pack", "Reported pack capacity", r, Lynk08Vhal.CAPACITY_WH, 1000, 300_000,
+                    "VHAL INFO_EV_BATTERY_CAPACITY", v -> UiFormat.fixed(v / 1000, 2, " kWh"), evcc));
+        } else {
+            out.add(scalarRow("Charge level", "Car SOC", r, CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100,
+                    "VHAL TYPE_EV_BATTERY_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));
+        }
         // Battery pack
         out.add(scalarRow("Battery pack", "Pack voltage", r, VehicleBatteryReader.BATT_VOLTAGE_V, 0, 1000, "APVP HvBattUDc", v -> UiFormat.fixed(v, 1, " V"), evcc));
         out.add(scalarRow("Battery pack", "Pack current", r, VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000, "APVP HvBattIDc1", v -> UiFormat.fixed(v, 1, " A"), evcc));
@@ -1396,6 +1749,32 @@ final class EvccApiChannel {
         out.add(signalRow("Range", "Rated-condition range", CarSignals.Q.RANGE_RATED, ApvpBatteryStream.RATED_REMAIN, v -> UiFormat.fixed(v, 0, " km"), evcc));
         out.add(signalRow("Range", "Range at charge target", CarSignals.Q.FULL_RANGE, ApvpBatteryStream.FULL_RANGE, v -> UiFormat.fixed(v, 0, " km"), evcc));
         // DC-DC, loads & charging
+        if (VehicleProfile.usesLynk08Signals()) {
+            out.add(scalarRow("Hybrid", "Combined range", r, Lynk08Vhal.KEY_COMBINED_RANGE, 0, 3000,
+                    "VHAL RANGE_REMAINING", v -> UiFormat.fixed(v, 0, " km"), evcc));
+            out.add(scalarRow("Hybrid", "Fuel range", r, Lynk08Vhal.FUEL_RANGE_ID, 0, 2000,
+                    "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL", v -> UiFormat.fixed(v, 0, " km"), evcc));
+            out.add(scalarRow("Hybrid", "Fuel level", r, Lynk08Vhal.FUEL_PERCENT_ID, 0, 100,
+                    "VHAL TYPE_FUEL_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));
+            out.add(scalarRow("Hybrid", "Drive mode", r, Lynk08Vhal.DRIVE_MODE_ID, 0, 255,
+                    "VHAL DRIVE_MODE_SELECT", v -> I18n.t(Lynk08Vhal.driveModeLabel(v)), evcc));
+            out.add(scalarRow("Hybrid", "Battery usage mode", r, Lynk08Vhal.HYBRID_BATTERY_MODE_ID, 0, 10,
+                    "VHAL HYBRID_FUNC_BATTERY_MODE", v -> I18n.t(Lynk08Vhal.hybridBatteryModeLabel(v)), evcc));
+            out.add(scalarRow("Hybrid", "Energy regeneration", r, Lynk08Vhal.REGEN_LEVEL_ID, 0, 10,
+                    "VHAL SETTING_FUNC_ENERGY_REGENERATION", v -> I18n.t(Lynk08Vhal.regenLevelLabel(v)), evcc));
+            out.add(scalarRow("Trip & environment", "Car avg electric use", r, Lynk08Vhal.TRIP_AVG_ELC_ID, 0, 200,
+                    "VHAL TYPE_AVG_ENERGY_CONSUMPTION", v -> UiFormat.fixed(v, 1, " kWh/100km"), evcc));
+            out.add(scalarRow("Trip & environment", "Cabin temperature", r, Lynk08Vhal.CABIN_TEMP_ID, -50, 100,
+                    "VHAL CABIN_TEMPERATURE", v -> UiFormat.fixed(v, 1, " °C"), evcc));
+            out.add(scalarRow("Trip & environment", "Ambient temperature", r, Lynk08Vhal.AMBIENT_TEMP_ID, -50, 100,
+                    "VHAL AMBIENT_TEMPERATURE", v -> UiFormat.fixed(v, 1, " °C"), evcc));
+            out.add(scalarRow("Charging", "Charge state", r, Lynk08Vhal.CHARGE_STATE, 0, 31,
+                    "VHAL CHARGE_FUNC_CHARGING_DISCHARGING_STATE", v -> I18n.t(Lynk08Vhal.chargeStateLabel(v)), evcc));
+            out.add(scalarRow("Charging", "Charge connector", r, Lynk08Vhal.CONNECTOR_STATE, 0, 31,
+                    "VHAL CHARGE_FUNC_CHARGING_PLUG_STATE", v -> I18n.t(Lynk08Vhal.connectorStateLabel(v)), evcc));
+            out.add(scalarRow("Charging", "Charge target", r, Lynk08Vhal.CHARGE_TARGET_SOC, 1, 100,
+                    "VHAL CHARGE_FUNC_CHARGING_SOC", v -> UiFormat.fixed(v, 0, " %"), evcc));
+        }
         out.add(scalarRow("DC-DC and 12 V", "DC-DC", r, VehicleBatteryReader.DCDC_ACTIVE, 0, 255, "APVP DcDcActvd", v -> I18n.t(v != 0 ? "On" : "Off"), evcc));
         out.add(scalarRow("DC-DC and 12 V", "12 V voltage", r, VehicleBatteryReader.LV_BATTERY_V, 6, 20, "APVP VehBattUSysU", v -> UiFormat.fixed(v, 1, " V"), evcc));
         out.add(scalarRow("Loads", "Motor current", r, VehicleBatteryReader.ISG_CURRENT_A, -1000, 1000, "APVP IsgIDc", v -> UiFormat.fixed(v, 1, " A"), evcc));
@@ -1429,6 +1808,12 @@ final class EvccApiChannel {
                         ev.displaySource(), fmt.format(ev.value));
             }
         }
+        if (r != null && VehicleProfile.usesLynk08Signals()) {
+            CarSignals.Value nativeValue = r.dx11Reading(key, lo, hi, false);
+            if (!nativeValue.known()) return unavailableRow(group, label, key, evccMode);
+            Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
+            return new PropertyRow(group, label, route, routeTag(route, ""), nativeValue.source, fmt.format(nativeValue.v));
+        }
         Double nat = r == null ? null : r.nativeScalar(key, lo, hi);
         if (nat != null) {
             Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
@@ -1438,7 +1823,7 @@ final class EvccApiChannel {
     }
 
     private static PropertyRow cellsRow(VehicleBatteryReader r, boolean evccMode) {
-        int evccCount = evccMode ? CELLS.size() : 0;
+        int evccCount = evccMode && VehicleProfile.usesE245Protocols() ? CELLS.size() : 0;
         if (evccCount > 0) {
             return new PropertyRow("Battery pack", "Cell voltages", Route.EVCC, routeTag(Route.EVCC, cellSource),
                     "EVCC · " + cellSource + " PA_HvBattCellUIInfo_Res", evccCount + " / " + VehicleProfile.cellCount());
@@ -1453,7 +1838,7 @@ final class EvccApiChannel {
     }
 
     private static PropertyRow cellTempsRow(VehicleBatteryReader r, boolean evccMode) {
-        int evccCount = evccMode ? CELL_TEMPS.size() : 0;
+        int evccCount = evccMode && VehicleProfile.usesE245Protocols() ? CELL_TEMPS.size() : 0;
         if (evccCount > 0) {
             return new PropertyRow("Battery pack", "Temperature sensors", Route.EVCC, routeTag(Route.EVCC, cellTempSource),
                     "EVCC · " + cellTempSource + " CellTemp", evccCount + " / " + VehicleProfile.sensorCount());
@@ -1562,6 +1947,7 @@ final class EvccApiChannel {
             cancelTask(pollTask); pollTask = null;
             started = false;
             mode = Mode.NATIVE;
+            configureCanOdometer("", "km");
             state = State.DISABLED;
             detail = "";
             apiInfo = null;

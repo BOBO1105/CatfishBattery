@@ -72,6 +72,14 @@ jobs:
             exit 1
           fi
           APK_NAME="$(basename "$APK_PATH")"
+          # Only the official package is published (GitHub Release, EVCC store); test packages such as
+          # com.catfish.battery.lynk08 (lynk08Test build type) stay off both.
+          AAPT2="$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n 1)"
+          APK_PACKAGE="$("$AAPT2" dump badging "$APK_PATH" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          if [ "$APK_PACKAGE" != "com.catfish.battery" ]; then
+            echo "::error::Refusing to publish package '$APK_PACKAGE' (only com.catfish.battery is released)"
+            exit 1
+          fi
           APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
           CERT_OUT="$("$APKSIGNER" verify --print-certs "$APK_PATH")"
           echo "$CERT_OUT"

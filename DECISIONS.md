@@ -415,3 +415,40 @@ Owner: replace every worked-out figure that the car gives more precisely, keep t
   sensors, window and slope are read live, the drawing adapts (PackAdaptsTest 8-200 cells).
 - Verified: unit tests (335), release build, lint; installed on the car (data kept), pages checked. Not yet seen: a
   drive recorded by 1.9.2. The new release key needs EVCC re-authorised once (Settings > Data connection).
+
+
+## 2026-12-02 · 领克 08 EM-P（DX11）个人测试包
+
+本地适配基线为 `suyunkai/main` 的 `6950c22`（1.9.1 / 28）。后续修改鲶鱼电池时，先比较作者分支自该基线起的相关提交，核对哪些优化适用于领克 08。
+
+- 在车主指定的连接上，ADB 握手返回 `se1000_dx11_slave_car` / `se1000_dx11_slave`。本轮远程 shell 读取超时。信号映射取自已有的 23/25 款 2.5 资料和 2023 款车主车辆留存的充电序列。
+- 两份固件表中的同名 APVP 电压、电流及 Ah 属性发生过编号偏移。08 通过 EVCC 按 APVP 名称读取，内置 APVP 按设备自己的 DX11 信号表解析；缺失时保留空值。VHAL 和 CarPropertyManager 的反馈限定全车区域和可用状态。
+- 同期 VHAL 数据出现了 137 km 纯电续航、389 km 燃油续航、526 km 合计。另一份导出也复现同一加法关系。剩余电量字段报 150000 Wh，已超过车机报告的约 44 kWh，无法作为可用电量或剩余电量。数值仅用于验证字段，不设为车型常量。
+- 本车留存的充电状态从 15 回到 0，充电枪状态从 21 回到 10，期间表显 SOC 从 87.2% 升至 97.9%。用这些状态验证直充记录，按 DX11 的配置判断 APVP 车载充电机或直流充电状态。缺报不会被记作一次正常结束。
+- 车主要求整车总里程来自 CAN，显示和保存到 0.1 km。E5 的 `0x160` 是整公里的备份计数，DX11 的两份 VHAL 快照也仅见整公里。08 从 EVCC 的 CAN 来源取已解码物理量，按其单位换算为公里；缺失或歧义时显示缺值。记录的十分位变化及其与本车仪表的一致性待装车试用。
+- 未取得本车逐串电压、温感阵列、SOH 或电流方向的充放电对照。08 的示意图以中性轮廓呈现，历史保留原始观测。电耗、回收、健康度推算和 E5 的 CAN / BECM 路径按能力隔离。
+- 独立包 `com.catfish.battery.lynk08`（1.9.1-lynk08 / 28）通过 APK v2 签名校验。Debug 与交付变体各通过同一组 348 项单元测试，包括 12345.9 → 12346.1 km 重启后仍记录为 0.2 km、缺少行程端点时保留空值。两个变体的发布级静态检查均为 0 错误、11 条警告。
+- Android 11 模拟器已验证独立包与原版共存、七页日夜主题、CAN 属性设置与 CSV 导出。交付包覆盖安装后可从桌面冷启动并保留车型设置，缺少 CAN 来源的实时 CSV 总里程为 `--`。
+- 车主随后授权直接安装到领克 08 DX11 实车。首轮远程流式安装曾超时，后改用分步推送与 `pm install -r --user 11` 完成无损覆盖安装。
+
+## 2026-12-02 · 领克 08 EM-P（DX11）实车验证、全量混动/行程遥测与 3D 动画升级
+
+本地 `main` 已对齐 `5ceceb8`（1.9.2 / 29），普通包与独立测试包共用车型识别、只读信号与 UI 实现。
+
+- **车型识别**：在 Android 构建信息之外，通过 `CarPropertyManager` 只读查询或已授权的 EVCC VHAL 读取静态字符串 `INFO_MODEL`（`0x11100102`，全车区域）。旧款领克 08 EM-P 按 `se1000_dx11_slave` 或独立的 `DX11` 平台标记识别；`SiEngine` / `999722` 为多车共享字符串不单独作为旧款 DX11 判据；2026 款 `DX11-A1` 暂不套用旧款协议。
+- **实车验证修复（2023 款 DX11，Android 11 / SDK 30，2560×1600，EVCC 3.5.23）**：
+  - 实车验证高压电流方向（正值为放电，空载实测 `383.5 V × 0.8 A = 307 W` 输出），恢复 DX11 的 `1180×470` 3D 电池包示意图与能量流覆盖层（保留诚实缺值，不伪造单体/温感/SOH）。
+  - 修复 EVCC APVP 枚举字符串（如 `"1 (ConversionToLVSide)"`、`"1 (Clsd)"`）与重名/半名信号（`HvSysRlyStsHvSysRlySts` 等）解析；总里程支持优先 EVCC CAN 0.1 km，无 CAN 时回退 VHAL `PERF_ODOMETER`（1 km）；DC-DC 高压输入在 `IDcDcActHiSide` 为无效 `-410 A` 时自动回退到 ZCU `HvConvPwrAct`（`300 W · ZCU 上报`）。
+  - 扩展多区域 VHAL（`CarProps.readArea`、`Lynk08Vhal` 按 `(id, area)` 严格校验）与 VDDM APVP 只读订阅（总订阅 86 项，EVCC 31 项在线 / 0 回退）：新增油电综合续航（与纯电续航严格隔离）、燃油续航/液位、驾驶模式、电池能量管理、保电目标 SOC、动能回收、发动机转速、纯电/发动机累计里程与节油估算、车机小计行程（`area=1` 平均电耗/油耗/里程/车速/时长）、能耗分布（驱动/空调/温控/其他占比）、P1+P3 电机拆分、V2L 放电量、座舱/车外温度、电池安全与热失控状态、保养里程/天数与四轮胎压/胎温（`area=1/2/4/8`）。
+  - 升级 `PackSchematicView` 与 `FlowOverlayView` 动画效果（悬浮能量底光、模组呼吸光边、示意模式纵向能量波纹、高压母排流动脉冲、BMS 呼吸绿灯、功率响应渐变流光能量束与端口波纹环、平滑条形插值），零逐帧分配且遵守 `ANIMATOR_DURATION_SCALE`；保留原有 Ko-fi 与支付宝赞赏码并在「设置 › 关于」并列新增「波波」微信赞赏码。
+- **验证分层记录**：
+  - **构建 / 单元测试 / Lint**：`:battery:testDebugUnitTest :battery:testLynk08TestUnitTest :battery:assembleRelease :battery:assembleLynk08Test :battery:lintRelease :battery:lintLynk08Test` 全部通过（含 `ReadOnlyPolicyTest`、`I18nStringsTest`、多区域 VHAL、混动数据表与状态摘要测试），0 错误。
+  - **实车验证（驻车态）**：覆盖安装 `lynk08Test` 至 `--user 11` 成功（保留历史与 EVCC 授权），实车验证状态页 3D 光波/母排脉冲/流光束、滑动卡片第 3 页「行程与环境」、数据页全段、设置 › 数据连接（86 项订阅全成功）。
+  - **尚未实车验证**：行车中动态高功率/动能回收、实车插枪交/直流充电与 V2L 对外放电、日间浅色主题，以及新增第三个赞赏码后「关于」页的实车安装与截屏（待车机重新上线后补充）。
+
+## 2026-12-02 · 1.9.3 合入领克 08（PR #1）时的维护者修正
+
+- **E245 驻车耗电回归**：PR 新增的驻车判断要求休眠前后里程完全相等。E245 / DX11 的里程会在 CAN 0.1 km 与 VHAL 取整的 1 km 之间切换（休眠前 12345.6、唤醒时 12345），整晚驻车耗电与熄火充电会被丢弃。改为相差不到 1 km 即视为原地，并加回归测试。驻车跨休眠的剩余电量与 SOC 仍沿用最后一次有效值（与 1.9.2 一致），里程计数器按样本更新。
+- **关于页**：恢复"只读：从不向车辆写入任何数据"的声明，并列出领克 08 EM-P。
+- **领克 08 独立测试包**（`lynk08Test`，`com.catfish.battery.lynk08`）只用于实车调试：不上传 GitHub Release，也不上线 EVCC 商店。`release.yml` 在发布前校验包名必须为 `com.catfish.battery`。
+- 维护者决定：保留第三个赞赏码（波波 · 微信）；3D 示意图的环境动画对 E245 同样生效。

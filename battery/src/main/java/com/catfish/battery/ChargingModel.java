@@ -81,6 +81,11 @@ final class ChargingModel {
         Double out = ChargingCost.num(st, "kwhOut"), in = ChargingCost.num(st, "kwhIn"),
                 regen = ChargingCost.num(st, "kwhRegen"), lo = ChargingCost.num(st, "socMin"),
                 hi = ChargingCost.num(st, "socMax"), price = cost.homeRate();
+        if (!VehicleProfile.hasVerifiedCurrentDirection()) {
+            out = null;
+            in = null;
+            regen = null;
+        }
         Double net = out != null && regen != null ? out - regen : null;
         List<Tile> t = new ArrayList<>();
         t.add(new Tile(I18n.t("Used"), kwh(out), I18n.t("pack → loads"), ""));

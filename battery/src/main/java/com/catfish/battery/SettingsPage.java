@@ -368,7 +368,7 @@ final class SettingsPage extends FrameLayout {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.TOP);
         LinearLayout info = ui.column();
-        info.addView(h3("Catfish Battery", "Battery, charging and health for Geely EVs (Galaxy E5, EX5). Read-only: it never writes to the car."));
+        info.addView(h3("Catfish Battery", "Battery, charging and health for Geely EVs (Galaxy E5, EX5) and the Lynk & Co 08 EM-P. Read-only: it never writes to the car."));
         fact(info, "Vehicle", VehicleProfile.model().title() + " (" + android.os.Build.MODEL + " · " + android.os.Build.PRODUCT + ")", false);
         fact(info, "Version", BuildConfig.VERSION_NAME + " (" + I18n.t("build") + " " + BuildConfig.VERSION_CODE + ")", false);
         fact(info, "Built", UiFormat.dateTime(BuildConfig.BUILD_TIME, TimeZone.getDefault()), false);
@@ -415,7 +415,7 @@ final class SettingsPage extends FrameLayout {
         }
     }
 
-    /** Support card: the original author's Ko-fi and the fork developer's Alipay, side by side. */
+    /** Support card: original author's Ko-fi, fork developer's Alipay, and Bobo's WeChat reward code side by side. */
     private View support() {
         LinearLayout c = ui.column();
         c.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -434,30 +434,47 @@ final class SettingsPage extends FrameLayout {
         if (!KOFI_URL.isEmpty()) codes.addView(qrCode("Original author · Ko-fi", KOFI_URL, "Ko-fi QR code",
                 KOFI_URL.replaceFirst("^https?://", "")));
         if (!FORK_ALIPAY_URL.isEmpty()) {
-            View alipay = qrCode("Fork developer · Alipay", FORK_ALIPAY_URL, "Alipay QR code", FORK_DEVELOPER);
-            if (codes.getChildCount() > 0) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.leftMargin = ui.dp(28);
-                codes.addView(alipay, lp);
-            } else codes.addView(alipay);
+            addQr(codes, qrCode("Fork developer · Alipay", FORK_ALIPAY_URL, "Alipay QR code", FORK_DEVELOPER));
         }
+        addQr(codes, qrImage("波波", R.drawable.qr_bobo_wechat, "Bobo WeChat reward code", "波波"));
         c.addView(codes);
         return c;
     }
 
+    private void addQr(LinearLayout codes, View code) {
+        if (codes.getChildCount() > 0) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = ui.dp(22);
+            codes.addView(code, lp);
+        } else {
+            codes.addView(code);
+        }
+    }
+
     private View qrCode(String title, String url, String description, String caption) {
+        android.widget.ImageView qr = new android.widget.ImageView(getContext());
+        qr.setImageBitmap(qr(url, 400));
+        return qrCard(title, qr, description, caption, 14);
+    }
+
+    private View qrImage(String title, int drawableRes, String description, String caption) {
+        android.widget.ImageView qr = new android.widget.ImageView(getContext());
+        qr.setImageResource(drawableRes);
+        qr.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        return qrCard(title, qr, description, caption, 8);
+    }
+
+    private View qrCard(String title, android.widget.ImageView qr, String description, String caption, int padDp) {
         LinearLayout c = ui.column();
         c.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView t = ui.text(20, ui.text, 600);
         t.setPadding(0, 0, 0, ui.dp(10));
         ChargingUi.set(t, title);
         c.addView(t);
-        android.widget.ImageView qr = new android.widget.ImageView(getContext());
-        qr.setImageBitmap(qr(url, 400));
         qr.setBackground(ui.box(0xFFFFFFFF, 0, 16));
-        qr.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+        qr.setPadding(ui.dp(padDp), ui.dp(padDp), ui.dp(padDp), ui.dp(padDp));
         qr.setContentDescription(I18n.t(description));
-        c.addView(qr, new LinearLayout.LayoutParams(ui.dp(230), ui.dp(230)));
+        c.addView(qr, new LinearLayout.LayoutParams(ui.dp(210), ui.dp(210)));
         TextView u = ui.text(20, ui.accent, 600);
         u.setPadding(0, ui.dp(12), 0, 0);
         ChargingUi.set(u, caption);
@@ -789,14 +806,19 @@ final class SettingsPage extends FrameLayout {
             modelLabels[i + 1] = models[i].title();
             if (VehicleProfile.modelManual() && VehicleProfile.model() == models[i]) modelAt = i + 1;
         }
-        prow(vehicle, "Vehicle model", "Galaxy E5 is code E245; the overseas EX5 shares its platform", spinner(modelLabels, modelAt, i -> {
-            VehicleProfile.save(getContext(), i == 0 ? VehicleProfile.AUTO : models[i - 1].name());
+        prow(vehicle, "Vehicle model", "Choose your model if automatic detection is incorrect.", spinner(modelLabels, modelAt, i -> {
+            String chosen = i == 0 ? VehicleProfile.AUTO : models[i - 1].name();
+            if (BatteryDataHub.selectVehicle(getContext(), chosen) && getContext() instanceof BatteryActivity activity) {
+                activity.recreate();
+                return;
+            }
             vehicleChanged();
         }));
 
         // the pack is read from the BMS, not chosen: cells (cell struct), Ah (HvBattCap), energy = cells x Ah x 3.2 V
         String summary = VehicleProfile.packSummary();
-        prow(vehicle, "Battery pack", "Reported by the BMS; nominal energy = cells × Ah × nominal cell voltage (3.2 V LFP, 3.65 V NMC)",
+        prow(vehicle, "Battery pack", VehicleProfile.reportsPackCapacity() ? "Available pack measurements from the vehicle"
+                : "Reported by the BMS; nominal energy = cells × Ah × nominal cell voltage (3.2 V LFP, 3.65 V NMC)",
                 readOnly(summary.isEmpty() ? I18n.t("waiting for the BMS") : summary));
         // the BMS's own usable window (CAN 0x286 + 0x298) and SOH (0x293): ageing, reserve and temperature included
         PackEnergy.Reading bms = PackEnergy.latest();
@@ -837,8 +859,9 @@ final class SettingsPage extends FrameLayout {
 
     private void buildConnection() {
         connection.removeAllViews();
-        connection.addView(h3("Data connection",
-                "Choose built-in vehicle channels or EVCC Open API. In EVCC mode, any property EVCC cannot provide falls back to the built-in channels automatically."));
+        connection.addView(h3("Data connection", VehicleProfile.supportsCanOdometerOverride()
+                ? "EVCC can fall back to supported built-in signals. Odometer prefers EVCC CAN (0.1 km) and falls back to VHAL."
+                : "Choose built-in vehicle channels or EVCC Open API. In EVCC mode, any property EVCC cannot provide falls back to the built-in channels automatically."));
         String[] modeLabels = { "EVCC Open API (auto fallback)", "Built-in channels" };
         connectionBinding = true;
         connectionModeSpinner = spinner(modeLabels, EvccApiChannel.useEvcc() ? 0 : 1, i -> {
@@ -848,11 +871,46 @@ final class SettingsPage extends FrameLayout {
         });
         connectionBinding = false;
         prow(connection, "Connection mode", "Applies at once; read-only in both modes", connectionModeSpinner);
+        if (VehicleProfile.supportsCanOdometerOverride()) {
+            String override = EvccApiChannel.odometerOverride();
+            Button configure = ui.button(override.isEmpty() ? "Automatic" : override + " · " + EvccApiChannel.odometerUnit(), 22, false);
+            configure.setSingleLine();
+            configure.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            configure.setOnClickListener(view -> configureCanOdometer());
+            prow(connection, "CAN odometer", "Prefers EVCC CAN for 0.1 km total mileage, falling back to VHAL. Select a signal if automatic detection finds none.", configure);
+        }
         LinearLayout.LayoutParams boxLp = ChargingUi.fillWidth();
         boxLp.topMargin = ui.dp(18);
         if (connectionStatusBox.getParent() != null) ((ViewGroup) connectionStatusBox.getParent()).removeView(connectionStatusBox);
         connection.addView(connectionStatusBox, boxLp);
         refreshConnection();
+    }
+
+    private void configureCanOdometer() {
+        LinearLayout form = ui.column();
+        form.setPadding(ui.dp(24), ui.dp(12), ui.dp(24), 0);
+        EditText selector = input(EvccApiChannel.odometerOverride(), I18n.t("Exact signal name or ID"), false);
+        selector.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        selector.setContentDescription(I18n.t("Exact signal name or ID"));
+        form.addView(selector, ChargingUi.fillWidth());
+        String[] units = {"km", "m"};
+        Spinner unit = spinner(units, "m".equals(EvccApiChannel.odometerUnit()) ? 1 : 0, index -> { });
+        prow(form, "Signal unit", "Unit of the decoded CAN value", unit);
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(getContext())
+                .setTitle(I18n.t("CAN odometer"))
+                .setMessage(I18n.t("Enter the global total-mileage signal from the EVCC CAN directory. IDs may be decimal or start with 0x. Leave empty for automatic detection."))
+                .setView(form).setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(I18n.t("Save"), null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String value = selector.getText().toString().trim();
+            if (!EvccApiChannel.setOdometerOverride(getContext(), value, units[unit.getSelectedItemPosition()])) {
+                selector.setError(I18n.t("Enter an exact CAN signal name or a valid numeric ID."));
+                return;
+            }
+            dialog.dismiss();
+            buildConnection();
+        }));
+        dialog.show();
     }
 
     private void refreshConnection() {
@@ -982,13 +1040,22 @@ final class SettingsPage extends FrameLayout {
 
         LinearLayout row = ui.row();
         row.setPadding(0, ui.dp(12), 0, 0);
+        if (VehicleProfile.hasNativeCarPropertyReadings()) {
+            int count = 0;
+            for (EvccApiChannel.PropertyRow property : snap.properties) {
+                if (property.sourceDetail.startsWith("CarPropertyManager")) count++;
+            }
+            String carStatus = count > 0 ? I18n.f("Readings · %d", count)
+                    : snap.nativeVhalConnected ? I18n.t("Standby") : I18n.t("No reading yet");
+            row.addView(channelChip("CarPropertyManager", carStatus, count > 0 ? ui.good : ui.muted), cell(1f, 0));
+        }
         row.addView(channelChip("VHAL (40004)",
                 snap.nativeVhalConnected ? I18n.f("Connected · %d", snap.nativeVhalCount) : I18n.t("Disconnected"),
-                snap.nativeVhalConnected ? ui.good : ui.muted), cell(1f, 0));
+                snap.nativeVhalConnected ? ui.good : ui.muted), cell(1f, VehicleProfile.hasNativeCarPropertyReadings() ? ui.dp(12) : 0));
         row.addView(channelChip("APVP (40005)",
                 snap.nativeApvpConnected ? I18n.f("Connected · %d", snap.nativeApvpCount) : I18n.t("Disconnected"),
                 snap.nativeApvpConnected ? ui.good : ui.muted), cell(1f, ui.dp(12)));
-        row.addView(channelChip("CAN (canspi)",
+        if (VehicleProfile.hasNativeCanStream()) row.addView(channelChip("CAN (canspi)",
                 snap.nativeCanFresh ? I18n.f("Live · %ds ago", (int) snap.nativeCanAgeS) : I18n.t("Waiting"),
                 snap.nativeCanFresh ? ui.good : ui.muted), cell(1f, ui.dp(12)));
         card.addView(row, ChargingUi.fillWidth());
