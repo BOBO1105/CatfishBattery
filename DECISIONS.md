@@ -445,3 +445,10 @@ Owner: replace every worked-out figure that the car gives more precisely, keep t
   - **构建 / 单元测试 / Lint**：`:battery:testDebugUnitTest :battery:testLynk08TestUnitTest :battery:assembleRelease :battery:assembleLynk08Test :battery:lintRelease :battery:lintLynk08Test` 全部通过（含 `ReadOnlyPolicyTest`、`I18nStringsTest`、多区域 VHAL、混动数据表与状态摘要测试），0 错误。
   - **实车验证（驻车态）**：覆盖安装 `lynk08Test` 至 `--user 11` 成功（保留历史与 EVCC 授权），实车验证状态页 3D 光波/母排脉冲/流光束、滑动卡片第 3 页「行程与环境」、数据页全段、设置 › 数据连接（86 项订阅全成功）。
   - **尚未实车验证**：行车中动态高功率/动能回收、实车插枪交/直流充电与 V2L 对外放电、日间浅色主题，以及新增第三个赞赏码后「关于」页的实车安装与截屏（待车机重新上线后补充）。
+
+## 2026-12-02 · 1.9.3 合入领克 08（PR #1）时的维护者修正
+
+- **E245 驻车耗电回归**：PR 新增的驻车判断要求休眠前后里程完全相等。E245 / DX11 的里程会在 CAN 0.1 km 与 VHAL 取整的 1 km 之间切换（休眠前 12345.6、唤醒时 12345），整晚驻车耗电与熄火充电会被丢弃。改为相差不到 1 km 即视为原地，并加回归测试。驻车跨休眠的剩余电量与 SOC 仍沿用最后一次有效值（与 1.9.2 一致），里程计数器按样本更新。
+- **关于页**：恢复"只读：从不向车辆写入任何数据"的声明，并列出领克 08 EM-P。
+- **领克 08 独立测试包**（`lynk08Test`，`com.catfish.battery.lynk08`）只用于实车调试：不上传 GitHub Release，也不上线 EVCC 商店。`release.yml` 在发布前校验包名必须为 `com.catfish.battery`。
+- 维护者决定：保留第三个赞赏码（波波 · 微信）；3D 示意图的环境动画对 E245 同样生效。

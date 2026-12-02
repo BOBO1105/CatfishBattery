@@ -368,7 +368,7 @@ final class SettingsPage extends FrameLayout {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.TOP);
         LinearLayout info = ui.column();
-        info.addView(h3("Catfish Battery", "Battery, charging and health readings for supported vehicles."));
+        info.addView(h3("Catfish Battery", "Battery, charging and health for Geely EVs (Galaxy E5, EX5) and the Lynk & Co 08 EM-P. Read-only: it never writes to the car."));
         fact(info, "Vehicle", VehicleProfile.model().title() + " (" + android.os.Build.MODEL + " · " + android.os.Build.PRODUCT + ")", false);
         fact(info, "Version", BuildConfig.VERSION_NAME + " (" + I18n.t("build") + " " + BuildConfig.VERSION_CODE + ")", false);
         fact(info, "Built", UiFormat.dateTime(BuildConfig.BUILD_TIME, TimeZone.getDefault()), false);

@@ -256,6 +256,20 @@ public class EnergyLedgerTest {
         assertTrue(ledger.parks().isEmpty());
     }
 
+    /** E245 asleep overnight: the 0.1 km CAN odometer before the sleep, the floored 1 km VHAL value at the wake. */
+    @Test public void aParkKeepsItsDrainAcrossTheOdometerResolutionSwitch() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        VehicleProfile.observeUsableEnergy(43_200);
+        EnergyLedger l = new EnergyLedger(dir);
+        l.sample(s(1_000_000L, P, 0, 12345.6, 0, N, 61, false));
+        assertTrue(l.mayBeParkedGap(P, 0, 12345));
+        l.sample(s(4_600_000L, P, 0, 12345, 0, N, 60, false));
+        assertEquals(1, l.parks().size());
+        assertEquals(432, l.parks().get(0).offlineWh, 0.5);
+        // a kilometre or more is a drive the app did not see, not parking
+        assertTrue(!l.mayBeParkedGap(P, 0, 12346.1));
+    }
+
     @Test public void withoutTheBmsTheOfflineDropComesFromTheSoc() {
         VehicleProfile.observeUsableEnergy(43_200);
         EnergyLedger l = new EnergyLedger(dir);

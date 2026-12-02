@@ -192,9 +192,9 @@ final class EnergyLedger {
             if (Double.isFinite(s.soc)) park.socEnd = s.soc;
         }
         lastTs = s.ts;
-        lastLeft = s.leftWh;
-        lastSoc = s.soc;
-        lastOdo = s.odoKm;
+        if (Double.isFinite(s.leftWh)) lastLeft = s.leftWh;
+        if (Double.isFinite(s.soc)) lastSoc = s.soc;
+        lastOdo = s.odoKm; // a missing counter must not bridge from an older sample (DX11)
         if (trip != null) updateRecent();
         if (++sinceSave >= 6) saveOpen();
     }
@@ -207,14 +207,20 @@ final class EnergyLedger {
         return km + 1e-9 >= BRIDGE_KM && km <= 1 + 300d * dt / 3_600_000d;
     }
 
+    static final double SAME_PLACE_KM = 1.0;
+
     private static boolean driving(double gear, double speedKmh) {
         return Double.isFinite(gear) && !CarSignals.parked(gear) || speedKmh > MOVING_KMH;
     }
 
-    /** A moving endpoint or a changed counter rules out assigning the unobserved interval to parking. */
+    /**
+     * A moving endpoint or a counter that moved a kilometre or more rules out assigning the unobserved interval to
+     * parking. Under 1 km is the same place: the odometer switches between the 0.1 km CAN value and the floored 1 km
+     * VHAL value while the CAN frames are not forwarded (12345.6 before a sleep, 12345 at the wake), on E245 and DX11.
+     */
     synchronized boolean mayBeParkedGap(double gear, double speedKmh, double odoKm) {
         if (driving(gear, speedKmh)) return false;
-        if (Double.isFinite(lastOdo) && Double.isFinite(odoKm)) return Math.abs(odoKm - lastOdo) < 0.001;
+        if (Double.isFinite(lastOdo) && Double.isFinite(odoKm)) return Math.abs(odoKm - lastOdo) < SAME_PLACE_KM;
         return trip == null || stop != null;
     }
 
