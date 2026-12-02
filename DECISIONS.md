@@ -512,3 +512,10 @@ Owner: replace every worked-out figure that the car gives more precisely, keep t
 - 增加两种车型的描述符名称解析、诊断快照、缺值及 E5 隔离回归测试；这些是 JVM 测试数据，不是实车读数。
 - 续接检查确认目标车仍运行 1.9.6（33），1.9.7 尚未安装验证。README 更正先前“DX11-A1 没有 gRPC”的笼统结论，仅记载已观察到的会话状态，不推断所有同型号车均有内置通道。
 - 本地验证：`testDebugUnitTest` 398 项通过，`assembleRelease` 与 `lintRelease` 通过（0 错误、12 警告）。本轮未做模拟器与 1.9.7 实车检查；本机缺少 UI 检查脚本要求的 emulator 工具与 `geely_a11` AVD。
+
+### 1.9.7 正式发布与驻车复测
+
+- 用户确认后，将 `a4d02da` 推送到 main 并发布 `v1.9.7`。GitHub CI、正式签名 Release 与 EVCC 商店发布均成功，商店条目为 1.9.7、ready / published。
+- 在用户确认挂 P 挡后，经 EVCC 商店向目标 DX11-A1 的当前 Android 用户覆盖更新为 1.9.7（34）；安装 APK 的 SHA-256 与 GitHub Release 相同，数据目录标识、累计用电记录、车型/语言设置及 EVCC `READ_ONLY` 授权均保留。
+- 实车驻车数据：EVCC APVP / VHAL 可用、64 项订阅；124 个单体与 18 个温感齐全。纯电/燃油/综合续航、油量、发动机转速及驱动电机电压/电流均进入数据页与诊断清单，诊断来源明确；里程使用 App 自有 canspi 的 0.1 km 值。近期崩溃缓冲中未发现本应用记录。
+- 发动机与驱动电机此时为零值，只证明该驻车会话收到属性，不代表非零转速/负载已验证。行驶、发动机介入与插枪充电未测，车型成熟度仍为 L2。原始导出与私有核对记录仅保存于被 Git 忽略的 `out/`。
