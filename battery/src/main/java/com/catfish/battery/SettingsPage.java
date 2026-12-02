@@ -1071,7 +1071,7 @@ final class SettingsPage extends FrameLayout {
                 snap.nativeApvpConnected ? I18n.f("Connected · %d", snap.nativeApvpCount) : I18n.t("Disconnected"),
                 snap.nativeApvpConnected ? ui.good : ui.muted), cell(1f, ui.dp(12)));
         if (VehicleProfile.hasNativeCanStream()) row.addView(channelChip("CAN (canspi)",
-                snap.nativeCanFresh ? I18n.f("Live · %ds ago", (int) snap.nativeCanAgeS) : I18n.t("Waiting"),
+                snap.nativeCanFresh ? I18n.f("Live · %ds ago", (int) snap.nativeCanAgeS) : I18n.t(snap.nativeCanDetail),
                 snap.nativeCanFresh ? ui.good : ui.muted), cell(1f, ui.dp(12)));
         card.addView(row, ChargingUi.fillWidth());
         return card;

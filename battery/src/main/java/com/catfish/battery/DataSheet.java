@@ -336,6 +336,12 @@ final class DataSheet {
         }
         row("Cabin climate", "座舱空调", f(n(d, "cabinThermW"), 0, " W"), source("cabinThermW", "HvCabinThermPwrCns"), "Reported", "车辆上报");
         row("Battery thermal", "电池热管理", f(n(d, "battThermW"), 0, " W"), source("battThermW", "HvBattThermPwrCns"), "Reported", "车辆上报");
+        if (Double.isFinite(n(flow, "climatePowerW")))
+            row("Climate power signal", "空调功率信号", f(n(flow, "climatePowerW"), 0, " W"), source("climatePowerW", "ClimaPwrCns"),
+                    "Reported signal; not verified as total HV climate load", "原厂信号；尚未证实等于完整高压空调负载");
+        if (Double.isFinite(n(flow, "batteryClimatePowerW")))
+            row("Battery climate power signal", "电池温控功率信号", f(n(flow, "batteryClimatePowerW"), 0, " W"), source("batteryClimatePowerW", "HvBattClimaPwr"),
+                    "Reported signal; not used in the HV load breakdown", "原厂信号；暂不用于高压负载拆分");
 
         group("Charging", "充电");
         if (detailed) {

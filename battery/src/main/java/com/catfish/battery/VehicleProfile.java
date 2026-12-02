@@ -415,9 +415,11 @@ final class VehicleProfile {
     static boolean usesE245Protocols() { return route() == Route.E245; }
     static boolean supportsCanOdometerOverride() { return usesLynk08Signals(); }
     static boolean hasNativeCarPropertyReadings() { return usesLynk08Signals(); }
-    // FS12-A1 and bare P145 are integrated through EVCC's decoded CAN source. Their raw layouts are not checked;
-    // never apply the E245 odometer / BMS bit positions just because some signal names coincide.
-    static boolean hasNativeCanStream() { return usesE245Protocols() && !readsCapiHybridTelemetry(); }
+    // Native decoders stay independent: FS12-A1 also requires L6CanSignals' audited firmware gate.
+    // Bare P145 remains EVCC/APVP only; matching signal names never authorize E245 raw bit positions.
+    static boolean usesE245CanLayout() { return usesE245Protocols() && !readsCapiHybridTelemetry(); }
+    static boolean usesL6CanLayout() { return usesE245Protocols() && model() == Model.GALAXY_L6_EMI; }
+    static boolean hasNativeCanStream() { return usesE245CanLayout() || usesL6CanLayout(); }
     static boolean readsCapiHybridTelemetry() {
         return usesE245Protocols() && (model() == Model.GALAXY_L6_EMI || model() == Model.STARSHIP_7_2025);
     }

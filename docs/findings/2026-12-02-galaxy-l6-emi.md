@@ -2,11 +2,13 @@
 
 日期：2026-12-02。版本：**1.9.9；Tier 1 / L2 离线数据核对，改包未安装到 L6 实车**。初次适配提交未发布，后经用户授权与 25 款星舰 7 适配一起纳入 1.9.9。
 
+后续同型号实车发现 AC / E2 目录差异；原生回退与两项独立功率信号的开发补充见[专项审查](2026-12-02-l6-native-can.md)。下文 55 项引用和“不启用原生 CAN”描述的是初始 1.9.9 适配基线。
+
 ## 依据与识别范围
 
 - 车主提供的 1.9.7 L6 二次开发 APK、EVCC 诊断导出及车机实拍。诊断表包含 APVP 2616 项、CAPI 488 项、AdaptAPI 336 项、CAN 12448 项。本次覆盖应用订阅和参与计算的全部属性组，同时检查表中的替代来源、同名项、占位值与缺失项；不是只修正截图上的异常数字。
 - 参考 APK SHA-256：`3cda849917e5c14672a8a26abd1f10fc02f70f273b9ba107b320ba1bbe06c1a0`。它主要将 EX5 EM-i 的显示名称改为 L6；所查电池读取、APVP、CAN 常量仍沿用原路线。不能据此把所有 P145 / EX5 EM-i 都重命名，或推定其原始 CAN 布局已经适合 FS12。
-- 精确识别 `Build.MODEL = FS12-A1`，Android 9 / SDK 28。导出中的 `ro.product.name = IHU040G`、device 为 IHU039G；未提供 `ro.build.product`，因此不把 IHU040G 宣称为已确认的 `Build.PRODUCT`，也不在 `VehiclePlatform` 注册它。FS12、FS12-A2 等其他型号不自动套用本适配。
+- 精确识别 `Build.MODEL = FS12-A1`，Android 9 / SDK 28。`Build.PRODUCT` 来自 `ro.product.name = IHU040G`，device 与 `ro.build.product` 为 IHU039G；这些字段不可混同。未在 `VehiclePlatform` 将整个 IHU040G 家族注册为共享原始协议。FS12、FS12-A2 等其他型号不自动套用本适配。
 - 诊断会话的 APVP、CAPI、AdaptAPI、CAN 可用，VHAL gRPC 不可用。默认使用 EVCC 开放 API；内置 APVP 只按本机信号表解析名称和 ID，找不到表或信号时留空。未验证的 E245 厂商 VHAL ID、原始 canspi 位布局及 BECM UDS 均不用于本车型。
 - 参考包与本仓库正式包签名不同。本轮没有安装、卸载、清数据、重启实车，也未修改实车 EVCC 授权。原始 APK、完整导出、私有截图只在被 Git 忽略的 `out/` 保存，本文及测试只保留最小非识别性样本。
 

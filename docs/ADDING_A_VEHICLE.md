@@ -98,6 +98,8 @@
 2. **可用数据通道与信号清单**：
    - 若车机装有 EVCC：在 EVCC 中查看已开启的属性源（`VHAL` / `APVP` / `CAPI` / `ADAPT_API` / `SOA` / `GEELY_CAPI` / `GEELY_AIDL` / `ECARX_VHAL` / `YFVE` / `CAN`）以及对应电池/车速/挡位/里程/续航属性的名称、数据类型、单位与驻车/行驶实测值。
    - 若计划支持自有通道：确认 `localhost:40004`（VHAL）、`localhost:40005`（APVP）、`/vendor/etc/transfers/libapvp/` 配置表及 `127.0.0.1:1883`（`canspi`）是否只读可达。
+   - **同车型也要核对实际目录**：记录原厂进程使用的目录、EVCC 选源路径/来源、DBC 版本及 SHA-256；对比应用使用的全部信号及整张属性表。CAN 稳定 ID 不含倍率或位布局，同 ID 不代表解码含义未变，属性数量少也不自动代表连接故障。
+   - 使用 `python3 battery/tools/audit-can-catalog.py old-gee.json current-gee.json --before-properties old-CAN.csv --after-properties current-CAN.csv --output out/can-audit/report.json` 对比缺项、变更和重复冲突。可选 `--references-java <file>` 审查文件中所有字面量 `refs.put`（包括该文件所有车型），`--native-java <file>` 审查独立 `Entry` 解码表。导出身份不匹配、冲突或原生定义不匹配返回 1；目录的正常增删仅报告，不把它自动当作故障。原始文件与报告留在忽略目录。
 3. **重点核对单位与陷阱**（每一项都必须实测确认，不能猜！）：
    - **车速**：是 `m/s` 还是 `km/h`？（例如 E245 `PERF_VEHICLE_SPEED` 虽标称 km/h，实测为 `m/s` 需 `× 3.6`。）
    - **挡位枚举**：是否符合 Android `VehicleGear`（`P=4, R=2, N=1, D=8`）？若不同需在通道适配层映射回标准枚举，**不要改动 `CarSignals.GEAR_PARK` 语义**。
@@ -137,6 +139,7 @@
 - **CAN（`canspi`）**：
   - [`CanSpiDecoder.java`](../battery/src/main/java/com/catfish/battery/CanSpiDecoder.java) 现有的 `Signal` 常量服务于 `E245`/`EX5`；如新车型帧 ID 或 bit 定义不同，必须定义独立的平台信号组并按平台/车型路由，**严禁直接修改现有常量**。
   - 保持纯只读 MQTT 订阅（严禁 publish）。
+  - 未验证的原生布局不得仅凭车型名或“EVCC 缺属性”启用；按已验证目录/固件限定范围。逐项回退不依赖 EVCC 是否整体在线，缺帧、断线、失效/过期读数必须回到未知；记录实际来源，禁止用近似名称填补未经证明等价的物理量。覆盖独立连接、失效清值、切换车型与关闭后晚到结果的测试。FS12-A1 实例见[目录差异与回退审查](findings/2026-12-02-l6-native-can.md)。
 - **BECM UDS**：
   - [`UdsPolicy.java`](../battery/src/main/java/com/catfish/battery/UdsPolicy.java) 是全仓安全门禁。默认只允许读 `0x1635` 的 `22 49 6D` 且必须经挂 P 挡守卫（`ParkGuardTest`）。若新车型不支持该中间件，直接在 `VehicleProfile.becmSohReadable()` 返回 `false`；如确需新增只读 DID，请先开 Issue 安全评审。
 

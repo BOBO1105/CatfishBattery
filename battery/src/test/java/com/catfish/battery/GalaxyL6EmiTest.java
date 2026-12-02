@@ -88,7 +88,8 @@ public class GalaxyL6EmiTest {
         assertTrue(VehicleProfile.rangeRemainingIsCombined());
         assertFalse(VehicleProfile.lvSocNotReported());
         assertFalse(VehicleProfile.becmSohReadable());
-        assertFalse(VehicleProfile.hasNativeCanStream());
+        assertTrue(VehicleProfile.hasNativeCanStream());
+        assertFalse(VehicleProfile.usesE245CanLayout());
         assertEquals("CNY", BatterySettings.defaultCurrency);
         assertTrue(Double.isNaN(VehicleProfile.capacityAh()));
         assertEquals(0, VehicleProfile.seenCells());

@@ -169,6 +169,7 @@ final class EvccApiChannel {
         final boolean nativeVhalConnected, nativeApvpConnected, nativeCanFresh;
         final int nativeVhalCount, nativeApvpCount;
         final long nativeCanAgeS;
+        final String nativeCanDetail;
         final List<PropertyRow> properties;
         final int evccCount, fallbackCount, nativeCount, unavailableCount;
 
@@ -182,6 +183,7 @@ final class EvccApiChannel {
             this.acceptedSubscriptions = acceptedSubscriptions; this.failedSubscriptions = failedSubscriptions;
             this.evccSources = evccSources; this.nativeVhalConnected = nativeVhalConnected;
             this.nativeApvpConnected = nativeApvpConnected; this.nativeCanFresh = nativeCanFresh;
+            this.nativeCanDetail = VehicleProfile.usesL6CanLayout() ? NativeCanFallback.reason() : "Waiting";
             this.nativeVhalCount = nativeVhalCount; this.nativeApvpCount = nativeApvpCount;
             this.nativeCanAgeS = nativeCanAgeS; this.properties = properties;
             this.evccCount = evccCount; this.fallbackCount = fallbackCount;
@@ -434,6 +436,13 @@ final class EvccApiChannel {
         if (adaptApi) hold.add(scopedName("HYBRID_FUNC_BATTERY_SOC", Source.ADAPT_API, 0));
         addCapiApvpCan(hold, "PrpsnHvBattUsgOfChrgTarSOC", adaptApi);
         out.add(bind(CapiHybridSignals.HOLD_SOC, hold, Collections.emptyList()));
+        if (adaptApi) {
+            List<PropertySelector> climate = new ArrayList<>(), batteryClimate = new ArrayList<>();
+            addCapiCan(climate, "ClimaPwrCns", true);
+            addCapiCan(batteryClimate, "HvBattClimaPwr", true);
+            out.add(bind(CapiHybridSignals.CLIMATE_POWER_W, climate, Collections.emptyList()));
+            out.add(bind(CapiHybridSignals.BATTERY_CLIMATE_POWER_W, batteryClimate, Collections.emptyList()));
+        }
         if (!adaptApi) {
             List<PropertySelector> fuel = new ArrayList<>();
             addCapiApvpCan(fuel, "FuLvlIndcdFuLvlValFromFuTbl", false);
@@ -1861,6 +1870,11 @@ final class EvccApiChannel {
         PackEnergy.Reading bms = VehicleProfile.usesE245Protocols() ? PackEnergy.nativeLatest() : null;
         boolean canFresh = bms != null && bms.fresh(now);
         long canAgeS = bms == null ? -1 : Math.max(0, (now - bms.atMs) / 1000L);
+        if (VehicleProfile.usesL6CanLayout()) {
+            long nativeAt = NativeCanFallback.lastUpdatedMs();
+            canFresh = nativeAt > 0;
+            canAgeS = nativeAt > 0 ? Math.max(0, (now - nativeAt) / 1000L) : -1;
+        }
 
         List<SourceState> sources = new ArrayList<>(SOURCE_STATES.values());
         Collections.sort(sources, Comparator.comparing(s -> s.source));
@@ -1976,6 +1990,12 @@ final class EvccApiChannel {
                 r, VehicleBatteryReader.ISG_CURRENT_A, -1000, 1000, "APVP IsgIDc", v -> UiFormat.fixed(v, 1, " A"), evcc));
         out.add(scalarRow("Loads", "Cabin climate", r, VehicleBatteryReader.CABIN_THERM_W, 0, 40000, "APVP HvCabinThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
         out.add(scalarRow("Loads", "Battery thermal", r, VehicleBatteryReader.BATT_THERM_W, 0, 40000, "APVP HvBattThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
+        if (VehicleProfile.hasAdaptApiHybridCluster()) {
+            out.add(scalarRow("Loads", "Climate power signal", r, CapiHybridSignals.CLIMATE_POWER_W, 0, 2046,
+                    "CAN ClimaPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
+            out.add(scalarRow("Loads", "Battery climate power signal", r, CapiHybridSignals.BATTERY_CLIMATE_POWER_W, 0, 204600,
+                    "CAN HvBattClimaPwr", v -> UiFormat.fixed(v, 0, " W"), evcc));
+        }
         out.add(scalarRow("Charging", "DC charge power", r, VehicleBatteryReader.DC_CHARGE_KW, 0, 400, "APVP DCChaPwrAct", v -> UiFormat.fixed(v, 1, " kW"), evcc));
         out.add(scalarRow("Charging", "AC charger current", r, 308282950, 0, 200, "APVP OnBdChrgrIAct", v -> UiFormat.fixed(v, 1, " A"), evcc));
         out.add(scalarRow("Charging", "HV relay", r, 306185657, 0, 255, "APVP HvSysRlySts", v -> UiFormat.fixed(v, 0, ""), evcc));
@@ -2013,6 +2033,8 @@ final class EvccApiChannel {
         Double nat = r == null ? null : r.nativeScalar(key, lo, hi);
         if (nat != null) {
             Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
+            L6CanSignals.Reading can = NativeCanFallback.reading(key, lo, hi);
+            if (can != null && r.apvpValue(key, lo, hi) == null) nativeLabel = can.source;
             return new PropertyRow(group, label, route, routeTag(route, ""), nativeLabel, fmt.format(nat));
         }
         return unavailableRow(group, label, key, evccMode);

@@ -69,14 +69,25 @@ final class PackEnergy {
     private static volatile long odometerAt, odometerHiAt;
 
     /** The odometer from CAN 0x160 (1 km steps) while fresh, else NaN. */
-    static double odometerKm(long now) { return VehicleProfile.hasNativeCanStream() && now - odometerAt <= FRESH_MS ? odometerKm : Double.NaN; }
+    static double odometerKm(long now) {
+        if (VehicleProfile.usesL6CanLayout()) return nativeValue(EvccApiChannel.CAN_ODOMETER);
+        return VehicleProfile.usesE245CanLayout() && now - odometerAt <= FRESH_MS ? odometerKm : Double.NaN;
+    }
 
     /** The odometer in 0.1 km (CAN TotDstTrvld 0x103, else BkpOfDstTrvldHiResl 0x3C0) while fresh, else NaN. */
-    static double odometerHiResKm(long now) { return VehicleProfile.hasNativeCanStream() && now - odometerHiAt <= FRESH_MS ? odometerHiKm : Double.NaN; }
+    static double odometerHiResKm(long now) {
+        if (VehicleProfile.usesL6CanLayout()) return nativeValue(EvccApiChannel.CAN_ODOMETER_HIRES);
+        return VehicleProfile.usesE245CanLayout() && now - odometerHiAt <= FRESH_MS ? odometerHiKm : Double.NaN;
+    }
+
+    private static double nativeValue(int key) {
+        Double value = NativeCanFallback.scalar(key, 0, 2_000_000);
+        return value == null ? Double.NaN : value;
+    }
 
     /** The 0.1 km odometer in a snapshot: TotDstTrvld, else BkpOfDstTrvldHiResl; NaN when neither frame came. */
     static double hiResOdometer(CanSpiDecoder.Snapshot snapshot) {
-        if (snapshot == null || !VehicleProfile.hasNativeCanStream()) return Double.NaN;
+        if (snapshot == null || !VehicleProfile.usesE245CanLayout()) return Double.NaN;
         CanSpiDecoder.Signal tot = VehicleProfile.totDistanceInZcu2Frame3F() ? CanSpiDecoder.ODOMETER_TOT_ZCU2_3F : CanSpiDecoder.ODOMETER_TOT;
         for (CanSpiDecoder.Signal s : new CanSpiDecoder.Signal[] { tot, CanSpiDecoder.ODOMETER_HIRES }) {
             double v = s.value(snapshot);
@@ -113,7 +124,10 @@ final class PackEnergy {
     }
 
     /** Native canspi reading only (ignoring EVCC), for Settings channel diagnostics. */
-    static Reading nativeLatest() { return VehicleProfile.hasNativeCanStream() ? latest : null; }
+    static Reading nativeLatest() {
+        if (VehicleProfile.usesL6CanLayout()) return NativeCanFallback.energy(System.currentTimeMillis());
+        return VehicleProfile.usesE245CanLayout() ? latest : null;
+    }
 
     /** Test hook. */
     static void setLatest(Reading r) { latest = r; }
@@ -123,7 +137,7 @@ final class PackEnergy {
 
     /** The three BMS signals from one snapshot; null unless both energies are present and valid. */
     static Reading decode(CanSpiDecoder.Snapshot snapshot, long now) {
-        if (snapshot == null || !VehicleProfile.hasNativeCanStream()) return null;
+        if (snapshot == null || !VehicleProfile.usesE245CanLayout()) return null;
         double left = CanSpiDecoder.HV_BATT_EGY_AVL_DCHA.value(snapshot);
         double room = CanSpiDecoder.HV_BATT_EGY_AVL_CHRG.value(snapshot);
         double soh = CanSpiDecoder.HV_BATT_EGY_CDN.value(snapshot);
@@ -133,7 +147,12 @@ final class PackEnergy {
 
     /** {min, max} of HvBattSocLimMin / Max (0x293), or null when missing or implausible. */
     static double[] socWindow(CanSpiDecoder.Snapshot snapshot) {
-        if (snapshot == null || !VehicleProfile.hasNativeCanStream()) return null;
+        if (VehicleProfile.usesL6CanLayout()) {
+            Double min = NativeCanFallback.scalar(EvccApiChannel.CAN_SOC_MIN, 0, 20);
+            Double max = NativeCanFallback.scalar(EvccApiChannel.CAN_SOC_MAX, 80, 100);
+            return min != null && max != null && max > min ? new double[]{min, max} : null;
+        }
+        if (snapshot == null || !VehicleProfile.usesE245CanLayout()) return null;
         double min = CanSpiDecoder.HV_BATT_SOC_LIM_MIN.value(snapshot), max = CanSpiDecoder.HV_BATT_SOC_LIM_MAX.value(snapshot);
         return min >= 0 && min <= 20 && max >= 80 && max <= 100 ? new double[]{min, max} : null;
     }
@@ -170,7 +189,7 @@ final class PackEnergy {
     private void tick(long now, long poll) {
         if (poll != generation || !VehicleProfile.usesE245Protocols()) return;
         Reading evcc = EvccApiChannel.useEvcc() ? EvccApiChannel.bmsEnergyReading(now) : null;
-        accept(now, poll, evcc, VehicleProfile.hasNativeCanStream() ? fetch.get() : null);
+        accept(now, poll, evcc, VehicleProfile.usesE245CanLayout() ? fetch.get() : null);
     }
 
     // A blocking CAN poll may return after a model switch has retired the old recorder.
@@ -182,7 +201,7 @@ final class PackEnergy {
         if (Double.isFinite(hi)) { odometerHiKm = hi; odometerHiAt = now; }
         double[] window = socWindow(snapshot);
         if (window != null) VehicleProfile.observeSocWindow(window[0], window[1]);
-        Reading r = decode(snapshot, now);
+        Reading r = VehicleProfile.usesL6CanLayout() ? nativeLatest() : decode(snapshot, now);
         if (r != null) latest = r;
         Reading active = evcc != null ? evcc : r;
         if (active == null) return;

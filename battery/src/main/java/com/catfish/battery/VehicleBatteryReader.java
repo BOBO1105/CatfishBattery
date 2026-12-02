@@ -111,6 +111,7 @@ public final class VehicleBatteryReader {
         }
     };
     private final ApvpBatteryStream apvp;
+    private final NativeCanFallback nativeCan;
     private boolean apvpConnected;
     private boolean analyzing;
     private long analysisStartedAtMs;
@@ -127,6 +128,9 @@ public final class VehicleBatteryReader {
 
     public VehicleBatteryReader(Context context) {
         this.context = context.getApplicationContext();
+        nativeCan = VehicleProfile.usesL6CanLayout()
+                ? new NativeCanFallback(android.os.Build.PRODUCT, android.os.Build.ID,
+                        () -> SohRecorder.fetchSnapshot(1883, 1500, SohRecorder.CONNECT_ENERGY)) : null;
         try {
             // Attach before the server's initial SendAllPropertyValuesToStream response arrives.
             ensureClient();
@@ -224,9 +228,11 @@ public final class VehicleBatteryReader {
         try {
             ensureClient();
             boolean vhalConnected = observer.isConnected();
+            boolean nativeCanConnected = NativeCanFallback.lastUpdatedMs() > 0;
             boolean evccMode = EvccApiChannel.useEvcc();
             boolean evccConnected = evccMode && EvccApiChannel.isConnected();
-            if (!vhalConnected && !apvpConnected && !evccConnected && (dx11 == null || !dx11.available())) return unavailableSnapshot();
+            if (!vhalConnected && !apvpConnected && !evccConnected && !nativeCanConnected
+                    && (dx11 == null || !dx11.available())) return unavailableSnapshot();
             if (!VehicleProfile.usesE245Protocols() && dx11 == null) return unavailableSnapshot();
             Map<Integer, Float> floats = VhalStream.floats();
             Map<Integer, Integer> integers = VhalStream.ints();
@@ -309,7 +315,7 @@ public final class VehicleBatteryReader {
                     readScalar(floats, integers, DCDC_W, 0d, 10000d), readScalar(floats, integers, ISG_CURRENT_A, -1000d, 1000d),
                     readScalar(floats, integers, ISG_VOLTAGE_V, 0d, 1000d), readScalar(floats, integers, TOT_DRIVE_PWR, -1000000d, 1000000d),
                     readScalar(floats, integers, BATT_CAP_ESTIMD, 0d, 1000000d), readScalar(floats, integers, HV_BATT_CAP, 0d, 1000000d),
-                    (apvpConnected || evccConnected || dx11 != null) ? flowJson(evccMode) : "{}");
+                    (apvpConnected || evccConnected || nativeCanConnected || dx11 != null) ? flowJson(evccMode) : "{}");
             if (dx11 != null) {
                 result.telemetrySources = dx11Sources(evccMode);
                 result.hybridJson = dx11HybridJson(evccMode);
@@ -444,6 +450,8 @@ public final class VehicleBatteryReader {
         Double ratedRemain = readApvpScalar(ApvpBatteryStream.RATED_REMAIN, 0, 2000);
         if (ratedRemain != null && !Double.isFinite(CarSignals.givenRange(ratedRemain))) ratedRemain = null;
         b.append(",\"ratedRemainKm\":").append(Snapshot.number(ratedRemain));
+        b.append(",\"climatePowerW\":").append(Snapshot.number(readApvpScalar(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046)))
+         .append(",\"batteryClimatePowerW\":").append(Snapshot.number(readApvpScalar(CapiHybridSignals.BATTERY_CLIMATE_POWER_W, 0, 204600)));
         b.append(",\"ageMs\":{");
         long now = System.currentTimeMillis();
         for (int i = 0; i < AGE_IDS.length; i++) {
@@ -453,6 +461,10 @@ public final class VehicleBatteryReader {
                 if (r != null && r.updatedAtMs > 0) at = r.updatedAtMs;
             }
             if (at == null) at = observedAtMs.get(AGE_IDS[i]);
+            if (at == null) {
+                L6CanSignals.Reading can = NativeCanFallback.reading(AGE_IDS[i], -1e9, 1e9);
+                if (can != null) at = can.atMs;
+            }
             b.append(i > 0 ? "," : "").append('"').append(AGE_KEYS[i]).append("\":").append(at == null ? "null" : String.valueOf(Math.max(0, now - at)));
         }
         return b.append("}}").toString();
@@ -631,13 +643,15 @@ public final class VehicleBatteryReader {
             Double ev = EvccApiChannel.scalar(id, low, high);
             if (ev != null) return ev;
         }
-        return apvpConnected ? value(observedScalars, id, low, high) : null;
+        Double nativeApvp = apvpConnected ? value(observedScalars, id, low, high) : null;
+        return nativeApvp != null ? nativeApvp : NativeCanFallback.scalar(id, low, high);
     }
 
     private synchronized Double reading(Map<Integer, ?> floats, Map<Integer, ?> integers, int id,
                                         double low, double high) {
         Double found = value(observedScalars, id, low, high);
-        if (VehicleProfile.readsCapiHybridTelemetry()) return found; // never reuse unverified E245 vendor VHAL IDs
+        if (VehicleProfile.readsCapiHybridTelemetry())
+            return found != null ? found : NativeCanFallback.scalar(id, low, high); // never reuse E245 vendor VHAL IDs
         if (found == null) found = value(floats, id, low, high);
         if (found == null) found = value(integers, id, low, high);
         return found;
@@ -825,7 +839,10 @@ public final class VehicleBatteryReader {
     /** Native-only reading (ignores EVCC), for Settings fallback diagnostics. */
     synchronized Double nativeScalar(int id, double low, double high) {
         if (dx11 != null) return dx11Number(id, low, high, false);
-        if (isApvpScalar(id)) return apvpConnected ? value(observedScalars, id, low, high) : null;
+        if (isApvpScalar(id)) {
+            Double nativeApvp = apvpConnected ? value(observedScalars, id, low, high) : null;
+            return nativeApvp != null ? nativeApvp : NativeCanFallback.scalar(id, low, high);
+        }
         return reading(VhalStream.floats(), VhalStream.ints(), id, low, high);
     }
 
@@ -905,6 +922,8 @@ public final class VehicleBatteryReader {
         capiHybridSource(out, "whlMotA", ApvpBatteryStream.WHL_MOT_A, -1000, 1000);
         capiHybridSource(out, "cabinThermW", CABIN_THERM_W, 0, 40000);
         capiHybridSource(out, "battThermW", BATT_THERM_W, 0, 40000);
+        capiHybridSource(out, "climatePowerW", CapiHybridSignals.CLIMATE_POWER_W, 0, 2046);
+        capiHybridSource(out, "batteryClimatePowerW", CapiHybridSignals.BATTERY_CLIMATE_POWER_W, 0, 204600);
         for (int i = 0; i < FLOW_IDS.length; i++) capiHybridSource(out, FLOW_KEYS[i], FLOW_IDS[i], -1e9, 1e9);
         if (!EvccApiChannel.cells().isEmpty() || VehicleProfile.seenCells() > 0)
             out.put("seenCells", "APVP PA_HvBattCellUIInfo_Res frame 0");
@@ -916,10 +935,17 @@ public final class VehicleBatteryReader {
         EvccApiChannel.Reading ev = EvccApiChannel.reading(key, low, high);
         if (ev != null) out.put(field, ev.displaySource());
         else if (apvpValue(key, low, high) != null) out.put(field, "APVP");
+        else {
+            L6CanSignals.Reading can = NativeCanFallback.reading(key, low, high);
+            if (can != null) out.put(field, can.source);
+        }
     }
 
     synchronized Double nativeRangeKm() {
-        if (VehicleProfile.readsCapiHybridTelemetry()) return apvpValue(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 0, 1500);
+        if (VehicleProfile.readsCapiHybridTelemetry()) {
+            Double ap = apvpValue(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 0, 1500);
+            return ap != null ? ap : NativeCanFallback.scalar(EV_RANGE_KM, 0, 1500);
+        }
         if (VehicleProfile.rangeRemainingIsCombined()) return reading(VhalStream.floats(), VhalStream.ints(), EV_RANGE_KM, 0d, 1500d);
         if (dx11 != null) return dx11Number(RANGE_KM, 0, 1500, false);
         Double v = reading(VhalStream.floats(), VhalStream.ints(), RANGE_KM, 0d, 1500d);
@@ -927,6 +953,8 @@ public final class VehicleBatteryReader {
     }
 
     synchronized String nativeRangeSource() {
+        L6CanSignals.Reading can = NativeCanFallback.reading(EV_RANGE_KM, 0, 1500);
+        if (can != null && apvpValue(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 0, 1500) == null) return can.source;
         if (VehicleProfile.readsCapiHybridTelemetry()) return nativeRangeKm() != null
                 ? "APVP DstEstimdToEmptyForDrvgElecIndcdDstToEmpty" : "";
         if (VehicleProfile.rangeRemainingIsCombined())
@@ -984,6 +1012,7 @@ public final class VehicleBatteryReader {
         long max = Math.max(lastObservedCellUpdateAtMs, lastCellUpdateAtMs);
         for (Long at : observedAtMs.values()) if (at != null && at > max) max = at;
         if (dx11 != null) max = Math.max(max, dx11.updatedAt());
+        max = Math.max(max, NativeCanFallback.lastUpdatedMs());
         long ev = EvccApiChannel.lastUpdatedMs();
         return Math.max(max, ev);
     }
@@ -994,6 +1023,7 @@ public final class VehicleBatteryReader {
     }
 
     public void close() {
+        if (nativeCan != null) nativeCan.close();
         apvp.close();
         synchronized (this) {
             if (rangeExecutor != null) rangeExecutor.shutdownNow();

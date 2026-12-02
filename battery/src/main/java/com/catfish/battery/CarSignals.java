@@ -123,12 +123,35 @@ final class CarSignals {
             Value evcc = fromEvcc(q);
             if (evcc.known()) return evcc;
         }
+        // Native CAN is independent of EVCC. Resolve its own identities and units; never feed E245 raw positions.
+        Value nativeCan = nativeCan(q);
+        if (nativeCan.known()) return nativeCan;
         for (Source s : sources(q)) {
             double v;
             try { v = s.read.getAsDouble(); } catch (RuntimeException e) { v = Double.NaN; }
             if (Double.isFinite(v)) return new Value(v, s.name);
         }
         return Value.NONE;
+    }
+
+    private static Value nativeCan(Q q) {
+        if (!VehicleProfile.usesL6CanLayout()) return Value.NONE;
+        int key;
+        switch (q) {
+            case SOC_BMS: key = VehicleBatteryReader.SOC_APVP; break;
+            case SOC_DISPLAY: key = TYPE_EV_BATTERY_PERCENTAGE; break;
+            case GEAR: key = CURRENT_GEAR; break;
+            case SPEED: key = ApvpBatteryStream.SPEED_MS; break;
+            case ODOMETER: key = EvccApiChannel.CAN_ODOMETER_HIRES; break;
+            case ENERGY_LEFT: key = EvccApiChannel.CAN_ENERGY_LEFT; break;
+            case RANGE_MODE: key = ApvpBatteryStream.RANGE_MODE; break;
+            case FULL_RANGE: key = ApvpBatteryStream.FULL_RANGE; break;
+            default: return Value.NONE;
+        }
+        L6CanSignals.Reading r = NativeCanFallback.reading(key, -1e9, 1e9);
+        if (r == null && q == Q.ODOMETER) r = NativeCanFallback.reading(EvccApiChannel.CAN_ODOMETER, 0, 2_000_000);
+        if (r == null) return Value.NONE;
+        return new Value(q == Q.SPEED ? Math.abs(kmh(r.value)) : r.value, r.source);
     }
 
     private static Value lynk08(Q q) {
@@ -290,6 +313,8 @@ final class CarSignals {
             try { v = s.read.getAsDouble(); } catch (RuntimeException e) { v = Double.NaN; }
             if (Double.isFinite(v) && plausibleGear(v, speed)) return new Value(v, s.name);
         }
+        Value can = nativeCan(Q.GEAR);
+        if (can.known() && plausibleGear(can.v, speed)) return can;
         return Value.NONE;
     }
 

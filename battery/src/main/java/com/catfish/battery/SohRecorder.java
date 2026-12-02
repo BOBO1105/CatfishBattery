@@ -414,12 +414,16 @@ final class SohRecorder {
 
     /** One canspi snapshot for PackEnergy, under its own client id. */
     static CanSpiDecoder.Snapshot fetchEnergySnapshot() {
-        if (!VehicleProfile.hasNativeCanStream()) return null;
+        if (!VehicleProfile.usesE245CanLayout()) return null;
         return fetchSnapshot(BROKER_PORT, 3000, CONNECT_ENERGY);
     }
 
     static double fetchEgyCdn() {
-        if (!VehicleProfile.hasNativeCanStream()) return Double.NaN;
+        if (VehicleProfile.usesL6CanLayout()) {
+            Double value = NativeCanFallback.scalar(EvccApiChannel.CAN_SOH_PCT, .1, 100);
+            return value == null ? Double.NaN : value;
+        }
+        if (!VehicleProfile.usesE245CanLayout()) return Double.NaN;
         return fetchEgyCdn(BROKER_PORT, 3000);
     }
 

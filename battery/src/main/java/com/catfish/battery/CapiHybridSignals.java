@@ -9,6 +9,8 @@ import java.util.Map;
 final class CapiHybridSignals {
     static final int HOLD_SOC = 0x7F020001;
     static final int FUEL_LITERS = 0x7F020002;
+    // Separate metrics: neither is proven equivalent to the complete HV cabin/battery thermal split.
+    static final int CLIMATE_POWER_W = 0x7F020003, BATTERY_CLIMATE_POWER_W = 0x7F020004;
     static final int CHARGE_TARGET = 291504192, CHARGE_ETA = 306185647, DRIVE_ETA = 308282987;
 
     private CapiHybridSignals() { }
@@ -76,12 +78,16 @@ final class CapiHybridSignals {
         refs.put("VehSpdLgtA", "can:bus4:0x6d6a961d/0");
         refs.put("WhlMotSysIdc", "can:bus2:0x58e09378/0");
         refs.put("WhlMotSysUdc", "can:bus2:0x3ac890a2/0");
+        refs.put("ClimaPwrCns", "can:bus1:0x73cc5799/0");
+        refs.put("HvBattClimaPwr", "can:bus2:0x7ff7efc0/0");
         return Collections.unmodifiableMap(refs);
     }
 
     private static Map<String, String> p145CanReferences() {
         // All 54 retained references were independently matched against the 2025 P145 export.
         Map<String, String> refs = new LinkedHashMap<>(CAN_REFERENCES);
+        refs.remove("ClimaPwrCns");
+        refs.remove("HvBattClimaPwr");
         refs.remove("DischrgPwrExceedFlt"); // absent from this car, not a reported zero
         refs.put("DstToEmptyIndcdDstToEmpty", "can:bus1:0x2a62e452/0");
         refs.put("TotDstToEmptyDstToEmpty", "can:bus1:0x7c314ca2/0");
@@ -121,6 +127,8 @@ final class CapiHybridSignals {
         switch (key) {
             case CHARGE_ETA: return whole(value, 0, 2046); // 0x7ff = unavailable, agrees with AdaptAPI -1
             case HOLD_SOC: return value >= 0 && value <= 100;
+            case CLIMATE_POWER_W: return whole(value, 0, 2046);
+            case BATTERY_CLIMATE_POWER_W: return value >= 0 && value <= 204600 && value % 100 == 0;
             case FUEL_LITERS: return value >= 0 && value <= 200;
             case VehicleBatteryReader.DCDC_ACTIVE: return whole(value, 0, 1);
             case VehicleBatteryReader.DC_CHARGE_STATE: return whole(value, 0, 13); // 12 Supercharging, 13 SuperchargingEnd
