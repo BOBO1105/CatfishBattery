@@ -90,16 +90,24 @@ final class CellsView extends View {
         float infoTop = sensorTop - gap - headH;
         float modsBottom = infoTop - s.px(12);
 
+        if (!VehicleProfile.hasEx5PackDrawing() && model.modules.isEmpty()) {
+            head.setTextSize(s.px(26));
+            head.setColor(s.muted);
+            String waiting = I18n.t("Individual cell voltages not reported");
+            c.drawText(waiting, (w - head.measureText(waiting)) / 2, modsBottom / 2, head);
+        }
         // the BMS strip on the front edge
         float stripW = s.px(36);
-        r.set(0, 0, stripW, modsBottom);
-        box(c, r, s.px(8), s.surface2, s.line, 1, false);
-        front.setTextSize(s.px(16));
-        front.setColor(s.muted2);
-        c.save();
-        c.rotate(-90, stripW / 2, modsBottom / 2);
-        c.drawText(I18n.t("BMS \u00b7 FRONT"), stripW / 2, modsBottom / 2 + s.px(6), front);
-        c.restore();
+        if (VehicleProfile.hasEx5PackDrawing()) {
+            r.set(0, 0, stripW, modsBottom);
+            box(c, r, s.px(8), s.surface2, s.line, 1, false);
+            front.setTextSize(s.px(16));
+            front.setColor(s.muted2);
+            c.save();
+            c.rotate(-90, stripW / 2, modsBottom / 2);
+            c.drawText(I18n.t("BMS \u00b7 FRONT"), stripW / 2, modsBottom / 2 + s.px(6), front);
+            c.restore();
+        }
 
         float x0 = stripW + s.px(16), blockW = (w - x0 - rowGap) / 2, blockH = (modsBottom - rowGap) / 2;
         List<CellsModel.Module> mods = model.modules;

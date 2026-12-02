@@ -67,13 +67,15 @@ final class EnergyModel {
             return km() >= ACHIEVE_TRIP_KM && drop > 0 ? km() / drop : Double.NaN;
         }
 
-        double km() { return Double.isFinite(odoStart) && Double.isFinite(odoEnd) ? Math.max(0, odoEnd - odoStart) : 0; }
+        boolean hasDistance() { return Double.isFinite(odoStart) && Double.isFinite(odoEnd) && odoStart >= 0 && odoEnd >= odoStart; }
+
+        double km() { return hasDistance() ? odoEnd - odoStart : 0; }
 
         /** Measured at the pack: energy out minus regen back in. */
         double netWh() { return usedWh - regenWh; }
 
         String csv() {
-            return String.format(Locale.ROOT, "%d,%d,%s,%s,%.0f,%.0f,%.0f,%.0f,%s,%s,%s,%s,%s,%s", start, end, n(odoStart, 1), n(odoEnd, 1),
+            return String.format(Locale.ROOT, "%d,%d,%s,%s,%.0f,%.0f,%.0f,%.0f,%s,%s,%s,%s,%s,%s", start, end, odometer(odoStart), odometer(odoEnd),
                     usedWh, regenWh, climateWh, thermWh, n(leftStart, 0), n(leftEnd, 0), n(socStart, 2), n(socEnd, 2),
                     n(ratedStart, 0), n(ratedEnd, 0));
         }
@@ -178,7 +180,7 @@ final class EnergyModel {
             s.regenWh += f * t.regenWh;
             s.climateWh += f * t.climateWh;
             double drop = t.ratedDrop(kmPer100Soc);
-            if (Double.isFinite(drop)) {
+            if (Double.isFinite(drop) && t.hasDistance()) {
                 s.achieveKm += f * t.km();
                 s.ratedKmUsed += f * drop;
                 s.ratedCoarse |= t.ratedCoarse(kmPer100Soc);
@@ -229,7 +231,7 @@ final class EnergyModel {
     /**
      * Joins trips cut by a stop shorter than {@code stopMs} (1.9.0 read a dead Park gear on the Galaxy E5 and ended a
      * trip at every red light): consecutive trips at most stopMs apart whose odometer runs on (0-1 km between them, or
-     * unknown) become one, and the parks between them fold in as energy used during the drive. The files are not
+     * unknown on legacy platforms) become one, and the parks between them fold in as energy used during the drive. The files are not
      * touched; this is what the pages and the real range see. Trips and parks oldest first.
      */
     static Merged mergeShortStops(List<Trip> trips, List<Park> parks, long stopMs) {
@@ -261,8 +263,9 @@ final class EnergyModel {
     }
 
     private static Trip join(Trip a, Trip b, double stoppedWh) {
-        return new Trip(a.start, b.end, Double.isFinite(a.odoStart) ? a.odoStart : b.odoStart,
-                Double.isFinite(b.odoEnd) ? b.odoEnd : a.odoEnd, a.usedWh + b.usedWh + stoppedWh, a.regenWh + b.regenWh,
+        double odoStart = Double.isFinite(a.odoStart) ? a.odoStart : b.odoStart;
+        double odoEnd = Double.isFinite(b.odoEnd) ? b.odoEnd : a.odoEnd;
+        return new Trip(a.start, b.end, odoStart, odoEnd, a.usedWh + b.usedWh + stoppedWh, a.regenWh + b.regenWh,
                 a.climateWh + b.climateWh, a.thermWh + b.thermWh, Double.isFinite(a.leftStart) ? a.leftStart : b.leftStart,
                 Double.isFinite(b.leftEnd) ? b.leftEnd : a.leftEnd, Double.isFinite(a.socStart) ? a.socStart : b.socStart,
                 Double.isFinite(b.socEnd) ? b.socEnd : a.socEnd, Double.isFinite(a.ratedStart) ? a.ratedStart : b.ratedStart,
@@ -282,6 +285,11 @@ final class EnergyModel {
     }
 
     private static double d(String s) { return s == null || s.trim().isEmpty() ? Double.NaN : Double.parseDouble(s.trim()); }
+
+    /** Preserve the physical CAN counter's tenths through an app restart. Old whole-kilometre rows still parse. */
+    private static String odometer(double km) {
+        return n(km, km == Math.rint(km) ? 0 : 1);
+    }
 
     private static String n(double v, int decimals) {
         return Double.isFinite(v) ? String.format(Locale.ROOT, "%." + decimals + "f", v) : "";

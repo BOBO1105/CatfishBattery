@@ -12,6 +12,7 @@ import android.content.Context;
  */
 @SuppressLint("PrivateApi")
 final class CarProps {
+    static final int INFO_MODEL = 0x11100102;
     private static Object manager;
 
     private CarProps() { }
@@ -26,5 +27,38 @@ final class CarProps {
             manager = null; // no car service yet: the next caller tries again
         }
         return manager;
+    }
+
+    /** Static Android Automotive model identifier. A missing value leaves build-based detection available. */
+    static String infoModel(Context context) {
+        String model = readGlobal(manager(context), INFO_MODEL, String.class);
+        if (model == null) return null;
+        model = model.trim();
+        return model.isEmpty() ? null : model;
+    }
+
+    /** AVAILABLE, area zero and exact property/type. Static information can have timestamp zero. */
+    static <T> T readGlobal(Object manager, int id, Class<? extends T> type) {
+        return readArea(manager, id, 0, type);
+    }
+
+    /** AVAILABLE, matching areaId and exact property/type. Static information can have timestamp zero. */
+    static <T> T readArea(Object manager, int id, int areaId, Class<? extends T> type) {
+        if (manager == null) return null;
+        try {
+            Object value = manager.getClass().getMethod("getProperty", Class.class, int.class, int.class)
+                    .invoke(manager, type, id, areaId);
+            if (value == null) return null;
+            Class<?> cls = value.getClass();
+            if (!Integer.valueOf(0).equals(cls.getMethod("getStatus").invoke(value))
+                    || !Integer.valueOf(areaId).equals(cls.getMethod("getAreaId").invoke(value))
+                    || !Integer.valueOf(id).equals(cls.getMethod("getPropertyId").invoke(value))) return null;
+            long timestamp = (Long) cls.getMethod("getTimestamp").invoke(value);
+            if (timestamp < 0 || (timestamp == 0 && id != INFO_MODEL && id != Lynk08Vhal.CAPACITY_WH)) return null;
+            Object raw = cls.getMethod("getValue").invoke(value);
+            return type.isInstance(raw) ? type.cast(raw) : null;
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            return null;
+        }
     }
 }

@@ -143,29 +143,17 @@ final class EnergyPage extends FrameLayout {
     }
 
     private void render(EnergyModel.Summary s) {
-        double drive = s.driveKwh100(), total = s.totalKwh100(), park = s.parkKwhDay();
-        String collectingKm = I18n.f("Collecting · %.1f / %.0f km", s.km, EnergyModel.DRIVE_MIN_KM);
-        tile(0, Double.isFinite(drive) ? UiFormat.fixed(drive, 1, "") : I18n.t("Collecting"),
-                Double.isFinite(drive) ? I18n.f("kWh/100km · %.0f km driven", s.km) : collectingKm, false);
-        tile(1, Double.isFinite(total) ? (s.parkEstimated ? "≈ " : "") + UiFormat.fixed(total, 1, "") : I18n.t("Collecting"),
-                Double.isFinite(total) ? I18n.t("kWh/100km, parking spread over the distance") : collectingKm, false);
-        double socDay = s.parkSocDay();
-        tile(2, Double.isFinite(park) ? (s.parkEstimated ? "≈ " : "") + UiFormat.fixed(park, 2, "") : I18n.t("Collecting"),
-                Double.isFinite(park) ? I18n.t("kWh/day") + (Double.isFinite(socDay) ? " · " + I18n.f("%.1f %% SOC/day", socDay) : "")
-                        : I18n.f("Collecting · %.1f / %.0f h parked", s.parkHours, EnergyModel.PARK_MIN_H), false);
-        double share = s.regenShare();
-        tile(3, s.usedWh > 0 ? UiFormat.fixed(s.regenWh / 1000, 1, "") : UiFormat.MISSING,
-                s.usedWh > 0 ? I18n.t("kWh") + (Double.isFinite(share) ? " · " + I18n.f("%.0f %% of the energy used", share * 100) : "") : "",
-                s.regenWh > 0);
-        double achieved = s.achievement();
-        tile(4, Double.isFinite(achieved) ? (s.ratedCoarse ? "≈ " : "") + UiFormat.fixed(achieved * 100, 0, " %") : I18n.t("Collecting"),
-                Double.isFinite(achieved) ? I18n.f("%.0f km driven / %.0f km rated", s.achieveKm, s.ratedKmUsed)
-                        : I18n.f("Collecting · %.1f / %.0f km", s.achieveKm, EnergyModel.DRIVE_MIN_KM), false);
-
+        boolean verified = VehicleProfile.hasVerifiedCurrentDirection();
+        if (verified) {
+            renderTotals(s);
+        } else {
+            ChargingUi.set(kicker, "Electrical consumption awaits verification of the current direction.");
+            for (int i = 0; i < tiles.size(); i++) tile(i, UiFormat.MISSING, "", false);
+        }
         tripRows.removeAllViews();
         if (s.trips.isEmpty()) {
             TextView none = ui.text(22, ui.muted, 400);
-            ChargingUi.set(none, "No driving in this range");
+            ChargingUi.set(none, verified ? "No driving in this range" : "No trip measurements available");
             none.setPadding(0, ui.dp(20), 0, 0);
             tripRows.addView(none);
             return;
@@ -184,14 +172,43 @@ final class EnergyPage extends FrameLayout {
                     : km < EnergyModel.ACHIEVE_TRIP_KM ? I18n.t("Too short") : UiFormat.MISSING;
             tripRows.addView(ui.divider(false));
             tripRows.addView(tripRow(new String[] { day.format(new Date(t.start)) + "–" + time.format(new Date(t.end)),
-                    UiFormat.fixed(km, tenths(t) ? 1 : 0, " km"), use, speed, UiFormat.fixed(t.regenWh / 1000, 2, " kWh"), climate, tripAchieved }, false));
+                    tripDistance(t), verified ? use : UiFormat.MISSING, speed,
+                    verified ? UiFormat.fixed(t.regenWh / 1000, 2, " kWh") : UiFormat.MISSING,
+                    verified ? climate : UiFormat.MISSING, verified ? tripAchieved : UiFormat.MISSING }, false));
         }
+    }
+
+    static String tripDistance(EnergyModel.Trip trip) {
+        if (!Double.isFinite(trip.odoStart) || !Double.isFinite(trip.odoEnd)) return UiFormat.MISSING;
+        if (trip.odoStart < 0 || trip.odoEnd < trip.odoStart) return UiFormat.MISSING;
+        return UiFormat.fixed(trip.km(), tenths(trip) ? 1 : 0, " km");
     }
 
     /** A trip measured on the 0.1 km odometer (from 1.9.2) shows its tenth; older ones were whole km. */
     static boolean tenths(EnergyModel.Trip t) {
         return Double.isFinite(t.odoStart) && Double.isFinite(t.odoEnd)
                 && (Math.abs(t.odoStart - Math.rint(t.odoStart)) > 1e-6 || Math.abs(t.odoEnd - Math.rint(t.odoEnd)) > 1e-6);
+    }
+
+    private void renderTotals(EnergyModel.Summary s) {
+        double drive = s.driveKwh100(), total = s.totalKwh100(), park = s.parkKwhDay();
+        String collectingKm = I18n.f("Collecting · %.1f / %.0f km", s.km, EnergyModel.DRIVE_MIN_KM);
+        tile(0, Double.isFinite(drive) ? UiFormat.fixed(drive, 1, "") : I18n.t("Collecting"),
+                Double.isFinite(drive) ? I18n.f("kWh/100km · %.0f km driven", s.km) : collectingKm, false);
+        tile(1, Double.isFinite(total) ? (s.parkEstimated ? "≈ " : "") + UiFormat.fixed(total, 1, "") : I18n.t("Collecting"),
+                Double.isFinite(total) ? I18n.t("kWh/100km, parking spread over the distance") : collectingKm, false);
+        double socDay = s.parkSocDay();
+        tile(2, Double.isFinite(park) ? (s.parkEstimated ? "≈ " : "") + UiFormat.fixed(park, 2, "") : I18n.t("Collecting"),
+                Double.isFinite(park) ? I18n.t("kWh/day") + (Double.isFinite(socDay) ? " · " + I18n.f("%.1f %% SOC/day", socDay) : "")
+                        : I18n.f("Collecting · %.1f / %.0f h parked", s.parkHours, EnergyModel.PARK_MIN_H), false);
+        double share = s.regenShare();
+        tile(3, s.usedWh > 0 ? UiFormat.fixed(s.regenWh / 1000, 1, "") : UiFormat.MISSING,
+                s.usedWh > 0 ? I18n.t("kWh") + (Double.isFinite(share) ? " · " + I18n.f("%.0f %% of the energy used", share * 100) : "") : "",
+                s.regenWh > 0);
+        double achieved = s.achievement();
+        tile(4, Double.isFinite(achieved) ? (s.ratedCoarse ? "≈ " : "") + UiFormat.fixed(achieved * 100, 0, " %") : I18n.t("Collecting"),
+                Double.isFinite(achieved) ? I18n.f("%.0f km driven / %.0f km rated", s.achieveKm, s.ratedKmUsed)
+                        : I18n.f("Collecting · %.1f / %.0f km", s.achieveKm, EnergyModel.DRIVE_MIN_KM), false);
     }
 
     private void tile(int i, String value, String sub, boolean good) {

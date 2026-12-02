@@ -74,6 +74,13 @@ android {
             signingConfig hasExternalKeystore ? signingConfigs.release : signingConfigs.debug
             minifyEnabled false
         }
+        lynk08Test {
+            initWith release
+            applicationIdSuffix ".lynk08"
+            versionNameSuffix "-lynk08"
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
     }
 
     compileOptions {

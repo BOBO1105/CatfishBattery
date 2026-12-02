@@ -255,6 +255,229 @@ public class EvccApiChannelTest {
         assertEquals(382.0, VehicleBatteryReader.pickRange(ev, 380.0, 375.0), 0.01);
     }
 
+    @Test
+    public void galaxyHighResolutionOdometerNeverSuppliesDx11Distance() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        EvccApiChannel.setModeForTest(EvccApiChannel.Mode.EVCC, EvccApiChannel.State.CONNECTED);
+        PropertySelector backup = PropertySelector.byName("BkpOfDstTrvldHiResl", Source.CAN);
+        EvccApiChannel.acceptRecord(rec(PropertySelector.byId(CarSignals.PERF_ODOMETER), Source.VHAL,
+                "PERF_ODOMETER", floating(5210), Status.OK), 10);
+        EvccApiChannel.acceptRecord(rec(backup, Source.CAN, "BkpOfDstTrvldHiResl", floating(5210.8), Status.OK), 11);
+        CarSignals.Value fromCan = CarSignals.get(CarSignals.Q.ODOMETER);
+        assertEquals(5210.8, fromCan.v, 0.0001);
+        assertTrue(fromCan.source.contains("BkpOfDstTrvldHiResl"));
+        assertTrue(EvccApiChannel.buildSelectors(Collections.emptyList()).contains(backup));
+
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        assertFalse(EvccApiChannel.buildSelectors(Collections.emptyList()).contains(backup));
+        assertFalse(CarSignals.get(CarSignals.Q.ODOMETER).known());
+        assertNull(EvccApiChannel.reading(EvccApiChannel.CAN_ODOMETER_HIRES, 0, 2_000_000));
+    }
+
+    private static PropertyRecord modelRecord(String source, String descriptorSource, long id, int area, String type, Value value) {
+        PropertyDescriptor d = new PropertyDescriptor(descriptorSource, id, "", Collections.emptyList(), "", "INFO_MODEL",
+                "", "", "", area, "", type, "R", "STATIC", Collections.emptyList(), null, 1);
+        return new PropertyRecord("", globalVhal(CarProps.INFO_MODEL), source, d, value, Status.OK, "", Collections.emptyList());
+    }
+
+    @Test
+    public void modelIdentityRequiresAnAvailableGlobalVhalStringAndAllowsStaticTimestampZero() {
+        Value reported = new Value(ValueType.STRING, " SiEngine ", null, null, null, null, "", true, Status.AVAILABLE, 0);
+        assertEquals("SiEngine", EvccApiChannel.infoModel(modelRecord(Source.VHAL, Source.VHAL, CarProps.INFO_MODEL, 0, "String", reported)));
+        for (PropertyRecord wrong : new PropertyRecord[] {
+                modelRecord(Source.APVP, Source.VHAL, CarProps.INFO_MODEL, 0, "String", reported),
+                modelRecord(Source.VHAL, Source.APVP, CarProps.INFO_MODEL, 0, "String", reported),
+                modelRecord(Source.VHAL, Source.VHAL, CarProps.INFO_MODEL, 1, "String", reported),
+                modelRecord(Source.VHAL, Source.VHAL, CarProps.INFO_MODEL + 1, 0, "String", reported),
+                modelRecord(Source.VHAL, Source.VHAL, CarProps.INFO_MODEL, 0, "Int32", reported),
+                modelRecord(Source.VHAL, Source.VHAL, CarProps.INFO_MODEL, 0, "String", floating(999722)),
+                modelRecord(Source.VHAL, Source.VHAL, CarProps.INFO_MODEL, 0, "String",
+                        numVal(ValueType.STRING, null, null, null, "DX11", false, Status.PENDING)),
+                modelRecord(Source.VHAL, Source.VHAL, CarProps.INFO_MODEL, 0, "String",
+                        numVal(ValueType.STRING, null, null, null, "DX11", true, Status.UNAVAILABLE)) }) {
+            assertNull(EvccApiChannel.infoModel(wrong));
+        }
+        assertFalse(EvccApiChannel.buildSelectors(Collections.emptyList()).contains(globalVhal(CarProps.INFO_MODEL)));
+        useDx11();
+        assertFalse(EvccApiChannel.buildSelectors(Collections.emptyList()).contains(globalVhal(CarProps.INFO_MODEL)));
+    }
+
+    private static void useDx11() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+        EvccApiChannel.setModeForTest(EvccApiChannel.Mode.EVCC, EvccApiChannel.State.CONNECTED);
+    }
+
+    private static PropertyRecord dx11(PropertySelector requested, String src, int id, String name, int area, Value value) {
+        PropertyDescriptor descriptor = new PropertyDescriptor(src, id, "", Collections.emptyList(), "", name,
+                null, "", "", area, "", ValueType.LONG.equals(value.type) ? "Int32" : "Float", "R", "",
+                Collections.emptyList(), null, 1);
+        return new PropertyRecord("", requested, src, descriptor, value, Status.OK, "", Collections.emptyList());
+    }
+
+    private static Value floating(double n) {
+        return numVal(ValueType.DOUBLE, n, null, null, null, true, Status.AVAILABLE);
+    }
+
+    private static PropertySelector globalVhal(int id) {
+        return new PropertySelector((long) id, "", Source.VHAL, 0, null);
+    }
+
+    @Test
+    public void dx11SubscribesToGlobalVhalAndFirmwareNamedApvpOnly() {
+        useDx11();
+        List<PropertySelector> selectors = EvccApiChannel.buildSelectors(Collections.emptyList());
+        assertTrue(selectors.contains(globalVhal(Lynk08Vhal.ELECTRIC_RANGE)));
+        assertTrue(selectors.contains(globalVhal(Lynk08Vhal.CAPACITY_WH)));
+        assertTrue(selectors.contains(new PropertySelector((long) Lynk08Vhal.TRIP_AVG_ELC_ID, "", Source.VHAL, 1, null)));
+        assertFalse(selectors.contains(globalVhal(CarSignals.EV_BATTERY_LEVEL)));
+        for (PropertySelector selector : selectors) {
+            if (Source.APVP.equals(selector.source)) {
+                assertEquals(Integer.valueOf(0), selector.areaId);
+                assertNull(selector.id);
+                assertFalse(selector.name.isEmpty());
+                assertFalse(selector.name.contains("HvBattCellUI"));
+                assertFalse(selector.name.equals("HvBattSoc"));
+            } else {
+                assertEquals(Source.VHAL, selector.source);
+                assertNotNull(selector.id);
+                assertTrue(selector.name.isEmpty());
+                assertNotNull(Lynk08Vhal.byIdAndArea(selector.id.intValue(), selector.areaId));
+            }
+        }
+        VehicleProfile.setManual(VehicleProfile.Model.GALAXY_E5);
+        assertTrue(EvccApiChannel.buildSelectors(Collections.emptyList()).isEmpty());
+    }
+
+    @Test
+    public void dx11TracksPackByNameAndDoesNotReuseUnprovenCanOrCellLayouts() {
+        useDx11();
+        EvccApiChannel.acceptRecord(dx11(null, Source.APVP, 308282720, "HvBattUDc", 0, floating(396)), 10);
+        assertEquals(396, EvccApiChannel.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 1000), 0);
+        EvccApiChannel.acceptRecord(dx11(null, Source.APVP, 308282721, "HvBattUDc", 0, floating(392)), 20);
+        assertEquals(392, EvccApiChannel.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 1000), 0);
+
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.CAPACITY_WH,
+                "INFO_EV_BATTERY_CAPACITY", 0, floating(44_100)), 30);
+        assertEquals(44.1, VehicleProfile.energyKwh(), 0.0001);
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, CarSignals.EV_BATTERY_LEVEL,
+                "EV_BATTERY_LEVEL", 0, floating(150_000)), 30);
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, VehicleBatteryReader.RANGE_KM,
+                "RANGE_REMAINING", 0, floating(520)), 30);
+        assertNull(EvccApiChannel.scalar(CarSignals.EV_BATTERY_LEVEL, 0, 200_000));
+        // RANGE_REMAINING populates combined range and never leaks into electric RANGE_KM.
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.RANGE_KM, 0, 1500));
+        assertEquals(520, EvccApiChannel.scalar(Lynk08Vhal.KEY_COMBINED_RANGE, 0, 3000), 0);
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.ELECTRIC_RANGE,
+                "SENSOR_TYPE_ENDURANCE_MILEAGE_EV", 0, floating(137)), 30);
+        assertEquals(137, EvccApiChannel.scalar(VehicleBatteryReader.RANGE_KM, 0, 1500), 0);
+
+        // Multi-area trip consumption accepts area=1 only and rejects area=2.
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.TRIP_AVG_ELC_ID,
+                "TYPE_AVG_ENERGY_CONSUMPTION", 2, floating(0.0)), 31);
+        assertNull(EvccApiChannel.scalar(Lynk08Vhal.TRIP_AVG_ELC_ID, 0, 200));
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.TRIP_AVG_ELC_ID,
+                "TYPE_AVG_ENERGY_CONSUMPTION", 1, floating(17.8)), 32);
+        assertEquals(17.8, EvccApiChannel.scalar(Lynk08Vhal.TRIP_AVG_ELC_ID, 0, 200), 0.001);
+
+        EvccApiChannel.acceptRecord(rec(PropertySelector.byName("HvBattEgyCdn", Source.CAN), Source.CAN,
+                "HvBattEgyCdn", floating(96.5), Status.OK), 40);
+        Value cells = numVal(ValueType.JSON, null, null, null, "[1,0,119,116,0,0,1,3,119,1,103,32]", true, Status.AVAILABLE);
+        EvccApiChannel.acceptRecord(dx11(null, Source.APVP, 1, "PA_HvBattCellUIInfo_Res", 0, cells), 40);
+        assertNull(EvccApiChannel.bmsSohPct());
+        assertTrue(EvccApiChannel.cells().isEmpty());
+        assertEquals(0, VehicleProfile.seenCells());
+    }
+
+    @Test
+    public void dx11ValidatesDescriptorAndValueThenFallsBackWithinDisplaySoc() {
+        useDx11();
+        PropertySelector apvp = new PropertySelector(null, "DispHvBattLvlOfChrg", Source.APVP, 0, null);
+        PropertySelector vhal = globalVhal(Lynk08Vhal.DISPLAY_PERCENT);
+        String display = "TYPE_EV_BATTERY_PERCENTAGE";
+        EvccApiChannel.acceptRecord(dx11(apvp, Source.APVP, 308282691, apvp.name, 0, floating(76.6)), 10);
+        EvccApiChannel.acceptRecord(dx11(vhal, Source.VHAL, Lynk08Vhal.DISPLAY_PERCENT, display, 0, floating(77)), 20);
+        EvccApiChannel.Reading chosen = EvccApiChannel.reading(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100);
+        assertEquals(Source.VHAL, chosen.source);
+        assertEquals(77, chosen.value, 0);
+        for (PropertyRecord bad : new PropertyRecord[] {
+                dx11(vhal, Source.VHAL, Lynk08Vhal.DISPLAY_PERCENT, display, 1, floating(11)),
+                dx11(vhal, Source.CAPI, Lynk08Vhal.DISPLAY_PERCENT, display, 0, floating(11)),
+                dx11(vhal, Source.VHAL, Lynk08Vhal.CAPACITY_WH, display, 0, floating(11)),
+                dx11(vhal, Source.VHAL, Lynk08Vhal.DISPLAY_PERCENT, display, 0,
+                        numVal(ValueType.BOOLEAN, null, null, true, null, true, Status.AVAILABLE)),
+                dx11(vhal, Source.VHAL, Lynk08Vhal.DISPLAY_PERCENT, display, 0,
+                        numVal(ValueType.DOUBLE, 0.0, null, null, null, false, Status.PENDING)) }) {
+            EvccApiChannel.acceptRecord(bad, 30);
+            chosen = EvccApiChannel.reading(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100);
+            assertEquals(Source.APVP, chosen.source);
+            assertEquals(76.6, chosen.value, 0);
+        }
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.SOC_APVP, 0, 100));
+        EvccApiChannel.handleSourceState(0, new SourceState(Source.APVP, Status.UNAVAILABLE, "", 2, 40));
+        assertNull(EvccApiChannel.scalar(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100));
+    }
+
+    @Test
+    public void dx11DecodesChargingEnumsApvpEnumsRangeModeAndOdometerFallback() {
+        useDx11();
+        for (int[] sample : new int[][] { {15, 21}, {2, 19}, {0, 10} }) {
+            EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.CHARGE_STATE,
+                    "CHARGE_FUNC_CHARGING_DISCHARGING_STATE", 0, integer(sample[0])), 100);
+            EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.CONNECTOR_STATE,
+                    "CHARGE_FUNC_CHARGING_PLUG_STATE", 0, integer(sample[1])), 100);
+            List<EvccApiChannel.PropertyRow> rows = EvccApiChannel.statusSnapshot().properties;
+            assertEquals(EvccApiChannel.Route.EVCC, findRow(rows, "Charge state").route);
+            assertEquals(I18n.t(sample[0] == 15 ? "DC CHARGE" : sample[0] == 2 ? "AC CHARGE" : "Idle"),
+                    findRow(rows, "Charge state").valueText);
+            assertEquals(I18n.t(sample[1] == 10 ? "Disconnected" : "Connected"),
+                    findRow(rows, "Charge connector").valueText);
+        }
+        // Out-of-range enum or wrong floating type still rejected.
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.CHARGE_STATE,
+                "CHARGE_FUNC_CHARGING_DISCHARGING_STATE", 0, integer(32)), 101);
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.CONNECTOR_STATE,
+                "CHARGE_FUNC_CHARGING_PLUG_STATE", 0, integer(32)), 101);
+        assertNull(EvccApiChannel.scalar(Lynk08Vhal.CHARGE_STATE, 0, 31));
+        assertNull(EvccApiChannel.scalar(Lynk08Vhal.CONNECTOR_STATE, 0, 31));
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.CHARGE_STATE,
+                "CHARGE_FUNC_CHARGING_DISCHARGING_STATE", 0, floating(15)), 102);
+        assertNull(EvccApiChannel.scalar(Lynk08Vhal.CHARGE_STATE, 0, 31));
+
+        // APVP enum strings ("1 (ConversionToLVSide)") and doubled/halved names decode over EVCC without fallback.
+        PropertyDescriptor dcdcDesc = new PropertyDescriptor(Source.APVP, 306185733, "", Collections.emptyList(), "",
+                "DcDcActvd", null, "", "", 0, "", "ENUM", "R", "", Collections.emptyList(), null, 1);
+        Value dcdcEnum = numVal(ValueType.STRING, null, null, null, "1 (ConversionToLVSide)", true, Status.AVAILABLE);
+        EvccApiChannel.acceptRecord(new PropertyRecord("", new PropertySelector(null, "DcDcActvd", Source.APVP, 0, null),
+                Source.APVP, dcdcDesc, dcdcEnum, Status.OK, "", Collections.emptyList()), 103);
+        assertEquals(1.0, EvccApiChannel.scalar(VehicleBatteryReader.DCDC_ACTIVE, 0, 1), 0);
+
+        PropertyDescriptor relayDesc = new PropertyDescriptor(Source.APVP, 306185749, "", Collections.emptyList(), "",
+                "HvSysRlySts", null, "", "", 0, "", "ENUM", "R", "", Collections.emptyList(), null, 1);
+        Value relayEnum = numVal(ValueType.STRING, null, null, null, "1 (Clsd)", true, Status.AVAILABLE);
+        EvccApiChannel.acceptRecord(new PropertyRecord("", new PropertySelector(null, "HvSysRlyStsHvSysRlySts", Source.APVP, 0, null),
+                Source.APVP, relayDesc, relayEnum, Status.OK, "", Collections.emptyList()), 104);
+        assertEquals(1.0, EvccApiChannel.scalar(306185657, 0, 3), 0);
+
+        // VHAL PERF_ODOMETER fallback, CHARGE_FUNC_CHARGING_SOC, and APVP ShowTypOfDTESet (Rated mode).
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, CarSignals.PERF_ODOMETER,
+                "PERF_ODOMETER", 0, floating(73247)), 105);
+        assertEquals(73247.0, CarSignals.get(CarSignals.Q.ODOMETER).v, 0);
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.CHARGE_TARGET_SOC,
+                "CHARGE_FUNC_CHARGING_SOC", 0, floating(100)), 106);
+        assertEquals(100.0, EvccApiChannel.scalar(Lynk08Vhal.CHARGE_TARGET_SOC, 1, 100), 0);
+        EvccApiChannel.acceptRecord(dx11(null, Source.VHAL, Lynk08Vhal.ELECTRIC_RANGE,
+                "SENSOR_TYPE_ENDURANCE_MILEAGE_EV", 0, floating(178)), 107);
+        EvccApiChannel.acceptRecord(dx11(null, Source.APVP, 289407244, "ShowTypOfDTESet", 0, integer(1)), 108);
+        assertEquals(1.0, CarSignals.get(CarSignals.Q.RANGE_MODE).v, 0);
+        assertEquals(178.0, CarSignals.get(CarSignals.Q.RANGE_RATED).v, 0);
+        EvccApiChannel.acceptRecord(dx11(null, Source.APVP, 289407244, "ShowTypOfDTESet", 0, integer(2)), 109);
+        assertFalse(CarSignals.get(CarSignals.Q.RANGE_RATED).known());
+    }
+
+    private static Value integer(int n) {
+        return numVal(ValueType.LONG, null, (long) n, null, null, true, Status.AVAILABLE);
+    }
+
     private static EvccApiChannel.PropertyRow findRow(List<EvccApiChannel.PropertyRow> rows, String label) {
         for (EvccApiChannel.PropertyRow r : rows) if (label.equals(r.label)) return r;
         throw new AssertionError("Missing property row: " + label);

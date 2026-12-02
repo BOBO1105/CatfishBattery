@@ -50,10 +50,12 @@ final class StatusPage extends FrameLayout {
 
     private final TextView liveBadge, tabSchematic, tabCells, cellCount, sensorCount;
     private final TextView cellMax, cellMin, cellDelta, tMax, tMin, tSpread;
+    private final TextView[] factTitles = new TextView[6];
     private final TextView capNominal, capUsable, capRemaining, capNominalNote, capUsableNote, capRemainingNote;
     private final CapacityBattery capacityBattery;
     private final TextView cellMaxNote, cellMinNote, cellDeltaNote, tMaxNote, tMinNote, tSpreadNote;
     private final TextView legendCells, legendSensors;
+    private final View cellsSwatches, sensorsSwatches;
     private final View packWrap, legend, schematicPanel;
     private final PackSchematicView schematic;
     private final FlowOverlayView flow;
@@ -123,7 +125,7 @@ final class StatusPage extends FrameLayout {
         FrameLayout wrap = new FrameLayout(context);
         // no panel here: PackSchematicView paints its own themed panel; a second one drew a double frame
         wrap.setClipToOutline(true);
-        wrap.setContentDescription(I18n.t(CAPTION));
+        wrap.setContentDescription(I18n.t(VehicleProfile.hasEx5PackDrawing() ? CAPTION : "Illustrative pack layout. Cell colours show deviation from the pack median."));
         // the flow dots must sit exactly over the drawing: both fill the same FrameLayout and share its 1180x470 mapping
         FrameLayout packBox = new FrameLayout(context);
         schematic = new PackSchematicView(context);
@@ -137,12 +139,21 @@ final class StatusPage extends FrameLayout {
         LinearLayout leg = new LinearLayout(context);
         legendCells = s.text(context, 20, 600, s.muted);
         legendSensors = s.text(context, 20, 600, s.muted);
+        legendCells.setMaxLines(1);
+        legendCells.setEllipsize(TextUtils.TruncateAt.END);
+        legendSensors.setMaxLines(1);
+        legendSensors.setEllipsize(TextUtils.TruncateAt.END);
         // legend columns follow the facts groups below (3 : 3 : 4.5, 18 px gaps), so each scale sits over its group
-        leg.addView(scale(context, legendCells, new String[] { "\u22642 mV", "\u22648 mV", ">8 mV" }),
+        LinearLayout cellsSw = swatches(context, new String[] { "\u22642 mV", "\u22648 mV", ">8 mV" });
+        LinearLayout sensorsSw = swatches(context, new String[] { "<35 \u00b0C", "35\u201342 \u00b0C", ">42 \u00b0C" });
+        cellsSwatches = cellsSw;
+        sensorsSwatches = sensorsSw;
+        leg.addView(scaleRow(context, legendCells, cellsSw),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3));
-        leg.addView(scale(context, legendSensors, new String[] { "<35 \u00b0C", "35\u201342 \u00b0C", ">42 \u00b0C" }),
+        leg.addView(scaleRow(context, legendSensors, sensorsSw),
                 margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3), s.px(18), 0, 0, 0));
         leg.addView(capacityLegend(context), margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 4.5f), s.px(18), 0, 0, 0));
+        leg.setVisibility(VehicleProfile.showsPackSchematic() ? VISIBLE : GONE);
         schem.addView(leg, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(14), 0, 0));
         cells = new CellsView(context);
@@ -164,17 +175,17 @@ final class StatusPage extends FrameLayout {
         tMaxNote = note(context, UiFormat.MISSING);
         tMinNote = note(context, UiFormat.MISSING);
         tSpreadNote = note(context, UiFormat.MISSING);
-        cellMax = fact(context, cellGroup, I18n.t("Max"), cellMaxNote);
-        cellMin = fact(context, cellGroup, I18n.t("Min"), cellMinNote);
-        cellDelta = fact(context, cellGroup, I18n.t("Diff"), cellDeltaNote);
-        tMax = fact(context, tempGroup, I18n.t("T max"), tMaxNote);
-        tMin = fact(context, tempGroup, I18n.t("T min"), tMinNote);
-        tSpread = fact(context, tempGroup, I18n.t("Spread"), tSpreadNote);
+        cellMax = fact(context, cellGroup, I18n.t("Max"), cellMaxNote, 0);
+        cellMin = fact(context, cellGroup, I18n.t("Min"), cellMinNote, 1);
+        cellDelta = fact(context, cellGroup, I18n.t("Diff"), cellDeltaNote, 2);
+        tMax = fact(context, tempGroup, I18n.t("T max"), tMaxNote, 3);
+        tMin = fact(context, tempGroup, I18n.t("T min"), tMinNote, 4);
+        tSpread = fact(context, tempGroup, I18n.t("Spread"), tSpreadNote, 5);
         // capacity: nominal, usable today, remaining, and a battery filled with them (replaces the used / charged / regen / cost totals)
         capNominalNote = note(context, UiFormat.MISSING);
         capUsableNote = note(context, UiFormat.MISSING);
         capRemainingNote = note(context, UiFormat.MISSING);
-        capNominal = fact(context, capGroup, dotted(I18n.t("Nominal capacity"), lossColor()), capNominalNote);
+        capNominal = fact(context, capGroup, dotted(I18n.t(VehicleProfile.reportsPackCapacity() ? "Reported pack capacity" : "Nominal capacity"), lossColor()), capNominalNote);
         capUsable = fact(context, capGroup, dotted(I18n.t("Usable capacity"), usedColor()), capUsableNote);
         capRemaining = fact(context, capGroup, dotted(I18n.t("Remaining capacity"), s.accent), capRemainingNote);
         // a blue battery over the remaining cell, under the 12 V card's green one and the same size (owner, 2026-12-01:
@@ -207,11 +218,14 @@ final class StatusPage extends FrameLayout {
 
     void setVisibleNow(boolean visible) {
         this.visible = visible;
-        flow.setRunning(visible && !cellsShown);
+        boolean run = visible && !cellsShown;
+        flow.setRunning(run);
+        schematic.setRunning(run);
     }
 
     @Override protected void onDetachedFromWindow() {
         flow.setRunning(false);
+        schematic.setRunning(false);
         main.removeCallbacksAndMessages(null);
         io.shutdownNow();
         super.onDetachedFromWindow();
@@ -234,23 +248,58 @@ final class StatusPage extends FrameLayout {
         cells.setAlpha(alpha);
 
         StatusFacts x = StatusFacts.from(data);
-        set(cellCount, x.cellCount);
-        set(sensorCount, x.sensorCount);
-        set(cellMax, x.cellMax);
-        set(cellMin, x.cellMin);
-        set(cellDelta, x.cellDelta);
-        cellDelta.setTextColor(level(x.cellDelta, x.deltaLevel));
-        set(tMax, x.tempMax);
-        set(tMin, x.tempMin);
-        tMax.setTextColor(level(x.tempMax, x.tempMaxLevel));
-        tMin.setTextColor(level(x.tempMin, x.tempMinLevel));
-        set(tSpread, x.tempSpread);
-        set(cellMaxNote, x.cellMaxNote);
-        set(cellMinNote, x.cellMinNote);
-        set(cellDeltaNote, x.cellDeltaNote);
-        set(tMaxNote, x.tempMaxNote);
-        set(tMinNote, x.tempMinNote);
-        set(tSpreadNote, x.tempSpreadNote);
+        if (x.hybridSummary) {
+            set(cellCount, x.hyBadgeTop);
+            set(sensorCount, x.hyBadgeBottom);
+            for (int i = 0; i < 6; i++) set(factTitles[i], x.hyTitle[i]);
+            set(cellMax, x.hyVal[0]);
+            set(cellMin, x.hyVal[1]);
+            set(cellDelta, x.hyVal[2]);
+            cellDelta.setTextColor(s.text);
+            set(tMax, x.hyVal[3]);
+            set(tMin, x.hyVal[4]);
+            tMax.setTextColor(s.text);
+            tMin.setTextColor(s.text);
+            set(tSpread, x.hyVal[5]);
+            set(cellMaxNote, x.hyNote[0]);
+            set(cellMinNote, x.hyNote[1]);
+            set(cellDeltaNote, x.hyNote[2]);
+            set(tMaxNote, x.hyNote[3]);
+            set(tMinNote, x.hyNote[4]);
+            set(tSpreadNote, x.hyNote[5]);
+            cellsSwatches.setVisibility(View.GONE);
+            sensorsSwatches.setVisibility(View.GONE);
+            set(legendCells, x.hyLegendLeft);
+            set(legendSensors, x.hyLegendMid);
+        } else {
+            set(cellCount, x.cellCount);
+            set(sensorCount, x.sensorCount);
+            set(factTitles[0], I18n.t("Max"));
+            set(factTitles[1], I18n.t("Min"));
+            set(factTitles[2], I18n.t("Diff"));
+            set(factTitles[3], I18n.t("T max"));
+            set(factTitles[4], I18n.t("T min"));
+            set(factTitles[5], I18n.t("Spread"));
+            set(cellMax, x.cellMax);
+            set(cellMin, x.cellMin);
+            set(cellDelta, x.cellDelta);
+            cellDelta.setTextColor(level(x.cellDelta, x.deltaLevel));
+            set(tMax, x.tempMax);
+            set(tMin, x.tempMin);
+            tMax.setTextColor(level(x.tempMax, x.tempMaxLevel));
+            tMin.setTextColor(level(x.tempMin, x.tempMinLevel));
+            set(tSpread, x.tempSpread);
+            set(cellMaxNote, x.cellMaxNote);
+            set(cellMinNote, x.cellMinNote);
+            set(cellDeltaNote, x.cellDeltaNote);
+            set(tMaxNote, x.tempMaxNote);
+            set(tMinNote, x.tempMinNote);
+            set(tSpreadNote, x.tempSpreadNote);
+            cellsSwatches.setVisibility(View.VISIBLE);
+            sensorsSwatches.setVisibility(View.VISIBLE);
+            legendCells.setText(scaleText(I18n.t("Cells"), x.legendVmin, x.legendVmax));
+            legendSensors.setText(scaleText(I18n.t("Sensors"), x.legendTmin, x.legendTmax));
+        }
         set(capNominal, x.nominal);
         set(capUsable, x.usable);
         set(capRemaining, x.remaining);
@@ -258,8 +307,6 @@ final class StatusPage extends FrameLayout {
         set(capUsableNote, x.usableNote);
         set(capRemainingNote, x.remainingNote);
         capacityBattery.set(x.remainingShare, x.usedShare, x.lossShare);
-        legendCells.setText(scaleText(I18n.t("Cells"), x.legendVmin, x.legendVmax));
-        legendSensors.setText(scaleText(I18n.t("Sensors"), x.legendTmin, x.legendTmax));
 
         if (cellsShown) cells.setModel(CellsModel.from(data));
         else {
@@ -291,7 +338,7 @@ final class StatusPage extends FrameLayout {
 
     /** Band colour of a reading; a missing one ("--") stays in the plain text colour, not green. */
     private int level(String shown, int l) {
-        if (UiFormat.MISSING.equals(shown)) return s.text;
+        if (!VehicleProfile.hasLfpReference() || UiFormat.MISSING.equals(shown)) return s.text;
         return l == StatusFormat.DANGER ? s.danger : l == StatusFormat.WARN ? s.warn : s.good;
     }
 
@@ -304,7 +351,9 @@ final class StatusPage extends FrameLayout {
         cells.setVisibility(on ? View.VISIBLE : View.GONE);
         styleTab(tabSchematic, !on);
         styleTab(tabCells, on);
-        flow.setRunning(visible && !on);
+        boolean run = visible && !on;
+        flow.setRunning(run);
+        schematic.setRunning(run);
         if (save) prefs.edit().putString(PREF_VIEW, on ? "cells" : "schematic").apply();
         if (lastData != null) draw(lastData);
     }
@@ -340,10 +389,9 @@ final class StatusPage extends FrameLayout {
         return b;
     }
 
-    private View scale(Context c, TextView label, String[] bands) {
+    private LinearLayout swatches(Context c, String[] bands) {
         LinearLayout row = new LinearLayout(c);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(label, margins(wrap(), 0, 0, s.px(14), 0));
         int[] colors = { s.good, s.warn, s.danger };
         for (int i = 0; i < bands.length; i++) {
             View sw = new View(c);
@@ -353,6 +401,14 @@ final class StatusPage extends FrameLayout {
             t.setText(bands[i]);
             row.addView(t, margins(wrap(), 0, 0, s.px(16), 0));
         }
+        return row;
+    }
+
+    private View scaleRow(Context c, TextView label, View sw) {
+        LinearLayout row = new LinearLayout(c);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(label, margins(wrap(), 0, 0, s.px(14), 0));
+        row.addView(sw, wrap());
         return row;
     }
 
@@ -447,11 +503,18 @@ final class StatusPage extends FrameLayout {
 
     /** One facts cell: label, value, optional note; cells after the first get a soft divider on the left. */
     private TextView fact(Context c, LinearLayout group, CharSequence label, TextView note) {
+        return fact(c, group, label, note, -1);
+    }
+
+    private TextView fact(Context c, LinearLayout group, CharSequence label, TextView note, int titleSlot) {
         LinearLayout cell = new LinearLayout(c);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setPadding(s.px(20), s.px(16), s.px(20), s.px(16));
         TextView l = s.text(c, 22, 600, s.muted);
         l.setText(label);
+        l.setMaxLines(1);
+        l.setEllipsize(TextUtils.TruncateAt.END);
+        if (titleSlot >= 0 && titleSlot < factTitles.length) factTitles[titleSlot] = l;
         TextView v = s.text(c, 32, 700, s.text);
         v.setText(UiFormat.MISSING);
         v.setMaxLines(1);

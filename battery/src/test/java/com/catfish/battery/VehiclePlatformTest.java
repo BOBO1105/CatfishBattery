@@ -7,7 +7,15 @@ import org.junit.Test;
 
 /** Platform from ro.build.product, the way the car's own builds name it (e245 EX5, p145 EX5 EM-i, e22/p22 EX2). */
 public class VehiclePlatformTest {
+    @Test public void aLaterDx11VariantIsNotTheOriginalPlatform() {
+        assertNull(VehiclePlatform.of("se1000_dx11-a1_car"));
+        assertNull(VehiclePlatform.of("se1000_dx11_a1_car"));
+    }
+
     @Test public void knownProducts() {
+        assertEquals(VehiclePlatform.LYNK_08, VehiclePlatform.of("DX11"));
+        assertNull(VehiclePlatform.of("dx110_car"));
+        assertNull(VehiclePlatform.of("p171"));
         assertEquals(VehiclePlatform.EX5, VehiclePlatform.of("antora1000_e245_plus")); // this car: ro.build.product
         assertEquals(VehiclePlatform.EX5, VehiclePlatform.of("antora1000_e245_plus_car")); // its ro.product.name
         assertEquals(VehiclePlatform.EX5_EMI, VehiclePlatform.of("antora1000_P145_car"));

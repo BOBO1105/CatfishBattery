@@ -23,6 +23,10 @@ final class StatusFacts {
     final double remainingShare, usedShare, lossShare;
     final String cellCount, sensorCount;
     final String legendVmin, legendVmax, legendTmin, legendTmax;
+    /** True when the car exposes live hybrid/trip/chassis telemetry instead of per-cell / pack-sensor arrays. */
+    final boolean hybridSummary;
+    final String hyBadgeTop, hyBadgeBottom, hyLegendLeft, hyLegendMid;
+    final String[] hyTitle = new String[6], hyVal = new String[6], hyNote = new String[6];
 
     private StatusFacts(Integer vMax, Integer vMin, Integer vMaxNo, Integer vMinNo, Integer tMax, Integer tMin, Integer tMaxNo,
                         Integer tMinNo, int cells, int sensors, int cellTotal, int sensorTotal, JSONObject data) {
@@ -48,8 +52,8 @@ final class StatusFacts {
         legendVmax = cellMax;
         legendTmin = tempMin;
         legendTmax = tempMax;
-        cellCount = cells + "/" + cellTotal + " " + I18n.t("cells");
-        sensorCount = sensors + "/" + sensorTotal + " " + I18n.t("sensors");
+        cellCount = (cellTotal > 0 ? cells + "/" + cellTotal : UiFormat.MISSING) + " " + I18n.t("cells");
+        sensorCount = (sensorTotal > 0 ? sensors + "/" + sensorTotal : UiFormat.MISSING) + " " + I18n.t("sensors");
 
         JSONObject v = data.optJSONObject("vehicle"), bmsData = data.optJSONObject("bms"), soh = data.optJSONObject("soh");
         Double kwh = num(v, "kwh"), ah = num(v, "ah"), seen = num(v, "seenCells");
@@ -60,8 +64,10 @@ final class StatusFacts {
         double remainingWh = reported != null ? reported : estimate != null ? estimate : Double.NaN;
         boolean estimated = reported == null && estimate != null;
         Double sohPct = num(bmsData, "sohPct") != null ? num(bmsData, "sohPct") : num(soh, "pct");
-        nominal = kwhText(nominalWh, "");
-        nominalNote = seen != null && seen > 0 && ah != null ? I18n.f("%d cells × %.1f Ah", (int) Math.round(seen), ah) : UiFormat.MISSING;
+        Double reportedKwh = num(v, "reportedKwh");
+        nominal = kwhText(reportedKwh != null ? reportedKwh * 1000 : nominalWh, "");
+        nominalNote = seen != null && seen > 0 && ah != null ? I18n.f("%d cells × %.1f Ah", (int) Math.round(seen), ah)
+                : ah != null ? UiFormat.fixed(ah, 1, " Ah") : UiFormat.MISSING;
         usable = kwhText(usableWh, "");
         String ofNominal = Double.isFinite(nominalWh) && Double.isFinite(usableWh) ? I18n.f("%.0f %% of nominal", 100 * usableWh / nominalWh) : "";
         String sohText = sohPct != null ? "SOH " + UiFormat.fixed(sohPct, 1, " %") : "";
@@ -73,6 +79,85 @@ final class StatusFacts {
         remainingShare = share(remainingWh, scale);
         usedShare = Double.isFinite(usableWh) && Double.isFinite(remainingWh) ? share(Math.max(0, usableWh - remainingWh), scale) : Double.NaN;
         lossShare = Double.isFinite(nominalWh) && Double.isFinite(usableWh) ? share(Math.max(0, nominalWh - usableWh), scale) : Double.NaN;
+
+        JSONObject hy = data.optBoolean("streamConnected", false) ? data.optJSONObject("hybrid") : null;
+        boolean noCellBus = cells == 0 && sensors == 0 && vMax == null && tMax == null;
+        boolean hasHy = noCellBus && hy != null && hy.length() > 0;
+        hybridSummary = hasHy;
+        if (hasHy) {
+            Double comb = num(hy, "combinedRangeKm"), fuelKm = num(hy, "fuelRangeKm"), evKmNow = num(data, "rangeKm");
+            Double fuelPct = num(hy, "fuelPct"), elc = num(hy, "tripAvgElc"), fuelUse = num(hy, "tripAvgFuel");
+            Double cabin = num(hy, "cabinTempC"), amb = num(hy, "ambientTempC");
+            Double pFl = num(hy, "tirePressureFl"), pFr = num(hy, "tirePressureFr"), pRl = num(hy, "tirePressureRl"), pRr = num(hy, "tirePressureRr");
+            Double svcKm = num(hy, "maintenanceKm"), svcDays = num(hy, "maintenanceDays");
+            Double dm = num(hy, "driveMode"), apvpBm = num(hy, "apvpBatteryUsageMode"), vhalBm = num(hy, "hybridBatteryMode");
+            Double regen = num(hy, "regenLevel"), rpm = num(hy, "engineRpm");
+            Double engKm = num(hy, "engineMileageKm"), fuelSaved = num(hy, "fuelSavedL");
+            Double dDrv = num(hy, "energyDrivingPct"), dCli = num(hy, "energyClimatePct"), dBat = num(hy, "energyBatteryPct"), dOth = num(hy, "energyOtherPct");
+            Double warn = num(hy, "batteryWarning"), runaway = num(hy, "thermalRunaway");
+            JSONObject sigs = data.optJSONObject("signals");
+            JSONObject odoObj = sigs == null ? null : sigs.optJSONObject("ODOMETER");
+            Double odoKm = num(odoObj, "v");
+
+            String dmStr = dm != null ? I18n.t(Lynk08Vhal.driveModeLabel(dm)) : "";
+            String bmStr = apvpBm != null && apvpBm > 0 ? I18n.t(Lynk08Vhal.apvpBatteryUsageLabel(apvpBm))
+                    : vhalBm != null ? I18n.t(Lynk08Vhal.hybridBatteryModeLabel(vhalBm)) : "";
+            hyBadgeTop = !dmStr.isEmpty() && !bmStr.isEmpty() ? dmStr + " \u00b7 " + bmStr
+                    : !dmStr.isEmpty() ? dmStr : !bmStr.isEmpty() ? bmStr : cellCount;
+            hyBadgeBottom = elc != null ? I18n.f("%.1f kWh/100km", elc)
+                    : fuelPct != null ? I18n.t("Fuel") + " " + UiFormat.fixed(fuelPct, 0, " %") : sensorCount;
+
+            String evShareStr = "";
+            if (odoKm != null && engKm != null && odoKm >= engKm && odoKm > 0) {
+                evShareStr = I18n.f("EV share %.1f %%", (odoKm - engKm) / odoKm * 100);
+            }
+            String savedStr = fuelSaved != null ? I18n.f("Saved %.1f L", fuelSaved) : "";
+            String leftDetail = join(evShareStr, savedStr);
+            hyLegendLeft = I18n.t("Hybrid") + (UiFormat.MISSING.equals(leftDetail) ? "" : "  " + leftDetail);
+
+            StringBuilder split = new StringBuilder();
+            if (dDrv != null) split.append(I18n.t("Drive")).append(' ').append(UiFormat.fixed(dDrv, 0, "%"));
+            if (dCli != null) { if (split.length() > 0) split.append(" \u00b7 "); split.append(I18n.t("Climate")).append(' ').append(UiFormat.fixed(dCli, 0, "%")); }
+            if (dBat != null) { if (split.length() > 0) split.append(" \u00b7 "); split.append(I18n.t("Thermal")).append(' ').append(UiFormat.fixed(dBat, 0, "%")); }
+            if (dOth != null) { if (split.length() > 0) split.append(" \u00b7 "); split.append(I18n.t("Other")).append(' ').append(UiFormat.fixed(dOth, 0, "%")); }
+            hyLegendMid = split.length() > 0 ? I18n.t("Energy split") + "  " + split : I18n.t("Vehicle telemetry");
+
+            hyTitle[0] = I18n.t("Combined range");
+            hyVal[0] = comb != null ? UiFormat.fixed(comb, 0, " km") : UiFormat.MISSING;
+            String evPart = evKmNow != null ? I18n.t("EV") + " " + UiFormat.fixed(evKmNow, 0, "") : "";
+            String fuPart = fuelKm != null ? I18n.t("Fuel") + " " + UiFormat.fixed(fuelKm, 0, "") : "";
+            hyNote[0] = join(evPart, fuPart);
+
+            hyTitle[1] = I18n.t("Fuel level");
+            hyVal[1] = fuelPct != null ? UiFormat.fixed(fuelPct, 0, " %") : UiFormat.MISSING;
+            String regPart = regen != null ? I18n.t("Regen") + " " + I18n.t(Lynk08Vhal.regenLevelLabel(regen)) : "";
+            String rpmPart = rpm != null ? UiFormat.fixed(rpm, 0, " rpm") : "";
+            hyNote[1] = join(regPart, rpmPart);
+
+            hyTitle[2] = I18n.t("Car avg use");
+            hyVal[2] = elc != null ? UiFormat.fixed(elc, 1, "") : UiFormat.MISSING;
+            hyNote[2] = elc != null ? (fuelUse != null ? "kWh/100km \u00b7 " + UiFormat.fixed(fuelUse, 1, " L") : "kWh/100km") : UiFormat.MISSING;
+
+            hyTitle[3] = I18n.t("Cabin / Ambient");
+            hyVal[3] = cabin != null || amb != null
+                    ? (cabin != null ? UiFormat.fixed(cabin, 0, "\u00b0") : UiFormat.MISSING) + " / "
+                    + (amb != null ? UiFormat.fixed(amb, 0, "\u00b0") : UiFormat.MISSING)
+                    : UiFormat.MISSING;
+            String safeText = (runaway != null && Math.rint(runaway) != 0) ? I18n.t("Alert")
+                    : (warn != null && Math.rint(warn) != 1) ? I18n.t(Lynk08Vhal.batteryWarningLabel(warn))
+                    : (runaway != null || warn != null) ? I18n.t("Normal") : "";
+            hyNote[3] = safeText.isEmpty() ? UiFormat.MISSING : I18n.t("Battery") + " " + safeText;
+
+            hyTitle[4] = I18n.t("Tire pressure");
+            hyVal[4] = pFl != null && pFr != null ? UiFormat.fixed(pFl, 1, "") + " / " + UiFormat.fixed(pFr, 1, "") : UiFormat.MISSING;
+            hyNote[4] = pRl != null && pRr != null ? I18n.t("Rear") + " " + UiFormat.fixed(pRl, 1, "") + " / " + UiFormat.fixed(pRr, 1, " bar") : UiFormat.MISSING;
+
+            hyTitle[5] = I18n.t("Next service");
+            hyVal[5] = svcKm != null ? UiFormat.fixed(svcKm, 0, " km") : UiFormat.MISSING;
+            hyNote[5] = svcDays != null ? I18n.f("%d days left", (int) Math.round(svcDays)) : UiFormat.MISSING;
+        } else {
+            hyBadgeTop = hyBadgeBottom = hyLegendLeft = hyLegendMid = "";
+        }
     }
 
     private static String kwhText(double wh, String prefix) {
@@ -109,8 +194,7 @@ final class StatusFacts {
             if (tMax == null || v > tMax) { tMax = v; tMaxNo = e.getKey(); }
             if (tMin == null || v < tMin) { tMin = v; tMinNo = e.getKey(); }
         }
-        int sensorTotal = data.optInt("expectedCellTempCount", CellsModel.SENSORS);
-        if (sensorTotal < 1 || sensorTotal > CellsModel.SENSORS) sensorTotal = CellsModel.SENSORS;
+        int sensorTotal = CellsModel.sensorCount(data);
         return new StatusFacts(max, min, maxNo, minNo, tMax, tMin, tMaxNo, tMinNo, cells.size(), temps.size(),
                 SchematicData.cellCount(data), sensorTotal, data);
     }

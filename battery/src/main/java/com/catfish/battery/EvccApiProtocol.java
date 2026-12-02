@@ -44,6 +44,7 @@ final class EvccApiProtocol {
     private static final int TX_READ_PROPERTY = IBinder.FIRST_CALL_TRANSACTION + 3;
     private static final int TX_READ_PROPERTIES = IBinder.FIRST_CALL_TRANSACTION + 4;
     private static final int TX_REPLACE_SUBSCRIPTIONS = IBinder.FIRST_CALL_TRANSACTION + 5;
+    private static final int TX_QUERY_PROPERTY_DIRECTORY = IBinder.FIRST_CALL_TRANSACTION + 6;
     private static final int TX_QUERY_SOURCE_STATES = IBinder.FIRST_CALL_TRANSACTION + 7;
     private static final int TX_CLOSE = IBinder.FIRST_CALL_TRANSACTION + 18;
 
@@ -296,6 +297,24 @@ final class EvccApiProtocol {
             String st = reqStr(p), msg = reqStr(p);
             List<PropertyDescriptor> cands = readDescriptorList(p);
             return new PropertyRecord(rid, sel, src, desc, val, st, msg, cands);
+        }
+    }
+
+    static final class DirectoryPage {
+        final List<PropertyRecord> items;
+        final String next, snapshot, status;
+
+        DirectoryPage(List<PropertyRecord> items, String next, String snapshot, String status) {
+            this.items = items; this.next = next; this.snapshot = snapshot; this.status = status;
+        }
+
+        static DirectoryPage read(Parcel p) {
+            reqStr(p); // requestId
+            List<PropertyRecord> items = readList(p, PropertyRecord::read);
+            String next = reqStr(p), snapshot = reqStr(p), status = reqStr(p);
+            reqStr(p); // message
+            readList(p, SourceState::read);
+            return new DirectoryPage(items, next, snapshot, status);
         }
     }
 
@@ -552,6 +571,26 @@ final class EvccApiProtocol {
                 remote.transact(TX_REPLACE_SUBSCRIPTIONS, data, reply, 0);
                 reply.readException();
                 return reply.readInt() != 0 ? OperationResult.read(reply) : null;
+            } finally { reply.recycle(); data.recycle(); }
+        }
+
+        /** Ordinary directory only: scoped descriptors, no live scan or bulk values. */
+        DirectoryPage canDirectory(String query, String pageToken, String snapshotToken) throws RemoteException {
+            Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(DESC_SESSION);
+                data.writeInt(1);
+                data.writeString(java.util.UUID.randomUUID().toString());
+                data.writeString(pageToken);
+                data.writeString(Source.CAN);
+                data.writeString(query);
+                data.writeInt(40);
+                data.writeInt(0);
+                data.writeString("DIRECTORY");
+                data.writeString(snapshotToken);
+                if (!remote.transact(TX_QUERY_PROPERTY_DIRECTORY, data, reply, 0)) return null;
+                reply.readException();
+                return reply.readInt() == 0 ? null : DirectoryPage.read(reply);
             } finally { reply.recycle(); data.recycle(); }
         }
 
