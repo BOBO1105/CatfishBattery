@@ -80,7 +80,7 @@ final class StatusPage extends FrameLayout {
         } else addView(card, match());
 
         // The schematic and cells share the facts below; no collection badges crowd the drawing.
-        FrameLayout body = new FrameLayout(context);
+        FrameLayout body = compact ? new CompactBody(context) : new FrameLayout(context);
         FrameLayout wrap = new FrameLayout(context);
         // no panel here: PackSchematicView paints its own themed panel; a second one drew a double frame
         wrap.setClipToOutline(true);
@@ -118,11 +118,9 @@ final class StatusPage extends FrameLayout {
         cells = new CellsView(context);
         body.addView(wrap, match());
         body.addView(cells, match());
-        card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, compact ? s.px(470) : 0, compact ? 0 : 1));
-        if (compact) {
-            compactBody = body;
-            body.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> adjustCompactBody());
-        }
+        card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                compact ? ViewGroup.LayoutParams.WRAP_CONTENT : 0, compact ? 0 : 1));
+        if (compact) compactBody = body;
         card.addView(leg, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(14), 0, 0));
         packWrap = wrap;
@@ -182,12 +180,27 @@ final class StatusPage extends FrameLayout {
         draw(new JSONObject());
     }
 
+    /** Decide the scroll content height during measure, including the very first/theme-recreated layout. */
+    private final class CompactBody extends FrameLayout {
+        CompactBody(Context context) { super(context); }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int width = View.MeasureSpec.getSize(widthMeasureSpec);
+            int height = compactContentHeight(width);
+            super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        }
+    }
+
+    private int compactContentHeight(int width) {
+        return cellsShown ? cells.contentHeight(width) : schematic.preferredHeight(width);
+    }
+
     private void adjustCompactBody() {
         if (compactBody == null || compactBody.getWidth() <= 0) return;
-        int height = cellsShown ? cells.contentHeight(compactBody.getWidth())
-                : schematic.preferredHeight(compactBody.getWidth());
-        ViewGroup.LayoutParams lp = compactBody.getLayoutParams();
-        if (lp.height != height) { lp.height = height; compactBody.setLayoutParams(lp); }
+        int height = compactContentHeight(compactBody.getWidth());
+        // Data can add rows after the first measure. Never mutate LayoutParams from an onLayout callback:
+        // some OEMs swallow that request while retaining its new height, leaving the actual view clipped.
+        if (compactBody.getMeasuredHeight() != height || compactBody.getHeight() != height) compactBody.requestLayout();
     }
 
     android.os.Bundle saveUiState() {

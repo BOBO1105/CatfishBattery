@@ -369,6 +369,16 @@ public final class UiSmokeInstrumentation extends Instrumentation {
             View content = (View) field(current, "status");
             boolean shown = (boolean) accessibleMethod(content.getClass(), "cellsShown").invoke(content);
             if (shown != cells) throw new AssertionError("Selected tab does not match pack content");
+            if (narrow) {
+                View body = (View) field(content, "compactBody");
+                View canvas = (View) field(content, cells ? "cells" : "schematic");
+                int preferred = (int) accessibleMethod(canvas.getClass(), cells ? "contentHeight" : "preferredHeight", int.class)
+                        .invoke(canvas, body.getWidth());
+                if (body.getWidth() <= 0 || body.getMeasuredHeight() != preferred || body.getHeight() != preferred
+                        || canvas.getMeasuredHeight() != preferred || canvas.getHeight() != preferred)
+                    throw new AssertionError("Portrait body clipped: expected " + preferred + ", measured "
+                            + body.getMeasuredHeight() + ", actual " + body.getHeight() + ", canvas " + canvas.getHeight());
+            }
             if (!cells) {
                 View schematic = (View) field(content, "schematic"), flow = (View) field(content, "flow");
                 if (schematic.getParent() != flow.getParent() || schematic.getWidth() != flow.getWidth()
@@ -447,6 +457,21 @@ public final class UiSmokeInstrumentation extends Instrumentation {
             String savedAfter = new JSONObject((String) accessibleMethod(appClass("BatteryDataHub"), "settingsJson")
                     .invoke(null)).getJSONObject("settings").toString();
             if (!savedBefore.equals(savedAfter)) throw new AssertionError("Unsaved test draft reached persistent settings");
+            if (wasCompact) {
+                // A full-screen schematic must also measure correctly when it is the first page after recreation.
+                // The same constructor path runs after the separate day/night test changes the theme.
+                onUi(() -> current.findViewById(R.id.battery_tab_status).performClick());
+                SystemClock.sleep(400);
+                checkPackNavigation(false);
+                Activity packBefore = current;
+                onUi(packBefore::recreate);
+                long packDeadline = SystemClock.elapsedRealtime() + 15_000;
+                while (current == packBefore && SystemClock.elapsedRealtime() < packDeadline) SystemClock.sleep(100);
+                if (current == packBefore) throw new AssertionError("Schematic Activity did not recreate");
+                SystemClock.sleep(400);
+                onUi(() -> assertPageVisible("status"));
+                checkPackNavigation(false);
+            }
         } finally {
             onUi(() -> {
                 Object settings = field(current, "settings"), status = field(current, "status");
