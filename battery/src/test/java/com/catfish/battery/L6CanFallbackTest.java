@@ -58,7 +58,28 @@ public class L6CanFallbackTest {
         assertNull(c.reading(VehicleBatteryReader.BATT_THERM_W, 0, 40000, now));
         assertNull(c.reading(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 0, 20440, now));
         assertNull(c.reading(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, 0, 20440, now));
-        assertFalse(L6CanSignals.ENTRIES.containsKey(ApvpBatteryStream.WHL_MOT_V));
+        assertNull(c.reading(ApvpBatteryStream.WHL_MOT_V, 0, 1000, now));
+        assertNull(c.reading(ApvpBatteryStream.WHL_MOT_A, -1000, 1000, now));
+    }
+
+    @Test public void bus1Frames482And489DecodeElecMot2AndRejectAllOnesSentinel() {
+        long now = System.currentTimeMillis();
+        // ElecMot2UDc: raw 1333 * 0.25 = 333.25 V; ElecMot2IDc: raw 8109 * 0.1 - 818.8 = -7.9 A (parked engine gen).
+        NativeCanSignals.Cache c = cache(now,
+                frame(1, 0x482, 64, 447, 11, 1333),
+                frame(1, 0x489, 64, 247, 14, 8109));
+        NativeCanSignals.Reading v = c.reading(ApvpBatteryStream.WHL_MOT_V, 0, 1000, now);
+        NativeCanSignals.Reading a = c.reading(ApvpBatteryStream.WHL_MOT_A, -1000, 1000, now);
+        assertNotNull(v);
+        assertNotNull(a);
+        assertEquals(333.25, v.value, 1e-6);
+        assertEquals(-7.9, a.value, 1e-6);
+        assertTrue(v.source.contains("bus1 0x482 ElecMot2UDc"));
+        assertTrue(a.source.contains("bus1 0x489 ElecMot2IDc"));
+        // All-ones sentinels (0x7ff = 511.75 V, 0x3fff = +819.5 A) are rejected.
+        assertFalse(c.accept(snapshot(now + 1,
+                frame(1, 0x482, 64, 447, 11, 0x7FF),
+                frame(1, 0x489, 64, 247, 14, 0x3FFF)), now + 1));
     }
 
     @Test public void bus1Frame171DecodesAcEgyDistbnAndThmEgyDistbnAndRejectsAllOnesSentinel() {

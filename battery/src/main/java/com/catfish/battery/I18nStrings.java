@@ -778,6 +778,7 @@ final class I18nStrings {
         // ---- Notifications ----
         put("Invalid signal value", "无效信号值",
             "Non-numeric value", "非数值信号",
+            "Generator voltage", "发电机电压",
             "Generator current", "发电机电流",
             "Hybrid hold target SOC", "保电目标 SOC",
             "Fuel volume", "剩余燃油");

@@ -387,4 +387,23 @@ public class BatteryLoggerTest {
         assertEquals(22600d, last[2], 0d);
         assertNull(BatteryLogger.lastRow(new File(tmp.getRoot(), "none.csv"), 0L));
     }
+
+    @Test
+    public void logRowAndChargeSessionFallBackToPackTempWhenVhalTempIsMissing() throws Exception {
+        File dir = tmp.getRoot();
+        BatteryLogger log = new BatteryLogger(dir, null);
+        VehicleBatteryReader.Snapshot s = new VehicleBatteryReader.Snapshot(
+                true, 82d, "EVCC", 112d, 0, "EVCC", 14380d, "CAN", null, 332.25d, -10d, -3.32d,
+                null, null, Collections.<VehicleBatteryReader.CellSample>emptyList(), false, 0L, 0L, 0, 0,
+                30.8d, 28.9d, 29.3d, 13.9d, 90.4d, Collections.<VehicleBatteryReader.CellTemp>emptyList(),
+                Boolean.TRUE, 1.1d, 25.3d, 0, 0d, 200d, 0d, 360d, 0d, 332d, null, null, 61d, AC);
+        long t = 2_000_000L;
+        for (int i = 0; i < 4; i++) log.sample(s, t += 10_000L);
+        List<String> lines = Files.readAllLines(new File(dir, "battery-log.csv").toPath(), StandardCharsets.UTF_8);
+        assertTrue(lines.size() >= 2);
+        String[] cols = lines.get(1).split(",", -1);
+        assertEquals("29.300", cols[4]); // temp_c falls back to battTempAvgC
+        String sessions = log.sessionsJson();
+        assertTrue(sessions, sessions.contains("\"maxTempC\":30.800"));
+    }
 }

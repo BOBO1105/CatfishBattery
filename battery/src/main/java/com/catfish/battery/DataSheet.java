@@ -337,16 +337,26 @@ final class DataSheet {
                 "From the 12 V battery sensor; sits near 100 % while the DC-DC keeps it charged", "来自 12 V 蓄电池传感器；DC-DC 持续补电时通常接近 100 %");
 
         group("Loads", "负载");
+        boolean elecMot2 = VehicleProfile.usesElecMot2DualMotor();
         double isgV = n(d, "isgVoltageV"), isgA = n(d, "isgCurrentA"), isg = isgV * isgA;
         double whlV = n(flow, "whlMotV"), whlA = n(flow, "whlMotA"), whl = n(flow, "whlMotW");
         double motor = SchematicReadings.motorPower(isg, whl);
-        row("Motor", "电机", f(motor, 0, " W"), sources(Double.isFinite(whl) ? "IsgUDc × IsgIDc + WhlMotSysUdc × WhlMotSysIdc" : "IsgUDc × IsgIDc",
+        row("Motor", "电机", f(motor, 0, " W"), sources(Double.isFinite(whl)
+                ? (elecMot2 ? "IsgUDc × IsgIDc + ElecMot2UDc × ElecMot2IDc" : "IsgUDc × IsgIDc + WhlMotSysUdc × WhlMotSysIdc")
+                : "IsgUDc × IsgIDc",
                 "isgVoltageV", "isgCurrentA", "whlMotV", "whlMotA"), "Inverter voltage × current", "电机控制器电压 × 电流");
         if (hy != null) {
-            row("P1 ISG motor", "P1 发电/驱动电机", join(" · ", f(isgV, 1, " V"), f(isgA, 1, " A"), f(isg, 0, " W")),
-                    sources("IsgUDc / IsgIDc", "isgVoltageV", "isgCurrentA"), "P1 motor bus voltage, current and power", "P1 电机母线电压、电流与功率");
-            row("P3 traction motor", "P3 驱动电机", join(" · ", f(whlV, 1, " V"), f(whlA, 1, " A"), f(whl, 0, " W")),
-                    sources("WhlMotSysUdc / Idc", "whlMotV", "whlMotA"), "P3 drive motor bus voltage, current and power", "P3 驱动电机母线电压、电流与功率");
+            if (elecMot2) {
+                row("P3 traction motor", "P3 驱动电机", join(" · ", f(isgV, 1, " V"), f(isgA, 1, " A"), f(isg, 0, " W")),
+                        sources("IsgUDc / IsgIDc", "isgVoltageV", "isgCurrentA"), "P3 drive motor bus voltage, current and power", "P3 驱动电机母线电压、电流与功率");
+                row("P1 ISG motor", "P1 发电/启动电机", join(" · ", f(whlV, 1, " V"), f(whlA, 1, " A"), f(whl, 0, " W")),
+                        sources("ElecMot2UDc / ElecMot2IDc", "whlMotV", "whlMotA"), "P1 motor bus voltage, current and power", "P1 电机母线电压、电流与功率");
+            } else {
+                row("P1 ISG motor", "P1 发电/驱动电机", join(" · ", f(isgV, 1, " V"), f(isgA, 1, " A"), f(isg, 0, " W")),
+                        sources("IsgUDc / IsgIDc", "isgVoltageV", "isgCurrentA"), "P1 motor bus voltage, current and power", "P1 电机母线电压、电流与功率");
+                row("P3 traction motor", "P3 驱动电机", join(" · ", f(whlV, 1, " V"), f(whlA, 1, " A"), f(whl, 0, " W")),
+                        sources("WhlMotSysUdc / Idc", "whlMotV", "whlMotA"), "P3 drive motor bus voltage, current and power", "P3 驱动电机母线电压、电流与功率");
+            }
         }
         boolean egyDistbn = VehicleProfile.usesEnergyDistributionThermalLoads();
         row("Cabin climate", "座舱空调", f(n(d, "cabinThermW"), 0, " W"),

@@ -459,6 +459,11 @@ final class EvccApiChannel {
             } else if (b.key == VehicleBatteryReader.FUEL_PERCENT) {
                 if (adaptApi) selectors.add(scopedName("TYPE_FUEL_PERCENTAGE", Source.ADAPT_API, 1));
                 else addCapiApvpCan(selectors, "PercOfFuLvlIndcn", false);
+            } else if (adaptApi && b.key == ApvpBatteryStream.WHL_MOT_V) {
+                // Live FS12-A1 drive + engine start (2026-12-03): ElecMot2 is the P1 generator/starter; Isg is P3 traction.
+                addCapiCan(selectors, "ElecMot2UDc", true);
+            } else if (adaptApi && b.key == ApvpBatteryStream.WHL_MOT_A) {
+                addCapiCan(selectors, "ElecMot2IDc", true);
             } else if (b.key == CarSignals.CURRENT_GEAR || b.key == CarSignals.GEAR_SELECTION
                     || b.key == CarSignals.PERF_ODOMETER || b.key == VehicleBatteryReader.RANGE_KM) {
                 for (PropertySelector s : b.selectors) if (!s.name.isEmpty()) selectors.add(scopedName(s.name, Source.CAPI, 0));
@@ -2152,10 +2157,11 @@ final class EvccApiChannel {
                     "VHAL TYPE_FUEL_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));
             out.add(scalarRow("Hybrid", "Engine speed", r, ApvpBatteryStream.DX11_ENGINE_RPM, 0, 10000,
                     "APVP EngNSafeEngN", v -> UiFormat.fixed(v, 0, " rpm"), evcc));
-            out.add(scalarRow("Hybrid", "Traction motor voltage", r, ApvpBatteryStream.WHL_MOT_V, 0, 1000,
-                    "APVP WhlMotSysUdc", v -> UiFormat.fixed(v, 1, " V"), evcc));
-            out.add(scalarRow("Hybrid", "Traction motor current", r, ApvpBatteryStream.WHL_MOT_A, -1000, 1000,
-                    "APVP WhlMotSysIdc", v -> UiFormat.fixed(v, 1, " A"), evcc));
+            boolean elecMot2 = VehicleProfile.usesElecMot2DualMotor();
+            out.add(scalarRow("Hybrid", elecMot2 ? "Generator voltage" : "Traction motor voltage", r, ApvpBatteryStream.WHL_MOT_V, 0, 1000,
+                    elecMot2 ? "CAN ElecMot2UDc" : "APVP WhlMotSysUdc", v -> UiFormat.fixed(v, 1, " V"), evcc));
+            out.add(scalarRow("Hybrid", elecMot2 ? "Generator current" : "Traction motor current", r, ApvpBatteryStream.WHL_MOT_A, -1000, 1000,
+                    elecMot2 ? "CAN ElecMot2IDc" : "APVP WhlMotSysIdc", v -> UiFormat.fixed(v, 1, " A"), evcc));
             if (VehicleProfile.readsCapiHybridTelemetry())
                 out.add(scalarRow("Hybrid", "Hybrid hold target SOC", r, CapiHybridSignals.HOLD_SOC, 0, 100,
                         "", v -> UiFormat.fixed(v, 0, " %"), evcc));
@@ -2192,7 +2198,9 @@ final class EvccApiChannel {
         }
         out.add(scalarRow("DC-DC and 12 V", "DC-DC", r, VehicleBatteryReader.DCDC_ACTIVE, 0, 255, "APVP DcDcActvd", v -> I18n.t(v != 0 ? "On" : "Off"), evcc));
         out.add(scalarRow("DC-DC and 12 V", "12 V voltage", r, VehicleBatteryReader.LV_BATTERY_V, 6, 20, "APVP VehBattUSysU", v -> UiFormat.fixed(v, 1, " V"), evcc));
-        out.add(scalarRow("Loads", VehicleProfile.hasCombustionEngine() ? "Generator current" : "Motor current",
+        String isgLabel = VehicleProfile.usesElecMot2DualMotor() ? "Traction motor current"
+                : VehicleProfile.hasCombustionEngine() ? "Generator current" : "Motor current";
+        out.add(scalarRow("Loads", isgLabel,
                 r, VehicleBatteryReader.ISG_CURRENT_A, -1000, 1000, "APVP IsgIDc", v -> UiFormat.fixed(v, 1, " A"), evcc));
         boolean egyDistbn = VehicleProfile.usesEnergyDistributionThermalLoads();
         double thermalMax = VehicleBatteryReader.thermalMaxW();

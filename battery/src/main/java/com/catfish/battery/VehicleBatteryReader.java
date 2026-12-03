@@ -148,11 +148,13 @@ public final class VehicleBatteryReader {
                 ? new NativeCanFallback(android.os.Build.PRODUCT, android.os.Build.ID,
                         () -> SohRecorder.fetchSnapshot(1883, 1500, SohRecorder.CONNECT_ENERGY)) : null;
         if (VehicleProfile.hasNativeGrpcStreams()) {
-            try {
-                // Attach before the server's initial SendAllPropertyValuesToStream response arrives.
-                ensureClient();
-            } catch (Exception e) {
-                Log.w(TAG, "Initial vehicle stream attachment unavailable", e);
+            if (VehicleProfile.hasNativeVhalStream()) {
+                try {
+                    // Attach before the server's initial SendAllPropertyValuesToStream response arrives.
+                    ensureClient();
+                } catch (Exception e) {
+                    Log.w(TAG, "Initial vehicle stream attachment unavailable", e);
+                }
             }
             apvp = new ApvpBatteryStream(new ApvpBatteryStream.Listener() {
                 @Override public void scalar(int id, double value) { acceptScalar(true,id,0,value); }
@@ -247,7 +249,7 @@ public final class VehicleBatteryReader {
         if (cells.isEmpty()) beginAnalysis();
         try {
             if (VehicleProfile.usesE22hCapiSignals()) return readE22h();
-            if (VehicleProfile.hasNativeGrpcStreams()) ensureClient();
+            if (VehicleProfile.hasNativeVhalStream()) ensureClient();
             boolean vhalConnected = observer != null && observer.isConnected();
             boolean nativeCanConnected = NativeCanFallback.lastUpdatedMs() > 0;
             boolean evccMode = EvccApiChannel.useEvcc();

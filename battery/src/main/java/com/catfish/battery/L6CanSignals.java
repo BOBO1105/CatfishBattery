@@ -7,7 +7,7 @@ import com.catfish.battery.NativeCanSignals.Entry;
 
 /** Audited FS12-A1 native definitions. These are separate from the E245 decoder.
  * On the approved IHU040G product / IHU039G device firmware each retained definition agrees across AC, E2, E4, E7, 91 and B0
- * wherever present (including AcEgyDistbn / ThmEgyDistbn in bus1 0x171). Missing E2-only motor fields are deliberately not decoded.
+ * wherever present (including AcEgyDistbn / ThmEgyDistbn in bus1 0x171 and ElecMot2UDc / ElecMot2IDc in bus1 0x482 / 0x489).
  * See docs/findings/2026-12-02-l6-native-can.md. This is not a model-to-pack-capacity lookup.
  */
 final class L6CanSignals {
@@ -41,6 +41,9 @@ final class L6CanSignals {
         add(out, new Entry(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, 1, 0x171, "ThmEgyDistbn", 217, 10, false, 20.0, 0.0, "W", 0, 20440));
         add(out, new Entry(VehicleBatteryReader.ISG_CURRENT_A, 1, 0x35, "IsgIDc", 247, 14, false, 0.1, -818.8, "A", -1000, 1000));
         add(out, new Entry(VehicleBatteryReader.ISG_VOLTAGE_V, 2, 0x156, "IsgUDc", 2, 11, false, 0.25, 0.0, "Volt", 0, 1000));
+        // Live FS12-A1 drive + parked engine start (2026-12-03): Isg is P3 traction, ElecMot2 is P1 generator/starter.
+        add(out, new Entry(ApvpBatteryStream.WHL_MOT_V, 1, 0x482, "ElecMot2UDc", 447, 11, false, 0.25, 0.0, "Volt", 0, 511.5));
+        add(out, new Entry(ApvpBatteryStream.WHL_MOT_A, 1, 0x489, "ElecMot2IDc", 247, 14, false, 0.1, -818.8, "A", -818.8, 818.8));
         add(out, new Entry(VehicleBatteryReader.DC_CHARGE_STATE, 2, 0x288, "DCChrgSt", 39, 4, false, 1.0, 0.0, "", 0, 13));
         add(out, new Entry(VehicleBatteryReader.DC_CHARGE_KW, 2, 0x301, "DCChaPwrAct", 50, 11, false, 0.25, 0.0, "kW", 0, 400));
         add(out, new Entry(306185657, 2, 0x141, "HvSysRlyStsHvSysRlySts", 5, 2, false, 1.0, 0.0, "", 0, 3));

@@ -486,7 +486,8 @@ public final class BatteryLogger {
     private static String row(VehicleBatteryReader.Snapshot s, long ts) {
         Long max = cellMv(s.cells, s.cellMaxV, true);
         Long min = cellMv(s.cells, s.cellMinV, false);
-        return ts + "," + field(s.soc) + "," + field(s.rangeKm) + "," + field(s.energyWh) + "," + field(s.batteryTempC) +
+        Double tempC = s.batteryTempC != null ? s.batteryTempC : s.battTempAvgC;
+        return ts + "," + field(s.soc) + "," + field(s.rangeKm) + "," + field(s.energyWh) + "," + field(tempC) +
                 "," + field(s.battVoltageV) + "," + field(s.battCurrentA) + "," + field(s.battPowerKw) +
                 "," + (max == null ? "" : max) + "," + (min == null ? "" : min) +
                 "," + (max == null || min == null ? "" : String.valueOf(max - min)) +
@@ -831,7 +832,8 @@ public final class BatteryLogger {
                 kwhIn = Double.NaN;
                 if ("dc".equals(plug) && s.dcChargeKw != null && s.dcChargeKw > 0) kwNow = s.dcChargeKw;
             }
-            if (s.batteryTempC != null) maxTempC = Double.isNaN(maxTempC) ? s.batteryTempC : Math.max(maxTempC, s.batteryTempC);
+            Double tempC = s.batteryTempC != null ? s.batteryTempC : (s.battTempMaxC != null ? s.battTempMaxC : s.battTempAvgC);
+            if (tempC != null) maxTempC = Double.isNaN(maxTempC) ? tempC : Math.max(maxTempC, tempC);
             prevPower = power;
             prevTs = ts;
         }

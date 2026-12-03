@@ -120,6 +120,13 @@ public class GalaxyL6EmiTest {
         assertTrue(all.contains(selector(Source.CAN, "ThmEgyDistbn", 0)));
         assertEquals("can:bus1:0x2558f67b/0", selector(Source.CAN, "AcEgyDistbn", 0).name);
         assertEquals("can:bus1:0x2d5f4d6f/0", selector(Source.CAN, "ThmEgyDistbn", 0).name);
+        assertEquals("can:bus1:0x770d3b92/0", selector(Source.CAN, "ElecMot2UDc", 0).name);
+        assertEquals("can:bus1:0x265303e/0", selector(Source.CAN, "ElecMot2IDc", 0).name);
+        assertTrue(all.contains(selector(Source.CAN, "ElecMot2UDc", 0)));
+        assertTrue(all.contains(selector(Source.CAN, "ElecMot2IDc", 0)));
+        assertFalse(VehicleProfile.hasNativeVhalStream());
+        assertTrue(VehicleProfile.hasNativeGrpcStreams());
+        assertTrue(VehicleProfile.usesElecMot2DualMotor());
         assertFalse(all.contains(selector(Source.APVP, "HvCabinThermPwrCns", 0)));
         assertFalse(all.contains(selector(Source.APVP, "HvBattThermPwrCns", 0)));
         List<PropertySelector> onlyApvp = EvccApiChannel.buildSelectors(Arrays.asList(
@@ -327,18 +334,55 @@ public class GalaxyL6EmiTest {
     @Test public void connectionDiagnosticsKeepTheActualSourceAndTheHoldTargetSeparate() {
         send(Source.ADAPT_API, "TYPE_EV_BATTERY_PERCENTAGE", 0, "47");
         send(Source.ADAPT_API, "HYBRID_FUNC_BATTERY_SOC", 0, "30");
-        send(Source.APVP, "IsgIDc", 0, "0");
+        send(Source.APVP, "IsgIDc", 0, "7.5");
+        send(Source.CAN, "ElecMot2UDc", 0, "332.25");
+        send(Source.CAN, "ElecMot2IDc", 0, "0");
         send(Source.CAN, "HvBattEgyAvlDcha1", 0, "8300");
         List<EvccApiChannel.PropertyRow> rows = EvccApiChannel.statusSnapshot().properties;
-        for (String label : Arrays.asList("Car SOC", "Hybrid hold target SOC", "Generator current", "Energy left")) {
+        for (String label : Arrays.asList("Car SOC", "Hybrid hold target SOC", "Traction motor current", "Generator voltage", "Generator current", "Energy left")) {
             EvccApiChannel.PropertyRow row = rows.stream().filter(r -> label.equals(r.label)).findFirst().orElse(null);
             assertNotNull(label, row);
             assertEquals(EvccApiChannel.Route.EVCC, row.route);
             assertFalse(row.sourceDetail.contains("VHAL"));
             if (label.equals("Car SOC")) assertEquals("47 %", row.valueText);
             if (label.equals("Hybrid hold target SOC")) assertEquals("30 %", row.valueText);
+            if (label.equals("Traction motor current")) assertEquals("7.5 A", row.valueText);
+            if (label.equals("Generator voltage")) assertEquals("332.3 V", row.valueText);
+            if (label.equals("Generator current")) assertEquals("0.0 A", row.valueText);
         }
         assertFalse(rows.stream().anyMatch(r -> "Motor current".equals(r.label)));
+    }
+
+    @Test public void elecMot2AndIsgCompleteDualMotorLoadsAndRejectSentinels() throws Exception {
+        send(Source.CAN, "ElecMot2UDc", 0, "333.25");
+        send(Source.CAN, "ElecMot2IDc", 0, "-7.9");
+        assertEquals(333.25, scalar(ApvpBatteryStream.WHL_MOT_V), 0);
+        assertEquals(-7.9, scalar(ApvpBatteryStream.WHL_MOT_A), 0);
+        // All-ones sentinels (0x7ff = 511.75 V, 0x3fff = 819.5 A) are rejected.
+        send(Source.CAN, "ElecMot2UDc", 0, "511.75");
+        send(Source.CAN, "ElecMot2IDc", 0, "819.5");
+        assertNull(EvccApiChannel.scalar(ApvpBatteryStream.WHL_MOT_V, 0, 1000));
+        assertNull(EvccApiChannel.scalar(ApvpBatteryStream.WHL_MOT_A, -1000, 1000));
+        // Live FS12-A1 drive balance: pack 6440 W = Isg (P3) 5726 W + ElecMot2 (P1) 0 W + cabin 220 W + DCDC 420 W + other 74 W.
+        org.json.JSONObject drive = new org.json.JSONObject("""
+                {"streamConnected":true,"soc":81,"battVoltageV":331.0,"battCurrentA":19.456,
+                 "dcdcW":420,"dcdcOn":true,"isgVoltageV":331.0,"isgCurrentA":17.3,
+                 "cabinThermW":220,"battThermW":0,
+                 "hybrid":{"engineRpm":0,"hybridHoldSoc":30},
+                 "flow":{"whlMotV":331.75,"whlMotA":0,"whlMotW":0}}
+                """);
+        SchematicData view = new SchematicData(drive);
+        assertEquals("5.7 kW", view.loadPower[0]);
+        assertEquals("220 W", view.loadPower[1]);
+        assertEquals("0 W", view.loadPower[2]);
+        assertEquals("74 W", view.loadPower[3]);
+        List<DataSheet.Row> rows = DataSheet.rows(drive, false);
+        assertTrue(rows.stream().anyMatch(r -> "Motor".equals(r.item) && "5726 W".equals(r.value)
+                && r.source.contains("ElecMot2UDc × ElecMot2IDc")));
+        assertTrue(rows.stream().anyMatch(r -> "P3 traction motor".equals(r.item) && r.value.contains("17.3 A")
+                && r.source.contains("IsgUDc / IsgIDc")));
+        assertTrue(rows.stream().anyMatch(r -> "P1 ISG motor".equals(r.item) && r.value.contains("0.0 A")
+                && r.source.contains("ElecMot2UDc / ElecMot2IDc")));
     }
 
     @Test public void acCoolingEnergyDistributionWorksViaApvpAndCanWhileClimaPwrCnsStaysSeparate() throws Exception {

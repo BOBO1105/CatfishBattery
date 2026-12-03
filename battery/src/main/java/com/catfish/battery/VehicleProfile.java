@@ -433,6 +433,8 @@ final class VehicleProfile {
     static boolean usesE245Protocols() { return route() == Route.E245; }
     /** Whether the built-in localhost VHAL (:40004) / APVP (:40005) gRPC daemons exist on this vehicle route. */
     static boolean hasNativeGrpcStreams() { return usesE245Protocols() || usesLynk08Signals(); }
+    /** Android 9 CAPI hybrids (FS12-A1 / bare P145) have no native VHAL gRPC :40004 service; APVP :40005 still runs. */
+    static boolean hasNativeVhalStream() { return hasNativeGrpcStreams() && !readsCapiHybridTelemetry(); }
     static boolean supportsCanOdometerOverride() { return usesLynk08Signals(); }
     static boolean hasNativeCarPropertyReadings() { return usesLynk08Signals(); }
     // CAPI hybrids require their independently audited firmware gates as well as the model capability.
@@ -537,6 +539,15 @@ final class VehicleProfile {
 
     /** Fuel level and range, combined range and engine speed are read on the E245 paths (VHAL + APVP). */
     static boolean readsE245HybridTelemetry() { return geea3Hybrid() || readsCapiHybridTelemetry(); }
+
+    /**
+     * Verified live on FS12-A1 (2026-12-03 drive + parked engine start): {@code IsgUDc}/{@code IsgIDc} carries the
+     * P3 traction motor (+5.7 kW drive, -1.7 kW regen; 0 A during parked engine start), while
+     * {@code ElecMot2UDc}/{@code ElecMot2IDc} (bus1 0x482/0x489, identical across AC/E2/E4/E7/91/B0 catalogs)
+     * carries the P1 generator/starter (+1.0 kW crank, -2.6 kW generation; 0 A during EV drive). Bare P145 stays on
+     * {@code WhlMotSys} until verified during a live drive.
+     */
+    static boolean usesElecMot2DualMotor() { return usesE245Protocols() && model() == Model.GALAXY_L6_EMI; }
 
     /**
      * The odometer comes in whole km only (no CAN 0.1 km feed): trips refine it by integrating the speed between the

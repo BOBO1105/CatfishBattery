@@ -42,6 +42,8 @@ final class CapiHybridSignals {
         refs.put("DispHvBattLvlOfChrg", "can:bus2:0x1a2cc558/0");
         refs.put("DstEstimdToEmptyForDrvgElecIndcdDstToEmpty", "can:bus1:0x6acf52f8/0");
         refs.put("DstEstimdToEmptyForTarSoc1", "can:bus1:0x38c13f3d/0");
+        refs.put("ElecMot2IDc", "can:bus1:0x265303e/0");
+        refs.put("ElecMot2UDc", "can:bus1:0x770d3b92/0");
         refs.put("EngNSafeEngN", "can:bus2:0x4be1828c/0");
         refs.put("HvBattCap", "can:bus2:0x3ac9ec9/0");
         refs.put("HvBattCellTNr", "can:bus2:0x67180c01/0");
@@ -88,6 +90,8 @@ final class CapiHybridSignals {
         Map<String, String> refs = new LinkedHashMap<>(CAN_REFERENCES);
         // P145's two 2.5.0 OEM catalogs and both real-car exports contain these separate climate signals too.
         refs.remove("DischrgPwrExceedFlt"); // absent from this car, not a reported zero
+        refs.remove("ElecMot2IDc"); // not yet drive-verified on bare P145
+        refs.remove("ElecMot2UDc");
         refs.put("DstToEmptyIndcdDstToEmpty", "can:bus1:0x2a62e452/0");
         refs.put("TotDstToEmptyDstToEmpty", "can:bus1:0x7c314ca2/0");
         refs.put("PercOfFuLvlIndcn", "can:bus1:0x2776e1e3/0");
@@ -130,6 +134,8 @@ final class CapiHybridSignals {
             case BATTERY_CLIMATE_POWER_W: return value >= 0 && value <= 204600 && value % 100 == 0;
             case VehicleBatteryReader.CABIN_EGY_DISTBN_W:
             case VehicleBatteryReader.BATT_THM_EGY_DISTBN_W: return whole(value, 0, 20440); // 10-bit 20 W steps; 1023 = 20460 invalid
+            case ApvpBatteryStream.WHL_MOT_V: return value >= 0 && value <= 511.5; // 11-bit * 0.25 V; 0x7ff = 511.75 invalid
+            case ApvpBatteryStream.WHL_MOT_A: return value >= -818.8 && value <= 818.8; // 14-bit * 0.1 - 818.8 A; 0x3fff invalid
             case FUEL_LITERS: return value >= 0 && value <= 200;
             case VehicleBatteryReader.DCDC_ACTIVE: return whole(value, 0, 1);
             case VehicleBatteryReader.DC_CHARGE_STATE: return whole(value, 0, 13); // 12 Supercharging, 13 SuperchargingEnd

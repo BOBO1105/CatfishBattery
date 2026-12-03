@@ -1,5 +1,18 @@
 # Decisions
 
+## 2026-12-03 · 1.9.14 / 41：银河 L6 EM-i 双电机负载实车补齐、历史温度回退与 VHAL 日志治理
+
+- 实车试驾与驻车发动机启动联合采样（`FS12-A1` / `IHU040G` / Android 9 / EVCC 3.5.41 / `basedata_AC` `e02606.json`）查明 L6 EM-i 双电机物理映射：
+  - **`IsgUDc × IsgIDc`**（`APVP` / `bus2 0x156` / `bus1 0x035`）实为 **P3 驱动电机**（R 挡 `+1.4 kW`、D 挡纯电加速至 `17 km/h` 达 `+5.73 kW`、松电门动能回收 `-1.67 kW`，驻车启动发动机时全程 `0.0 A`）；
+  - **`ElecMot2UDc × ElecMot2IDc`**（`bus1 0x482` / `bus1 0x489`，EVCC CAN `can:bus1:0x770d3b92/0` 与 `can:bus1:0x265303e/0`，在本固件 `AC / E2 / E4 / E7 / 91 / B0` 全部 6 套原厂目录中位定义一致）实为 **P1 发电 / 启动电机**（驻车启动发动机 `EngN 0 → 1747 rpm` 时 `+0.97 kW` 启动、`-2.64 kW` 发电停机，纯电行驶时全程 `0.0 A`）；
+  - 行驶中 `VehSpdLgtA`（`m/s × 3.6`）与变速箱 `TrsmVehSpd` 一致，且 `PackW ≈ IsgW + ElecMot2W + AcEgyDistbn + ThmEgyDistbn + HvConvPwrAct` 全工况闭合。
+- `VehicleProfile` 新增语义能力 `usesElecMot2DualMotor()`（仅对已实车试驾验证的 `GALAXY_L6_EMI` 启用；25 款裸 `P145` 暂不跟进，待实车行驶验证），在 `CapiHybridSignals` / `EvccApiChannel` / `L6CanSignals` 接入 `ElecMot2UDc / ElecMot2IDc`（含 `0x7FF` / `0x3FFF` 无效哨兵过滤），并在 `DataSheet` 与设置 › 数据连接按实测分工标注 P3 驱动电机与 P1 发电/启动电机。
+- 同步修复两项实车体检发现：`BatteryLogger` 在无厂商 VHAL `batteryTempC` 时将日志 `temp_c` 回退到 `battTempAvgC`、充电会话 `max_temp_c` 回退到 `battTempMaxC / battTempAvgC`；`VehicleProfile.hasNativeVhalStream()` 排除无 `:40004` 原生 VHAL gRPC 的 Android 9 CAPI 混动车机，消除后台 `VHAL stream closed: UNAVAILABLE` 重连日志。
+- **验证分级**：
+  - 本地验证：`:battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease` 全部通过（482 项 JVM 单测 0 失败，`ReadOnlyPolicyTest` / `I18nStringsTest` 通过，`lintRelease` 0 错误、12 项既有警告）。
+  - 实车验证（`FS12-A1`，user 0，正式签名 `9ba0cfc4…e7d2` `adb install -r` 覆盖安装，数据目录 inode `394421` 未变，全部历史/设置/EVCC 授权保留）：示意图「负载」4 行全部恢复实时显示（驻车开空调 `598 W` = 电机 `0 W` + 座舱空调 `200 W` + 电池热管理 `0 W` + DC-DC `360 W` + 其他 `38 W`），`battery-log.csv` `temp_c` 开始正常写入 `29.200 °C`，进程零崩溃且无 `CatfishBatteryVhal` 报错。
+- 按用户授权递增版本至 `1.9.14`（`versionCode 41`，包名 `com.catfish.battery`，`minSdk 28`），提交推送 `main` 与 `v1.9.14` 标签，由 GitHub Actions 自动签名发布至 GitHub Releases 并上线 EVCC 应用商店，实际结果以 CI 流水线为准。
+
 ## 2026-12-03 · 1.9.13 / 40：混动热管理负载拆分、银河星愿 E22H 适配与启动校准修复
 
 - 按用户要求将当前 `main` 正式发布为 `1.9.13`（`versionCode 40`，包名 `com.catfish.battery`，`minSdk 28`，沿用正式签名 `9ba0cfc4…e7d2`；沿用当前版本号避免与已装测试包回退），并推送标签 `v1.9.13` 触发 GitHub Actions 自动构建签名、发布 GitHub Releases 与上传上线 EVCC 应用商店。
