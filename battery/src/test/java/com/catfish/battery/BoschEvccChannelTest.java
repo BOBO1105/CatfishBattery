@@ -36,6 +36,12 @@ public class BoschEvccChannelTest {
     private static void accept(String name, double number) {
         EvccApiChannel.acceptRecord(record(name, number, "FLOAT", true, 1), 2000);
     }
+    private static PropertyRecord textRecord(String source, String name, String type, String raw) {
+        PropertyRecord base = record(source, name, 0, type, true, 1);
+        Value value = new Value(ValueType.STRING, raw, null, null, null, raw, "display label", true, Status.AVAILABLE, 1000);
+        return new PropertyRecord("", base.requestedSelector, source, base.descriptor, value,
+                Status.AVAILABLE, "", Collections.emptyList());
+    }
     private static final String SOC = "SETTING_FUNC_HV_BATT_EGY_SOC";
     private static final String PACK_U = "CLUSTER_CHARGE_HVBATTUDC", PACK_I = "CLUSTER_CHARGE_HVBATTIDC1";
     private static final String WORK_U = "CHARGE_FUNC_CHARGING_WORK_VOLTAGE", WORK_I = "CHARGE_FUNC_CHARGING_WORK_CURRENT";
@@ -64,6 +70,62 @@ public class BoschEvccChannelTest {
         for (PropertySelector s : list) {
             assertNull(s.id); assertEquals(Source.ADAPT_API, s.source); assertEquals(Integer.valueOf(0), s.areaId);
             assertFalse(s.name.isEmpty());
+        }
+    }
+
+    @Test public void enumStringTransportRestoresConnectorGearAndChargingWithoutParsingLabels() {
+        EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, CONNECTOR, "Enum", "605225489"), 2000);
+        assertEquals(0, EvccApiChannel.scalar(BoschBatterySignals.CONNECTOR_STATE, 0, 4), 0);
+        EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, CONNECTOR, "Enum", "605225490"), 2000);
+        EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, CHARGE, "Enum", "609223425"), 2000);
+        EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, "SENSOR_TYPE_GEAR", "Enum", "2097712"), 2000);
+        assertEquals(1, EvccApiChannel.scalar(BoschBatterySignals.CONNECTOR_STATE, 0, 4), 0);
+        assertEquals(1, EvccApiChannel.scalar(BoschBatterySignals.CHARGE_STATE, 1, 9), 0);
+        assertEquals(4, CarSignals.value(CarSignals.Q.GEAR), 0);
+        accept(WORK_U, 230); accept(WORK_I, 16);
+        assertEquals(3.68, EvccApiChannel.boschChargingWork().powerKw, 1e-12);
+        EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, CONNECTOR, "Enum", "605225489"), 3000);
+        assertNull(EvccApiChannel.boschChargingWork());
+        // Existing Int32 numeric transport is unaffected.
+        EvccApiChannel.acceptRecord(record(CONNECTOR, 605225491, "Int32", true, 1), 4000);
+        assertEquals(2, EvccApiChannel.scalar(BoschBatterySignals.CONNECTOR_STATE, 0, 4), 0);
+    }
+
+    @Test public void enumTextMustBeExactDecimalAndStillMatchTheOemWhitelist() {
+        for (String bad : new String[]{null, "", " ", "AC connected", "605225490 (AC)", "605225490.0",
+                "6.05225490e8", "0x24130212", "+605225490", " 605225490", "605225490 ", "-",
+                "2147483648", "-2147483649", "999999999999999999", "605225488", "605225494", "-1", "0"}) {
+            accept(CONNECTOR, 605225490);
+            EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, CONNECTOR, "Enum", bad), 3000);
+            assertNull("accepted " + bad, EvccApiChannel.scalar(BoschBatterySignals.CONNECTOR_STATE, 0, 4));
+        }
+        EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, CONNECTOR, "Enum", "605225493"), 3000);
+        assertEquals(4, EvccApiChannel.scalar(BoschBatterySignals.CONNECTOR_STATE, 0, 4), 0);
+        for (String bad : new String[]{"609223424", "609223434"}) {
+            EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, CHARGE, "Enum", bad), 3000);
+            assertNull(EvccApiChannel.scalar(BoschBatterySignals.CHARGE_STATE, 1, 9));
+        }
+        EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, "SENSOR_TYPE_GEAR", "Enum", "609225729"), 3000);
+        assertFalse(CarSignals.get(CarSignals.Q.GEAR).known());
+    }
+
+    @Test public void enumStringExceptionCannotAdmitPhysicalMeasurementsOrOtherDescriptorTypes() {
+        electricalSource(Status.AVAILABLE, 1);
+        for (String type : new String[]{"Enum", "Float", "Int32"}) {
+            EvccApiChannel.acceptRecord(textRecord(Source.CAPI, PACK_U, type, "1312"), 2000);
+            EvccApiChannel.acceptRecord(textRecord(Source.CAPI, PACK_I, type, "16380"), 2000);
+            EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, WORK_U, type, "230"), 2000);
+            EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, WORK_I, type, "16"), 2000);
+            EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, SOC, type, "50"), 2000);
+            assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 511));
+            assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000));
+            assertNull(EvccApiChannel.scalar(BoschBatterySignals.CHARGING_WORK_V, 50, 1000));
+            assertNull(EvccApiChannel.scalar(BoschBatterySignals.CHARGING_WORK_A, -1000, 1000));
+            assertFalse(CarSignals.get(CarSignals.Q.SOC_DISPLAY).known());
+        }
+        for (String type : new String[]{"Int32", "Float", "String"}) {
+            EvccApiChannel.acceptRecord(textRecord(Source.ADAPT_API, CONNECTOR, type, "605225490"), 2000);
+            assertNull(EvccApiChannel.scalar(BoschBatterySignals.CONNECTOR_STATE, 0, 4));
         }
     }
 

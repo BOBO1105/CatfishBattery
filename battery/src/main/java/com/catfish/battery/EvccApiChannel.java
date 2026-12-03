@@ -1894,13 +1894,18 @@ final class EvccApiChannel {
                 || (!rec.resolvedSource.isEmpty() && !signal.source.equals(rec.resolvedSource))) return;
         // Only scalar numeric descriptors: never parse an opaque PA packet or formatted arbitrary text as a number.
         String type = d.dataType.toUpperCase(Locale.ROOT);
+        boolean enumKey = signal.key == CarSignals.CURRENT_GEAR || signal.key == BoschBatterySignals.CONNECTOR_STATE
+                || signal.key == BoschBatterySignals.CHARGE_STATE;
         boolean numeric = type.equals("INT32") || type.equals("INT64") || type.equals("FLOAT") || type.equals("DOUBLE")
-                || (type.equals("ENUM") && (signal.key == CarSignals.CURRENT_GEAR
-                || signal.key == BoschBatterySignals.CONNECTOR_STATE || signal.key == BoschBatterySignals.CHARGE_STATE));
+                || (type.equals("ENUM") && enumKey);
         // Scalar measurements and raw codes may be LONG or DOUBLE, never booleans, labels or PA packets.
         boolean scalarNumber = EvccApiProtocol.ValueType.LONG.equals(rec.value.type)
                 || EvccApiProtocol.ValueType.DOUBLE.equals(rec.value.type);
         double raw = numeric && scalarNumber ? dx11Number(rec.value, d.dataType) : Double.NaN;
+        // EVCC transports Enum descriptors as STRING. Only these three known enums may use the
+        // exact decimal raw field; their OEM whitelist still validates the parsed integer below.
+        if (enumKey && type.equals("ENUM") && EvccApiProtocol.ValueType.STRING.equals(rec.value.type))
+            raw = strictDecimalEnum(rec.value.rawValue);
         double value = signal.canonical(raw);
         if (!Double.isFinite(value)) {
             BY_SELECTOR.remove(selector);
@@ -1918,6 +1923,16 @@ final class EvccApiChannel {
                 signal.rawElectrical() ? raw : Double.NaN, signal.conversion()));
         DIAG_BY_KEY.put(signal.key, new PropDiag(Status.AVAILABLE, d.source, d.name, ""));
         lastDataAtMs = now;
+    }
+
+    private static double strictDecimalEnum(String raw) {
+        if (raw == null || raw.isEmpty() || raw.length() > 11) return Double.NaN;
+        int start = raw.charAt(0) == '-' ? 1 : 0;
+        if (start == raw.length()) return Double.NaN;
+        for (int i = start; i < raw.length(); i++)
+            if (raw.charAt(i) < '0' || raw.charAt(i) > '9') return Double.NaN;
+        try { return Integer.parseInt(raw); }
+        catch (NumberFormatException invalid) { return Double.NaN; }
     }
 
     private static void clearBoschChargingWork() {

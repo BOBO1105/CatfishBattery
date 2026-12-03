@@ -92,13 +92,27 @@ public final class BatteryApiAuditInstrumentation extends Instrumentation {
             report.put("targetedMissing", missing);
             if (selectors.size() > 400) throw new IllegalStateException("Audit selector bound exceeded");
             List<PropertySelector> all = new ArrayList<>(selectors.values());
+            // Audit the app's exact semantic bindings as well as the broad battery directory. These
+            // name/area selectors include gear and connector, which need not match directory queries.
+            List<PropertySelector> boschSelectors = new ArrayList<>();
+            JSONArray boschBindings = new JSONArray();
+            for (BoschBatterySignals.Signal signal : BoschBatterySignals.SIGNALS) {
+                boschSelectors.add(new PropertySelector(null, signal.name, signal.source, signal.area, null));
+                boschBindings.put(new JSONObject().put("source", signal.source).put("name", signal.name).put("area", signal.area));
+            }
+            if (boschSelectors.size() > 25) throw new IllegalStateException("Bosch audit selector bound exceeded");
+            report.put("boschBindings", boschBindings).put("directoryCount", all.size())
+                    .put("boschSelectorCount", boschSelectors.size());
             JSONArray samples = new JSONArray();
             for (int round = 0; round < 3; round++) {
                 JSONArray values = new JSONArray();
                 for (int start = 0; start < all.size(); start += 25)
                     for (PropertyRecord rec : session.readProperties(all.subList(start, Math.min(start + 25, all.size())), true))
                         values.put(record(rec));
-                samples.put(new JSONObject().put("time", System.currentTimeMillis()).put("records", values));
+                JSONArray boschValues = new JSONArray();
+                for (PropertyRecord rec : session.readProperties(boschSelectors, true)) boschValues.put(record(rec));
+                samples.put(new JSONObject().put("time", System.currentTimeMillis()).put("records", values)
+                        .put("boschRecords", boschValues));
                 if (round != 2) SystemClock.sleep(2000);
             }
             report.put("samples", samples);
@@ -107,7 +121,7 @@ public final class BatteryApiAuditInstrumentation extends Instrumentation {
                 out.write(report.toString(2).getBytes(StandardCharsets.UTF_8));
             }
             result.putString("path", file.getAbsolutePath());
-            result.putString("result", "PASS " + selectors.size() + " scoped read-only selectors");
+            result.putString("result", "PASS " + selectors.size() + " directory + " + boschSelectors.size() + " Bosch read-only selectors");
         } catch (Throwable t) {
             result.putString("error", t.getClass().getSimpleName() + ": " + t.getMessage());
         } finally {

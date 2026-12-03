@@ -176,7 +176,12 @@ final class DataSheet {
         }
         row("Pack voltage", "电池包电压", f(volts, 1, " V"), source("battVoltageV", "HvBattUDc"), "Measured", "实测");
         row("Pack current", "电池包电流", f(amps, 1, " A"), source("battCurrentA", "HvBattIDc1"), VehicleProfile.hasVerifiedCurrentDirection() ? "Positive = out of the pack" : "Signed current as reported", VehicleProfile.hasVerifiedCurrentDirection() ? "正值为放电" : "保留车机上报的电流正负号");
-        row("Pack power", "电池包功率", f(volts * amps / 1000, 2, " kW"), "", "Voltage × current", "电压 × 电流");
+        if (VehicleProfile.showsBasicPackElectricalReadings()) {
+            row("Pack power (absolute)", "电池包功率（绝对值）", f(Math.abs(volts * amps) / 1000, 2, " kW"), "",
+                    "|Voltage × current| ÷ 1000", "|电压 × 电流| ÷ 1000");
+        } else {
+            row("Pack power", "电池包功率", f(volts * amps / 1000, 2, " kW"), "", "Voltage × current", "电压 × 电流");
+        }
         double hi = n(d, "cellMaxV"), lo = n(d, "cellMinV");
         row("Highest cell", "最高单体", f(hi * 1000, 0, " mV"), source("cellMaxV", "CellUMax"), "BMS's own maximum", "BMS 上报的最高单体电压");
         row("Lowest cell", "最低单体", f(lo * 1000, 0, " mV"), source("cellMinV", "CellUMin"), "BMS's own minimum", "BMS 上报的最低单体电压");
