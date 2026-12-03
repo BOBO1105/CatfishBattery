@@ -26,8 +26,8 @@ final class DisplayScale {
     /** Ignore tiny post-layout rounding jitter; refine only when real insets move targetDpi noticeably. */
     static final int RECREATE_DPI_THRESHOLD = 3;
 
-    /** Last observed system-bar insets for a given window size: { boundsW, boundsH, left, top, right, bottom }. */
-    private static volatile int[] cachedInsets;
+    /** Last actual content size, paired with the system measurement that needed correcting. */
+    private static volatile Snapshot cachedContent;
 
     private DisplayScale() { }
 
@@ -36,24 +36,40 @@ final class DisplayScale {
         final int usableW, usableH;
         final int systemDpi;
         final int targetDpi;
+        final int reportedUsableW, reportedUsableH;
 
         Snapshot(int boundsW, int boundsH, int usableW, int usableH, int systemDpi, int targetDpi) {
+            this(boundsW, boundsH, usableW, usableH, systemDpi, targetDpi, usableW, usableH);
+        }
+
+        private Snapshot(int boundsW, int boundsH, int usableW, int usableH, int systemDpi, int targetDpi,
+                         int reportedUsableW, int reportedUsableH) {
             this.boundsW = boundsW;
             this.boundsH = boundsH;
             this.usableW = usableW;
             this.usableH = usableH;
             this.systemDpi = systemDpi;
             this.targetDpi = targetDpi;
+            this.reportedUsableW = reportedUsableW;
+            this.reportedUsableH = reportedUsableH;
         }
 
-        boolean sameGeometry(Snapshot other) {
+        boolean sameReportedGeometry(Snapshot other) {
             if (other == null) return false;
             return boundsW == other.boundsW
                     && boundsH == other.boundsH
-                    && usableW == other.usableW
-                    && usableH == other.usableH
-                    && systemDpi == other.systemDpi
-                    && targetDpi == other.targetDpi;
+                    && reportedUsableW == other.reportedUsableW
+                    && reportedUsableH == other.reportedUsableH
+                    && systemDpi == other.systemDpi;
+        }
+
+        boolean needsRecreation(Snapshot other) {
+            return other != null && Math.abs(targetDpi - other.targetDpi) >= RECREATE_DPI_THRESHOLD;
+        }
+
+        Snapshot withContent(int width, int height) {
+            return new Snapshot(boundsW, boundsH, width, height, systemDpi, targetDensityDpi(width, height),
+                    reportedUsableW, reportedUsableH);
         }
     }
 
@@ -123,37 +139,43 @@ final class DisplayScale {
         } catch (RuntimeException ignored) {
             // Non-visual context or OEM quirk: DisplayMetrics fallback still yields usable dimensions.
         }
-        if (insetL == 0 && insetT == 0 && insetR == 0 && insetB == 0 && boundsW > 0 && boundsH > 0) {
-            int[] cached = cachedInsets;
-            if (cached != null && cached[0] == boundsW && cached[1] == boundsH) {
-                insetL = cached[2];
-                insetT = cached[3];
-                insetR = cached[4];
-                insetB = cached[5];
-            }
-        }
-        return resolve(boundsW, boundsH, insetL, insetT, insetR, insetB, fallbackW, fallbackH, systemDpi);
+        return resolveMeasured(boundsW, boundsH, insetL, insetT, insetR, insetB,
+                fallbackW, fallbackH, systemDpi);
+    }
+
+    /** Pure measurement resolver, including the last attached window's content correction. */
+    static Snapshot resolveMeasured(int boundsW, int boundsH, int insetL, int insetT, int insetR, int insetB,
+                                    int fallbackW, int fallbackH, int systemDpi) {
+        Snapshot reported = resolve(boundsW, boundsH, insetL, insetT, insetR, insetB,
+                fallbackW, fallbackH, systemDpi);
+        Snapshot cached = cachedContent;
+        // An attached window is authoritative, including a real zero-inset / full-bounds layout. Feeding that
+        // back through resolve() would mistake zero for "not known yet" and reapply the smaller fallback forever.
+        // Nonzero but incomplete OEM insets must not discard the correction either. Only reuse it while the
+        // reported geometry and system density still match, so real resizing / dock changes get measured afresh.
+        if (cached != null && cached.sameReportedGeometry(reported)) return cached;
+        cachedContent = null;
+        return reported;
     }
 
     /**
-     * Records actual post-attach system-bar insets for {@code boundsW x boundsH}. Returns {@code true} only when the
+     * Records actual post-attach content pixels. Returns {@code true} only when the
      * refined DPI differs from {@code current.targetDpi} by at least {@link #RECREATE_DPI_THRESHOLD}.
      */
     static boolean refineFromContent(Snapshot current, int width, int height) {
         if (current == null || width <= 0 || height <= 0
                 || width > current.boundsW || height > current.boundsH) return false;
-        return refineFromInsets(current, current.boundsW, current.boundsH,
-                0, 0, current.boundsW - width, current.boundsH - height);
+        Snapshot refined = current.withContent(width, height);
+        cachedContent = refined;
+        return current.needsRecreation(refined);
     }
 
     static boolean refineFromInsets(Snapshot current, int boundsW, int boundsH,
                                     int insetL, int insetT, int insetR, int insetB) {
-        if (current == null || boundsW <= 0 || boundsH <= 0) return false;
-        cachedInsets = new int[] { boundsW, boundsH, insetL, insetT, insetR, insetB };
-        Snapshot refined = resolve(boundsW, boundsH, insetL, insetT, insetR, insetB,
-                boundsW, boundsH, current.systemDpi);
-        return Math.abs(refined.targetDpi - current.targetDpi) >= RECREATE_DPI_THRESHOLD;
+        if (current == null || boundsW != current.boundsW || boundsH != current.boundsH
+                || insetL < 0 || insetT < 0 || insetR < 0 || insetB < 0) return false;
+        return refineFromContent(current, boundsW - insetL - insetR, boundsH - insetT - insetB);
     }
 
-    static void clearCacheForTest() { cachedInsets = null; }
+    static void clearCacheForTest() { cachedContent = null; }
 }

@@ -62,6 +62,63 @@ public class DisplayScaleTest {
         assertEquals(DisplayScale.MAX_DPI, DisplayScale.targetDensityDpi(20000, 12000));
     }
 
+    @Test public void android9FullContentCorrectionSurvivesReopening() {
+        // Android 9 DisplayMetrics excludes the dock while the OEM gives this Activity the full window.
+        // A real zero-inset measurement must not fall back to the smaller pre-attach DisplayMetrics again.
+        DisplayScale.Snapshot first = DisplayScale.resolveMeasured(1920, 1080, 0, 0, 0, 0, 1920, 968, 160);
+        assertEquals(115, first.targetDpi);
+        assertTrue(DisplayScale.refineFromContent(first, 1920, 1080));
+        for (int opening = 2; opening <= 5; opening++) {
+            DisplayScale.Snapshot reopened = DisplayScale.resolveMeasured(1920, 1080, 0, 0, 0, 0, 1920, 968, 160);
+            assertEquals("Opening " + opening + " must use the measured content", 120, reopened.targetDpi);
+            assertFalse("A stable window must stop recreating", DisplayScale.refineFromContent(reopened, 1920, 1080));
+        }
+    }
+
+    @Test public void reportedNonzeroInsetsCannotDiscardContentCorrection() {
+        // Some newer OEMs expose only part of their reserved bars through WindowMetrics.
+        DisplayScale.Snapshot first = DisplayScale.resolveMeasured(1920, 1080, 0, 0, 0, 80, 1920, 1000, 240);
+        assertTrue(DisplayScale.refineFromContent(first, 1920, 896));
+        DisplayScale.Snapshot recreated = DisplayScale.resolveMeasured(1920, 1080, 0, 0, 0, 80, 1920, 1000, 240);
+        assertEquals(107, recreated.targetDpi);
+        assertFalse(DisplayScale.refineFromContent(recreated, 1920, 896));
+    }
+
+    @Test public void changedWindowOrSystemDensityInvalidatesContentCorrection() {
+        DisplayScale.Snapshot first = DisplayScale.resolveMeasured(1920, 1080, 0, 0, 0, 0, 1920, 968, 160);
+        assertTrue(DisplayScale.refineFromContent(first, 1920, 1080));
+        // Same physical display, different usable area: do not carry a fullscreen correction into a docked window.
+        DisplayScale.Snapshot docked = DisplayScale.resolveMeasured(1920, 1080, 0, 0, 0, 0, 1920, 896, 160);
+        assertEquals(896, docked.usableH);
+        assertEquals(107, docked.targetDpi);
+        assertTrue(DisplayScale.refineFromContent(docked, 1920, 968));
+        DisplayScale.Snapshot density = DisplayScale.resolveMeasured(1920, 1080, 0, 0, 0, 0, 1920, 896, 240);
+        assertEquals(896, density.usableH);
+        assertTrue(DisplayScale.refineFromContent(density, 1920, 1080));
+        DisplayScale.Snapshot resized = DisplayScale.resolveMeasured(1280, 1080, 0, 0, 0, 0, 1280, 896, 240);
+        assertEquals(1280, resized.usableW);
+        assertEquals(896, resized.usableH);
+        assertEquals(80, resized.targetDpi);
+    }
+
+    @Test public void configurationJitterDoesNotRecreateAnUnchangedScale() {
+        DisplayScale.Snapshot first = DisplayScale.resolve(2560, 1600, 0, 96, 0, 160, 2560, 1440, 256);
+        DisplayScale.Snapshot bars = DisplayScale.resolve(2560, 1600, 0, 0, 0, 160, 2560, 1440, 256);
+        assertFalse(first.needsRecreation(bars));
+        DisplayScale.Snapshot rounding = DisplayScale.resolve(2560, 1600, 0, 96, 0, 170, 2560, 1430, 256);
+        assertFalse(first.needsRecreation(rounding));
+        DisplayScale.Snapshot smaller = DisplayScale.resolve(1920, 1080, 0, 72, 0, 112, 1920, 968, 160);
+        assertTrue(first.needsRecreation(smaller));
+    }
+
+    @Test public void invalidLayoutDoesNotPoisonTheLastMeasuredContent() {
+        DisplayScale.Snapshot first = DisplayScale.resolveMeasured(1920, 1080, 0, 0, 0, 0, 1920, 968, 160);
+        assertTrue(DisplayScale.refineFromContent(first, 1920, 896));
+        assertFalse(DisplayScale.refineFromContent(first, 0, 896));
+        assertFalse(DisplayScale.refineFromContent(first, 1920, 1081));
+        assertEquals(107, DisplayScale.resolveMeasured(1920, 1080, 0, 0, 0, 0, 1920, 968, 160).targetDpi);
+    }
+
     @Test public void android9ContentRefinesConsumedOemInsets() {
         // P145 reports 1920x968 before attach, but the actual area excludes another 72 px status bar.
         DisplayScale.Snapshot before = DisplayScale.resolve(1920, 1080, 0, 0, 0, 0, 1920, 968, 160);

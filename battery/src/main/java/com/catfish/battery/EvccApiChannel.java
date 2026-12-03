@@ -268,6 +268,39 @@ final class EvccApiChannel {
         return new PropertySelector(null, name, Source.APVP, 0, null);
     }
 
+    // E22H (Geome Xingyuan): pure EVCC CAPI route, strictly scoped to Source.CAPI area 0.
+    private static final PropertySelector E22H_CLIMATE_SEL = new PropertySelector(null, "e22h.climateW", Source.CAPI, 0, null);
+    private static final PropertySelector E22H_DRIVE_SEL = new PropertySelector(null, "e22h.driveW", Source.CAPI, 0, null);
+    private static final PropertySelector E22H_OTHER_SEL = new PropertySelector(null, "e22h.otherW", Source.CAPI, 0, null);
+    private static final List<PropertySelector> E22H_SELECTORS = e22hSelectors();
+    private static final Map<Integer, List<PropertySelector>> E22H_BY_KEY = e22hByKey();
+
+    private static List<PropertySelector> e22hSelectors() {
+        List<PropertySelector> out = new ArrayList<>(E22hCapiSignals.SPECS.size() + 16);
+        for (E22hCapiSignals.Spec s : E22hCapiSignals.SPECS) {
+            out.add(s.selector);
+            if (s.fallbackSelector != null) out.add(s.fallbackSelector);
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    private static Map<Integer, List<PropertySelector>> e22hByKey() {
+        Map<Integer, List<PropertySelector>> byKey = new HashMap<>();
+        // Primary selectors first so live zone 0x08000000 readings always outrank area 0 fallbacks.
+        for (E22hCapiSignals.Spec s : E22hCapiSignals.SPECS) {
+            if (s.encoding == E22hCapiSignals.Encoding.ENERGY_DISPLAY_7B) continue;
+            byKey.computeIfAbsent(s.key, k -> new ArrayList<>()).add(s.selector);
+        }
+        for (E22hCapiSignals.Spec s : E22hCapiSignals.SPECS) {
+            if (s.encoding == E22hCapiSignals.Encoding.ENERGY_DISPLAY_7B || s.fallbackSelector == null) continue;
+            byKey.computeIfAbsent(s.key, k -> new ArrayList<>()).add(s.fallbackSelector);
+        }
+        byKey.put(CapiHybridSignals.CLIMATE_POWER_W, Collections.singletonList(E22H_CLIMATE_SEL));
+        byKey.put(E22hCapiSignals.DRIVE_POWER_W, Collections.singletonList(E22H_DRIVE_SEL));
+        byKey.put(E22hCapiSignals.OTHER_POWER_W, Collections.singletonList(E22H_OTHER_SEL));
+        return Collections.unmodifiableMap(byKey);
+    }
+
     private static Map<Integer, List<PropertySelector>> dx11ByKey() {
         Map<Integer, List<PropertySelector>> byKey = new HashMap<>();
         for (Map.Entry<PropertySelector, Integer> e : DX11_KEYS.entrySet()) {
@@ -562,6 +595,7 @@ final class EvccApiChannel {
     private static final Map<PropertySelector, Reading> BY_SELECTOR = new ConcurrentHashMap<>();
     private static final Map<Integer, PropDiag> DIAG_BY_KEY = new ConcurrentHashMap<>();
     private static final Map<String, SourceState> SOURCE_STATES = new ConcurrentHashMap<>();
+    private static final Set<Integer> E22H_LOGGED_PROPS = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static final Map<Integer, VehicleBatteryReader.CellSample> CELLS = new ConcurrentHashMap<>();
     private static final Map<Integer, Integer> CELL_TEMPS = new ConcurrentHashMap<>();
     private static final ApvpBatteryStream.TempMux TEMP_MUX = new ApvpBatteryStream.TempMux();
@@ -795,6 +829,10 @@ final class EvccApiChannel {
                 return value != null && value.value >= lo && value.value <= hi ? value : null;
             }
             List<PropertySelector> selectors = DX11_BY_KEY.get(key);
+            return selectors == null ? null : findReading(selectors, lo, hi);
+        }
+        if (VehicleProfile.usesE22hCapiSignals()) {
+            List<PropertySelector> selectors = E22H_BY_KEY.get(key);
             return selectors == null ? null : findReading(selectors, lo, hi);
         }
         if (!VehicleProfile.usesE245Protocols()) return null;
@@ -1195,6 +1233,9 @@ final class EvccApiChannel {
             else if (target != null) selectors.add(target.selector);
             return selectors;
         }
+        if (VehicleProfile.usesE22hCapiSignals()) {
+            return E22H_SELECTORS;
+        }
         if (!VehicleProfile.usesE245Protocols()) return Collections.emptyList();
         if (VehicleProfile.readsCapiHybridTelemetry()) {
             List<PropertySelector> out = new ArrayList<>();
@@ -1433,7 +1474,8 @@ final class EvccApiChannel {
             prev = SOURCE_STATES.put(ss.source, ss);
             retryModel = Source.VHAL.equals(ss.source) && modelSourceChanged(prev, ss);
         }
-        boolean scopedReset = (VehicleProfile.usesLynk08Signals() || VehicleProfile.readsCapiHybridTelemetry()) && prev != null
+        boolean scopedReset = (VehicleProfile.usesLynk08Signals() || VehicleProfile.readsCapiHybridTelemetry()
+                || VehicleProfile.usesE22hCapiSignals()) && prev != null
                 && (!Status.AVAILABLE.equals(ss.state) || prev.sourceGeneration != ss.sourceGeneration);
         if (Status.UNAVAILABLE.equals(ss.state) || scopedReset) invalidateSourceValues(ss.source);
         if (Status.AVAILABLE.equals(ss.state)) {
@@ -1549,6 +1591,7 @@ final class EvccApiChannel {
         BY_SELECTOR.clear();
         DIAG_BY_KEY.clear();
         SOURCE_STATES.clear();
+        E22H_LOGGED_PROPS.clear();
         CELLS.clear();
         CELL_TEMPS.clear();
         synchronized (TEMP_MUX) { TEMP_MUX.reset(); }
@@ -1578,6 +1621,10 @@ final class EvccApiChannel {
         if (rec == null) return;
         if (VehicleProfile.usesLynk08Signals()) {
             acceptDx11Record(rec, now);
+            return;
+        }
+        if (VehicleProfile.usesE22hCapiSignals()) {
+            acceptE22hRecord(rec, now);
             return;
         }
         if (!VehicleProfile.usesE245Protocols()) return;
@@ -1776,6 +1823,105 @@ final class EvccApiChannel {
         if (key == Lynk08Vhal.CAPACITY_WH) VehicleProfile.observeNominalWh(value);
     }
 
+    /** Accepts strictly Source.CAPI area 0 records for E22H (Geome Xingyuan), decoding CarService scalars & raw byte[]. */
+    private static void acceptE22hRecord(PropertyRecord rec, long now) {
+        PropertyDescriptor d = rec.descriptor;
+        PropertySelector requested = rec.requestedSelector;
+        if (!rec.resolvedSource.isEmpty() && !Source.CAPI.equals(rec.resolvedSource)) return;
+        if (d != null && !Source.CAPI.equals(d.source)) return;
+        if (requested != null && !Source.CAPI.equals(requested.source)) return;
+
+        Long propId = requested != null && requested.id != null ? requested.id
+                : (d != null ? Long.valueOf(d.canonicalId & 0xFFFF_FFFFL) : null);
+        if (propId == null) return;
+        E22hCapiSignals.Spec spec = E22hCapiSignals.byPropId(propId);
+        if (spec == null) return;
+        if (d != null && (d.canonicalId & 0xFFFF_FFFFL) != (spec.propId & 0xFFFF_FFFFL)) return;
+        int recArea = d != null ? d.areaId : (requested != null && requested.areaId != null ? requested.areaId : -1);
+        if (requested != null && requested.areaId != null && d != null && requested.areaId != d.areaId) return;
+        PropertySelector target;
+        if (recArea == spec.areaId) {
+            target = spec.selector;
+        } else if (spec.fallbackSelector != null && recArea == E22hCapiSignals.AREA_GLOBAL) {
+            target = spec.fallbackSelector;
+        } else {
+            return;
+        }
+        if (staleDx11Source(Source.CAPI, d)) return;
+
+        String propName = E22hCapiSignals.displayName(spec, d == null ? "" : d.name);
+        if (!EvccApiProtocol.isUsable(rec)) {
+            BY_SELECTOR.remove(target);
+            if (spec.encoding == E22hCapiSignals.Encoding.ENERGY_DISPLAY_7B) {
+                BY_SELECTOR.remove(E22H_CLIMATE_SEL);
+                BY_SELECTOR.remove(E22H_DRIVE_SEL);
+                BY_SELECTOR.remove(E22H_OTHER_SEL);
+            }
+            if (target == spec.selector || !BY_SELECTOR.containsKey(spec.selector)) {
+                String st = rec.value != null && !Status.AVAILABLE.equals(rec.value.status) ? rec.value.status : rec.status;
+                DIAG_BY_KEY.put(spec.key, new PropDiag(st, Source.CAPI, propName, rec.message));
+            }
+            return;
+        }
+
+        String dataType = d == null ? "" : d.dataType;
+        noteSourceLive(Source.CAPI, d == null ? 0L : d.sourceGeneration, now);
+
+        if (spec.encoding == E22hCapiSignals.Encoding.ENERGY_DISPLAY_7B) {
+            E22hCapiSignals.EnergyDisplay disp = E22hCapiSignals.decodeEnergyDisplay(rec.value, dataType);
+            if (E22H_LOGGED_PROPS.add(spec.propId)) {
+                Log.i(TAG, "E22H CAPI 0x" + Integer.toHexString(spec.propId) + " area=0x" + Integer.toHexString(spec.areaId)
+                        + " (" + propName + ") dt=" + dataType
+                        + " vt=" + rec.value.type + " raw=" + rec.value.rawValue + " str=" + rec.value.stringValue
+                        + " -> " + (disp == null ? "null" : ("drv=" + disp.driveW + "W ac=" + disp.climateW + "W oth=" + disp.otherW + "W")));
+            }
+            if (disp == null) {
+                BY_SELECTOR.remove(E22H_CLIMATE_SEL);
+                BY_SELECTOR.remove(E22H_DRIVE_SEL);
+                BY_SELECTOR.remove(E22H_OTHER_SEL);
+                DIAG_BY_KEY.put(CapiHybridSignals.CLIMATE_POWER_W, new PropDiag(Status.UNSUPPORTED, Source.CAPI, propName, "Invalid byte payload"));
+                return;
+            }
+            if (Double.isFinite(disp.climateW)) {
+                BY_SELECTOR.put(E22H_CLIMATE_SEL, new Reading(disp.climateW, Source.CAPI, propName, now));
+                DIAG_BY_KEY.put(CapiHybridSignals.CLIMATE_POWER_W, new PropDiag(Status.AVAILABLE, Source.CAPI, propName, ""));
+            } else {
+                BY_SELECTOR.remove(E22H_CLIMATE_SEL);
+            }
+            if (Double.isFinite(disp.driveW)) {
+                BY_SELECTOR.put(E22H_DRIVE_SEL, new Reading(disp.driveW, Source.CAPI, propName, now));
+            } else {
+                BY_SELECTOR.remove(E22H_DRIVE_SEL);
+            }
+            if (Double.isFinite(disp.otherW)) {
+                BY_SELECTOR.put(E22H_OTHER_SEL, new Reading(disp.otherW, Source.CAPI, propName, now));
+            } else {
+                BY_SELECTOR.remove(E22H_OTHER_SEL);
+            }
+            lastDataAtMs = now;
+            return;
+        }
+
+        double value = E22hCapiSignals.decodeScalar(spec, rec.value, dataType);
+        if (E22H_LOGGED_PROPS.add(spec.propId ^ (recArea == 0 ? 0 : 1))) {
+            Log.i(TAG, "E22H CAPI 0x" + Integer.toHexString(spec.propId) + " area=0x" + Integer.toHexString(recArea)
+                    + " (" + propName + ") dt=" + dataType
+                    + " vt=" + rec.value.type + " d=" + rec.value.doubleValue + " l=" + rec.value.longValue
+                    + " b=" + rec.value.booleanValue + " raw=" + rec.value.rawValue + " str=" + rec.value.stringValue
+                    + " -> " + value);
+        }
+        if (!Double.isFinite(value)) {
+            BY_SELECTOR.remove(target);
+            if (target == spec.selector || !BY_SELECTOR.containsKey(spec.selector)) {
+                DIAG_BY_KEY.put(spec.key, new PropDiag(Status.UNSUPPORTED, Source.CAPI, propName, "Invalid E22H CAPI value"));
+            }
+            return;
+        }
+        BY_SELECTOR.put(target, new Reading(value, Source.CAPI, propName, now));
+        DIAG_BY_KEY.put(spec.key, new PropDiag(Status.AVAILABLE, Source.CAPI, propName, ""));
+        lastDataAtMs = now;
+    }
+
     private static PropertySelector findDx11ApvpSelector(PropertyDescriptor d) {
         PropertySelector exact = apvp(d.name);
         if (DX11_KEYS.containsKey(exact)) return exact;
@@ -1872,6 +2018,7 @@ final class EvccApiChannel {
                 return I18n.t("Built-in channels") + (a ? " · CarPropertyManager · APVP" : " · CarPropertyManager");
             }
             if (a) return I18n.t("Built-in channels") + " · APVP";
+            if (VehicleProfile.usesE22hCapiSignals()) return I18n.t("Built-in channels") + " · " + I18n.t("Requires EVCC Open API");
             return I18n.t("Built-in channels") + " · " + I18n.t("Waiting for car");
         }
         String st = I18n.t(stateLabel(state));
@@ -1931,6 +2078,30 @@ final class EvccApiChannel {
     private static List<PropertyRow> buildPropertyRows(VehicleBatteryReader r, PackEnergy.Reading bms, long now) {
         List<PropertyRow> out = new ArrayList<>();
         boolean evcc = mode == Mode.EVCC;
+        if (VehicleProfile.usesE22hCapiSignals()) {
+            out.add(signalRow("Vehicle", "Gear", CarSignals.Q.GEAR, CarSignals.CURRENT_GEAR, v -> gearText((int) Math.round(v)), evcc));
+            out.add(signalRow("Vehicle", "Speed", CarSignals.Q.SPEED, CarSignals.PERF_VEHICLE_SPEED, v -> UiFormat.fixed(v, 1, " km/h"), evcc));
+            out.add(signalRow("Vehicle", "Odometer", CarSignals.Q.ODOMETER, CarSignals.PERF_ODOMETER,
+                    v -> UiFormat.fixed(v, Math.abs(v - Math.rint(v)) > 1e-6 ? 1 : 0, " km"), evcc));
+            out.add(signalRow("Charge level", "Car SOC", CarSignals.Q.SOC_DISPLAY, CarSignals.TYPE_EV_BATTERY_PERCENTAGE,
+                    v -> UiFormat.fixed(v, 1, " %"), evcc));
+            out.add(scalarRow("Battery pack", "Pack voltage", r, VehicleBatteryReader.BATT_VOLTAGE_V, 50, 1000, "", v -> UiFormat.fixed(v, 1, " V"), evcc));
+            out.add(scalarRow("Battery pack", "Pack current", r, VehicleBatteryReader.BATT_CURRENT_A, -600, 600, "", v -> UiFormat.fixed(v, 1, " A"), evcc));
+            out.add(scalarRow("Battery pack", "Pack temp avg", r, VehicleBatteryReader.HV_TEMP_AVG_C, -40, 120, "", v -> UiFormat.fixed(v, 1, " °C"), evcc));
+            out.add(rangeRow(r, evcc));
+            out.add(signalRow("Range", "Range display mode", CarSignals.Q.RANGE_MODE, ApvpBatteryStream.RANGE_MODE,
+                    v -> v == 1 ? I18n.t("Rated") : v == 2 ? I18n.t("Dynamic") : UiFormat.MISSING, evcc));
+            out.add(scalarRow("DC-DC and 12 V", "DC-DC", r, VehicleBatteryReader.DCDC_ACTIVE, 0, 1, "", v -> I18n.t(v != 0 ? "On" : "Off"), evcc));
+            out.add(scalarRow("DC-DC and 12 V", "12 V voltage", r, VehicleBatteryReader.LV_BATTERY_V, 6, 20, "", v -> UiFormat.fixed(v, 1, " V"), evcc));
+            out.add(scalarRow("Charging", "AC charge power", r, E22hCapiSignals.AC_CHARGE_KW, 0, 25, "", v -> UiFormat.fixed(v, 1, " kW"), evcc));
+            out.add(scalarRow("Charging", "AC charger voltage", r, 308282952, 0, 1000, "", v -> UiFormat.fixed(v, 1, " V"), evcc));
+            out.add(scalarRow("Charging", "AC charger current", r, 308282950, 0, 200, "", v -> UiFormat.fixed(v, 1, " A"), evcc));
+            out.add(scalarRow("Charging", "Charge ETA", r, 306185647, 0, 1440, "", UiFormat::duration, evcc));
+            out.add(scalarRow("Charging", "DC charge power", r, VehicleBatteryReader.DC_CHARGE_KW, 0, 400, "", v -> UiFormat.fixed(v, 1, " kW"), evcc));
+            out.add(scalarRow("Trip & environment", "Car avg electric use", r, E22hCapiSignals.TRIP_AVG_ELC, -20, 100, "", v -> UiFormat.fixed(v, 1, " kWh/100km"), evcc));
+            out.add(scalarRow("Loads", "Climate power signal", r, CapiHybridSignals.CLIMATE_POWER_W, 0, 25500, "", v -> UiFormat.fixed(v, 0, " W"), evcc));
+            return out;
+        }
         // Vehicle
         out.add(signalRow("Vehicle", "Gear", CarSignals.Q.GEAR, CarSignals.CURRENT_GEAR, v -> gearText((int) Math.round(v)), evcc));
         out.add(signalRow("Vehicle", "Speed", CarSignals.Q.SPEED, CarSignals.PERF_VEHICLE_SPEED, v -> UiFormat.fixed(v, 1, " km/h"), evcc));

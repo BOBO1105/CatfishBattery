@@ -829,9 +829,11 @@ final class SettingsPage extends FrameLayout {
 
         // the pack is read from the BMS, not chosen: cells (cell struct), Ah (HvBattCap), energy = cells x Ah x 3.2 V
         String summary = VehicleProfile.packSummary();
-        prow(vehicle, "Battery pack", VehicleProfile.reportsPackCapacity() ? "Available pack measurements from the vehicle"
-                : "Reported by the BMS; nominal energy = cells × Ah × nominal cell voltage (3.2 V LFP, 3.65 V NMC)",
-                readOnly(summary.isEmpty() ? I18n.t("waiting for the BMS") : summary));
+        if (!VehicleProfile.bmsDetailNotReported() || VehicleProfile.reportsPackCapacity() || !summary.isEmpty()) {
+            prow(vehicle, "Battery pack", VehicleProfile.reportsPackCapacity() ? "Available pack measurements from the vehicle"
+                    : "Reported by the BMS; nominal energy = cells × Ah × nominal cell voltage (3.2 V LFP, 3.65 V NMC)",
+                    readOnly(summary.isEmpty() ? I18n.t("waiting for the BMS") : summary));
+        }
         // the BMS's own usable window (CAN 0x286 + 0x298) and SOH (0x293): ageing, reserve and temperature included
         PackEnergy.Reading bms = PackEnergy.latest();
         int usable = VehicleProfile.usableWh();
@@ -878,7 +880,9 @@ final class SettingsPage extends FrameLayout {
 
     private void buildConnection() {
         connection.removeAllViews();
-        connection.addView(h3("Data connection", VehicleProfile.supportsCanOdometerOverride()
+        connection.addView(h3("Data connection", VehicleProfile.usesE22hCapiSignals()
+                ? "This model reads telemetry via EVCC Open API (CAPI). Keep EVCC Open API mode enabled and authorized."
+                : VehicleProfile.supportsCanOdometerOverride()
                 ? "EVCC can fall back to supported built-in signals. Odometer prefers EVCC CAN (0.1 km) and falls back to VHAL."
                 : "Choose built-in vehicle channels or EVCC Open API. In EVCC mode, any property EVCC cannot provide falls back to the built-in channels automatically."));
         String[] modeLabels = { "EVCC Open API (auto fallback)", "Built-in channels" };
@@ -959,9 +963,11 @@ final class SettingsPage extends FrameLayout {
         ChargingUi.set(summaries[S_CONNECTION], EvccApiChannel.summaryLine());
         connectionStatusBox.removeAllViews();
         connectionStatusBox.addView(evccStatusCard(snap), ChargingUi.fillWidth());
-        LinearLayout.LayoutParams nativeLp = ChargingUi.fillWidth();
-        nativeLp.topMargin = ui.dp(16);
-        connectionStatusBox.addView(nativeStatusCard(snap), nativeLp);
+        if (VehicleProfile.hasNativeGrpcStreams() || VehicleProfile.hasNativeCanStream() || VehicleProfile.hasNativeCarPropertyReadings()) {
+            LinearLayout.LayoutParams nativeLp = ChargingUi.fillWidth();
+            nativeLp.topMargin = ui.dp(16);
+            connectionStatusBox.addView(nativeStatusCard(snap), nativeLp);
+        }
         LinearLayout.LayoutParams propsLp = ChargingUi.fillWidth();
         propsLp.topMargin = ui.dp(16);
         connectionStatusBox.addView(propertyStatusCard(snap), propsLp);

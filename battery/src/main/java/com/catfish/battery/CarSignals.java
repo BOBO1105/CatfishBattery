@@ -117,6 +117,7 @@ final class CarSignals {
     /** The first source with a value, or NONE. In EVCC Open API mode, tries EVCC first and falls back per property. */
     static Value get(Q q) {
         if (VehicleProfile.usesLynk08Signals()) return lynk08(q);
+        if (VehicleProfile.usesE22hCapiSignals()) return e22h(q);
         if (!VehicleProfile.usesE245Protocols()) return Value.NONE;
         if (q == Q.GEAR) return gear();
         if (EvccApiChannel.useEvcc()) {
@@ -189,6 +190,37 @@ final class CarSignals {
             }
             default:
                 // DX11 reports combined fuel + electric RANGE_REMAINING and a placeholder EV_BATTERY_LEVEL.
+                return Value.NONE;
+        }
+    }
+
+    /**
+     * E22H (Geome Xingyuan, Android 9 ECARX E02) over EVCC Open API CAPI:
+     * - PERF_ODOMETER (0x287000a3) is native 0.1 km (no flooring needed).
+     * - PERF_VEHICLE_SPEED (0x28700240) is already km/h (CarService sentinel 0xB3FA = 8191 * 0.05625 * 100 / 100.0).
+     * - RANGE_REMAINING follows INFO_ID_MMI_ODOMETERREQ (0 = rated, 1 = dynamic).
+     */
+    private static Value e22h(Q q) {
+        if (!EvccApiChannel.useEvcc()) return Value.NONE;
+        switch (q) {
+            case SOC_DISPLAY:
+                return evccValue(EvccApiChannel.reading(TYPE_EV_BATTERY_PERCENTAGE, 0, 100), 1, false);
+            case GEAR: {
+                Value gear = evccValue(EvccApiChannel.reading(CURRENT_GEAR, 1, 8), 1, false);
+                return gear.known() && plausibleGear(gear.v, value(Q.SPEED)) ? gear : Value.NONE;
+            }
+            case SPEED:
+                return evccValue(EvccApiChannel.reading(PERF_VEHICLE_SPEED, 0, 300), 1, false);
+            case ODOMETER:
+                return evccValue(EvccApiChannel.reading(PERF_ODOMETER, 0, 2_000_000), 1, false);
+            case RANGE_MODE:
+                return evccValue(EvccApiChannel.reading(ApvpBatteryStream.RANGE_MODE, 1, 2), 1, false);
+            case RANGE_RATED: {
+                Value mode = evccValue(EvccApiChannel.reading(ApvpBatteryStream.RANGE_MODE, 1, 2), 1, false);
+                if (!mode.known() || mode.v != VehicleProfile.RANGE_RATED) return Value.NONE;
+                return evccValue(EvccApiChannel.reading(VehicleBatteryReader.RANGE_KM, 0, 1500), 1, false);
+            }
+            default:
                 return Value.NONE;
         }
     }
