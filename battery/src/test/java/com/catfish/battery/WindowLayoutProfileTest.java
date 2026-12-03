@@ -38,7 +38,7 @@ public class WindowLayoutProfileTest {
         assertEquals(1, WindowLayoutProfile.columns(50, 104, 8, 10));
     }
 
-    @Test public void compactSchematicSharesTheSameDrawingAndHitTestTransform() {
+    @Test public void legacySchematicSharesTheSameDrawingAndHitTestTransform() {
         for (int width : new int[] { 400, 900, 1320, 1440 }) {
             int height = WindowLayoutProfile.schematicHeight(width);
             SchematicGeometry.Fit fit = SchematicGeometry.fit(width, height);

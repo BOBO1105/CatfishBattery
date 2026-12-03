@@ -45,6 +45,8 @@ final class FlowOverlayView extends View {
 
     private UiPalette palette;
     private final boolean compact;
+    private int portraitSensors;
+    private PortraitSchematicLayout portraitLayout;
     private boolean allowMotion;
     private boolean running, reverseHv, v2l;
     private int routes;
@@ -53,9 +55,14 @@ final class FlowOverlayView extends View {
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
+        rebuildGeometry(w,h);
+    }
+
+    private void rebuildGeometry(int w,int h) {
         SchematicGeometry.Fit fit = SchematicGeometry.fit(w, h);
+        if (compact) portraitLayout=PortraitSchematicLayout.fit(w,h,VehicleProfile.showsPackSchematic(),portraitSensors,0);
         for (int route = 0; route < ROUTE_COUNT; route++) {
-            float[] p = compact ? PortraitSchematicLayout.route(route) : FlowGeometry.points(route, fit);
+            float[] p = compact ? portraitLayout.route(route) : FlowGeometry.points(route, fit);
             paths[route] = p;
             lengths[route] = FlowGeometry.length(p);
             wires[route].rewind();
@@ -112,6 +119,10 @@ final class FlowOverlayView extends View {
     }
 
     void setData(JSONObject batteryData) {
+        if (compact) {
+            int sensors=CellsModel.sensorCount(batteryData != null && Boolean.TRUE.equals(batteryData.opt("streamConnected")) ? batteryData : null);
+            if (sensors!=portraitSensors) { portraitSensors=sensors;rebuildGeometry(getWidth(),getHeight()); }
+        }
         int active = 0;
         boolean reverse = false;
         int inlet = SchematicReadings.inlet(batteryData);
@@ -212,7 +223,7 @@ final class FlowOverlayView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         if (!running || routes == 0) return;
-        float scale = compact ? PortraitSchematicLayout.scale(getWidth()) : FlowGeometry.scale(getWidth(), getHeight());
+        float scale = compact ? (portraitLayout==null?0:portraitLayout.scale) : FlowGeometry.scale(getWidth(), getHeight());
         if (scale <= 0) return;
 
         boolean moving = animator.isStarted();

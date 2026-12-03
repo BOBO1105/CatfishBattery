@@ -1,15 +1,13 @@
 package com.catfish.battery;
 
-/** Portrait camera and peripheral slots. Original pack points/geometry remain unchanged. */
+/** One-screen portrait viewport. Text/cards keep their width scale; the original pack camera takes remaining height. */
 final class PortraitSchematicLayout {
     static final float WIDTH = 760;
-    static final Transform PACK = new Transform(1.1f, -130, 90);
-    static final Transform RANGE = slot(884, 8, 394, 18, 646, 350);
-    static final Transform LOADS = slot(884, 148, 394, 392, 646, 350);
-    static final Transform CONVERTER = slot(574, 352, 282, 18, 842, 350);
-    static final Transform LOW_VOLTAGE = slot(884, 352, 394, 392, 842, 350);
-    static final float SENSOR_TOP = 998;
-    static final int SENSOR_COLUMNS = 4;
+    final float scale, height, packBottom, captionY, cardsTop, sensorTop, metricRow = 56;
+    final int sensorColumns, sensorRows, metricRows;
+    final boolean verified;
+    final Transform pack, range;
+    final Box loads, converter, lowVoltage;
 
     static final class Transform {
         final float scale, x, y;
@@ -20,28 +18,76 @@ final class PortraitSchematicLayout {
         float sourceY(float output) { return (output - y) / scale; }
     }
 
-    private static Transform slot(float left, float top, float width, float x, float y, float targetWidth) {
-        float scale = targetWidth / width;
-        return new Transform(scale, x - left * scale, y - top * scale);
+    static final class Box {
+        final float left, top, right, bottom;
+        Box(float left,float top,float right,float bottom) { this.left=left;this.top=top;this.right=right;this.bottom=bottom; }
+        float[] coordinates() { return new float[]{left,top,right,bottom}; }
     }
 
-    static float scale(int pixels) { return Math.max(0, pixels) / WIDTH; }
-    static int height(int width, boolean verified, int sensors, int metrics) {
-        float bottom = verified ? (sensors > 0 ? SENSOR_TOP + 34 + WindowLayoutProfile.rows(sensors, SENSOR_COLUMNS) * 62 : 980)
-                : 636 + Math.max(1, WindowLayoutProfile.rows(metrics, 2)) * 92;
-        return Math.round((bottom + 18) * scale(width));
+    private PortraitSchematicLayout(int width, int pixelsHigh, boolean verified, int sensors, int metrics) {
+        this.verified=verified;
+        scale=Math.max(1,width)/WIDTH;
+        height=Math.max(1,pixelsHigh)/scale;
+        sensorColumns=Math.max(1,Math.min(14,sensors));
+        sensorRows=WindowLayoutProfile.rows(sensors,sensorColumns);
+        metricRows=Math.max(1,WindowLayoutProfile.rows(metrics,2));
+        float sensorHeight=sensors>0 ? 18+sensorRows*42 : 0;
+        float footer=verified ? 204+(sensors>0?8+sensorHeight:0) : metricRows*metricRow;
+        float captionHeight=verified ? 28 : 49;
+        float packRoom=Math.max(40,height-116-captionHeight-footer-12);
+        float camera=Math.min(1.1f,packRoom/410f);
+        pack=new Transform(camera,(WIDTH-650*camera)/2-140*camera,116-40*camera);
+        packBottom=pack.y(450);
+        captionY=packBottom+20;
+        cardsTop=packBottom+captionHeight;
+        range=slot(884,8,394,18,cardsTop,350);
+        loads=new Box(392,cardsTop,742,cardsTop+118);
+        converter=new Box(18,cardsTop+126,368,cardsTop+204);
+        lowVoltage=new Box(392,cardsTop+126,742,cardsTop+204);
+        sensorTop=cardsTop+212;
     }
 
-    /** Original pack ports mapped by the same camera used to draw the pack and hit-test it. */
-    static float[] route(int route) {
-        return switch (route) {
-            case FlowGeometry.HV -> new float[]{PACK.x(764),PACK.y(192),750,PACK.y(192),750,682,742,682};
-            case FlowGeometry.DC -> new float[]{PACK.x(430),PACK.y(392),PACK.x(430),540,280,580,280,616,6,616,6,880,18,880};
-            case FlowGeometry.LV -> new float[]{368,886,392,886};
-            case FlowGeometry.CHARGER -> new float[]{368,804,380,804,380,736,392,736};
-            default -> throw new IllegalArgumentException("Unknown route " + route);
+    static PortraitSchematicLayout fit(int width,int height,boolean verified,int sensors,int metrics) {
+        return new PortraitSchematicLayout(width,height,verified,sensors,metrics);
+    }
+
+    private static Transform slot(float left,float top,float width,float x,float y,float targetWidth) {
+        float scale=targetWidth/width;
+        return new Transform(scale,x-left*scale,y-top*scale);
+    }
+
+    Box metric(int index) {
+        float x=18+(index%2)*374,y=cardsTop+(index/2)*metricRow;
+        return new Box(x,y,x+350,y+50);
+    }
+
+    Box sensor(int index) {
+        float gap=5,width=(724-gap*(sensorColumns-1))/sensorColumns;
+        float x=18+(index%sensorColumns)*(width+gap),y=sensorTop+18+(index/sensorColumns)*42;
+        return new Box(x,y,x+width,y+36);
+    }
+
+    /** Both drawing and animation use these endpoints; original pack ports are unchanged. */
+    float[] route(int route) {
+        float px=pack.x(430),py=pack.y(392),turn=Math.min(260,px-48);
+        return switch(route) {
+            case FlowGeometry.HV -> new float[]{pack.x(764),pack.y(192),750,pack.y(192),750,loads.top+34,742,loads.top+34};
+            case FlowGeometry.DC -> new float[]{px,py,px,py+12,turn,packBottom+8,6,packBottom+8,6,converter.top+38,18,converter.top+38};
+            case FlowGeometry.LV -> new float[]{converter.right,converter.top+40,lowVoltage.left,lowVoltage.top+40};
+            case FlowGeometry.CHARGER -> new float[]{742,loads.top+96,750,loads.top+96,750,loads.top+74,742,loads.top+74};
+            default -> throw new IllegalArgumentException("Unknown route "+route);
         };
     }
 
-    private PortraitSchematicLayout() { }
+    float[][] contentBounds(int sensors,int metrics) {
+        java.util.ArrayList<float[]> bounds=new java.util.ArrayList<>();
+        bounds.add(new float[]{18,10,742,113});
+        bounds.add(new float[]{pack.x(140),pack.y(40),pack.x(790),pack.y(450)});
+        if(verified) {
+            bounds.add(new float[]{18,cardsTop,368,cardsTop+118});
+            bounds.add(loads.coordinates());bounds.add(converter.coordinates());bounds.add(lowVoltage.coordinates());
+            for(int i=0;i<sensors;i++) bounds.add(sensor(i).coordinates());
+        } else for(int i=0;i<metrics;i++) bounds.add(metric(i).coordinates());
+        return bounds.toArray(new float[0][]);
+    }
 }

@@ -32,6 +32,7 @@ final class CellsView extends View {
     private final DashPathEffect dash;
     private final RectF r = new RectF(), r2 = new RectF(), tileBox = new RectF(), inset = new RectF();
     private CellsModel model;
+    private PortraitCellsLayout compactLayout;
     private List<CellsModel.Module> compactModules = java.util.Collections.emptyList();
     private final CellMotion motion = new CellMotion(VehicleProfile.MAX_CELLS, ValueAnimator.areAnimatorsEnabled(), true);
     private final float[] lifts = new float[VehicleProfile.MAX_CELLS];
@@ -75,7 +76,7 @@ final class CellsView extends View {
             }
         }
         motion.retarget(lifts, liftColors, dangers, hot, SystemClock.uptimeMillis());
-        if (compact) requestLayout();
+        if (compact) rebuildCompactLayout();
         invalidate();
     }
 
@@ -142,82 +143,59 @@ final class CellsView extends View {
         if (motion.moving() || motion.hovering()) postInvalidateOnAnimation();
     }
 
-    int contentHeight(int width) {
-        if (!compact || model == null) return s.px(220);
-        int total = model.modules.isEmpty() ? s.px(160) : 0;
-        int columns = moduleColumns(width), blockWidth = (width - s.px(18) * (columns - 1)) / columns;
-        for (int i = 0; i < compactModules.size(); i += columns) total += moduleRowHeight(i, columns, blockWidth) + s.px(18);
-        int sensorColumns = WindowLayoutProfile.columns(width, s.px(150), s.px(8), 6);
-        total += s.px(72) + Math.max(1, WindowLayoutProfile.rows(model.sensors.size(), sensorColumns)) * s.px(84);
-        return Math.max(s.px(220), total);
+    @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) {
+        super.onSizeChanged(w,h,oldw,oldh);
+        if(compact) rebuildCompactLayout();
     }
 
-    private int moduleColumns(int width) {
-        return WindowLayoutProfile.columns(width, s.px(620), s.px(18), 2);
+    private void rebuildCompactLayout() {
+        compactLayout=new PortraitCellsLayout(getWidth(),getHeight(),getResources().getDisplayMetrics().density,
+                compactModules.size(),model==null?0:model.sensors.size());
     }
 
-    private int moduleRowHeight(int start, int columns, int width) {
-        int height = 0;
-        for (int i = start; i < Math.min(start + columns, compactModules.size()); i++)
-            height = Math.max(height, moduleHeight(width, compactModules.get(i).tiles.size()));
-        return height;
-    }
-
-    private int moduleHeight(int width, int count) {
-        int cols = WindowLayoutProfile.columns(width - s.px(36), s.px(104), s.px(8), 10);
-        return s.px(78) + WindowLayoutProfile.rows(count, cols) * s.px(84);
+    float[][] portraitContentBounds() {
+        return compactLayout==null?new float[0][]:compactLayout.contentBounds();
     }
 
     private void drawCompact(Canvas c) {
-        float y = 0, width = getWidth();
-        if (model.modules.isEmpty()) {
-            head.setTextSize(s.px(26));
-            head.setColor(s.muted);
-            CharSequence empty = TextUtils.ellipsize(I18n.t("Individual cell voltages not reported"), head,
-                    Math.max(0, width - s.px(24)), TextUtils.TruncateAt.END);
-            c.drawText(empty.toString(), s.px(12), s.px(82), head);
-            y = s.px(160);
+        if(compactLayout==null) return;
+        float width=getWidth();
+        if(model.modules.isEmpty()) {
+            head.setTextSize(s.px(26));head.setColor(s.muted);
+            CharSequence empty=TextUtils.ellipsize(I18n.t("Individual cell voltages not reported"),head,
+                    Math.max(0,width-s.px(24)),TextUtils.TruncateAt.END);
+            c.drawText(empty.toString(),s.px(12),Math.min(s.px(82),getHeight()*.2f),head);
         }
-        int columns = moduleColumns(getWidth()), blockWidth = (getWidth() - s.px(18) * (columns - 1)) / columns;
-        for (int row = 0; row < compactModules.size(); row += columns) {
-            int height = moduleRowHeight(row, columns, blockWidth);
-            for (int col = 0; col < columns && row + col < compactModules.size(); col++)
-                drawModule(c, compactModules.get(row + col), col * (blockWidth + s.px(18)), y, blockWidth, height);
-            y += height + s.px(18);
+        for(int i=0;i<compactModules.size();i++) {
+            float[] box=compactLayout.modules[i];
+            drawModule(c,compactModules.get(i),box[0],box[1],box[2]-box[0],box[3]-box[1]);
         }
-        head.setTextSize(s.px(24));
-        head.setColor(s.text);
-        c.drawText(I18n.t("Sensor temperatures"), 0, y + s.px(28), head);
-        y += s.px(56);
-        if (model.sensors.isEmpty()) {
-            small.setTextSize(s.px(20));
-            small.setColor(s.muted);
-            c.drawText(I18n.t("Sensor temperatures not reported"), 0, y + s.px(22), small);
-        } else {
-            int cols = WindowLayoutProfile.columns(width, s.px(150), s.px(8), 6);
-            float tileWidth = (width - s.px(8) * (cols - 1)) / cols;
-            for (int i = 0; i < model.sensors.size(); i++) {
-                float x = (i % cols) * (tileWidth + s.px(8)), top = y + (i / cols) * s.px(84);
-                r.set(x, top, x + tileWidth, top + s.px(76));
-                tile(c, model.sensors.get(i), r, true);
-            }
+        float y=compactLayout.sensorTop;
+        head.setTextSize(s.px(22));head.setColor(s.text);
+        c.drawText(I18n.t("Sensor temperatures"),0,y+s.px(23),head);
+        if(model.sensors.isEmpty()) {
+            small.setTextSize(s.px(20));small.setColor(s.muted);
+            c.drawText(I18n.t("Sensor temperatures not reported"),0,y+s.px(54),small);
+        } else for(int i=0;i<model.sensors.size();i++) {
+            float[] box=compactLayout.sensors[i];r.set(box[0],box[1],box[2],box[3]);
+            tile(c,model.sensors.get(i),r,true);
         }
-        if (motion.moving() || motion.hovering()) postInvalidateOnAnimation();
+        if(motion.moving()||motion.hovering()) postInvalidateOnAnimation();
     }
 
     private void drawModule(Canvas c, CellsModel.Module m, float x, float y, float w, float h) {
         r.set(x, y, x + w, y + h);
         box(c, r, s.px(20), s.bgDeep, s.line, 1, false);
-        float padX = s.px(18), padY = s.px(16), gap = s.px(8);
-        head.setTextSize(s.px(28));
+        float padX = s.px(compact ? 12 : 18), padY = s.px(compact ? 10 : 16), gap = s.px(compact ? 6 : 8);
+        head.setTextSize(s.px(compact ? 24 : 28));
         head.setColor(s.text);
-        float base = y + padY + s.px(26);
+        float base = y + padY + s.px(compact ? 22 : 26);
         c.drawText(m.name, x + padX, base, head);
         small.setTextSize(s.px(19));
         small.setColor(s.muted2);
         float hx = x + padX + head.measureText(m.name) + s.px(18);
         c.drawText(TextUtils.ellipsize(m.head, small, x + w - padX - hx, TextUtils.TruncateAt.END).toString(), hx, base, small);
-        float gy = base + s.px(8) + s.px(10), gw = w - 2 * padX, gh = y + h - padY - gy;
+        float gy = base + s.px(compact ? 14 : 18), gw = w - 2 * padX, gh = y + h - padY - gy;
         int cols = compact ? WindowLayoutProfile.columns(gw, s.px(104), gap, 10)
                 : Math.max(10, (m.tiles.size() + 2) / 3); // landscape keeps its original 3 rows
         int rows = compact ? Math.max(1, WindowLayoutProfile.rows(m.tiles.size(), cols)) : 3;

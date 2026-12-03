@@ -39,7 +39,6 @@ final class StatusPage extends FrameLayout {
 
     private final StatusStyle s;
     private final boolean compact;
-    private android.widget.ScrollView contentScroll;
     private FrameLayout compactBody;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -72,15 +71,10 @@ final class StatusPage extends FrameLayout {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(s.card());
         card.setPadding(s.px(28), s.px(24), s.px(28), s.px(24));
-        if (compact) {
-            contentScroll = new android.widget.ScrollView(context);
-            contentScroll.setFillViewport(false);
-            contentScroll.addView(card, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            addView(contentScroll, match());
-        } else addView(card, match());
+        addView(card, match());
 
         // The schematic and cells share the facts below; no collection badges crowd the drawing.
-        FrameLayout body = compact ? new CompactBody(context) : new FrameLayout(context);
+        FrameLayout body = new FrameLayout(context);
         FrameLayout wrap = new FrameLayout(context);
         // no panel here: PackSchematicView paints its own themed panel; a second one drew a double frame
         wrap.setClipToOutline(true);
@@ -95,8 +89,8 @@ final class StatusPage extends FrameLayout {
         packBox.addView(flow, match());
         wrap.addView(packBox, match());
         LinearLayout leg = new LinearLayout(context);
-        legendCells = s.text(context, 20, 600, s.muted);
-        legendSensors = s.text(context, 20, 600, s.muted);
+        legendCells = s.text(context, compact ? 16 : 20, 600, s.muted);
+        legendSensors = s.text(context, compact ? 16 : 20, 600, s.muted);
         legendCells.setMaxLines(1);
         legendCells.setEllipsize(TextUtils.TruncateAt.END);
         legendSensors.setMaxLines(1);
@@ -118,8 +112,7 @@ final class StatusPage extends FrameLayout {
         cells = new CellsView(context);
         body.addView(wrap, match());
         body.addView(cells, match());
-        card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                compact ? ViewGroup.LayoutParams.WRAP_CONTENT : 0, compact ? 0 : 1));
+        card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1));
         if (compact) compactBody = body;
         card.addView(leg, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(14), 0, 0));
@@ -172,40 +165,13 @@ final class StatusPage extends FrameLayout {
         card.addView(facts, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(18), 0, 0));
 
-        if (compact) {
-            ResponsiveUi.stack(leg, s.px(12));
-            ResponsiveUi.stack(facts, s.px(14));
-        }
         showCells("cells".equals(prefs.getString(PREF_VIEW, "schematic")), false);
         draw(new JSONObject());
     }
 
-    /** Decide the scroll content height during measure, including the very first/theme-recreated layout. */
-    private final class CompactBody extends FrameLayout {
-        CompactBody(Context context) { super(context); }
-
-        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            int width = View.MeasureSpec.getSize(widthMeasureSpec);
-            int height = compactContentHeight(width);
-            super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
-        }
-    }
-
-    private int compactContentHeight(int width) {
-        return cellsShown ? cells.contentHeight(width) : schematic.preferredHeight(width);
-    }
-
-    private void adjustCompactBody() {
-        if (compactBody == null || compactBody.getWidth() <= 0) return;
-        int height = compactContentHeight(compactBody.getWidth());
-        // Data can add rows after the first measure. Never mutate LayoutParams from an onLayout callback:
-        // some OEMs swallow that request while retaining its new height, leaving the actual view clipped.
-        if (compactBody.getMeasuredHeight() != height || compactBody.getHeight() != height) compactBody.requestLayout();
-    }
-
     android.os.Bundle saveUiState() {
         android.os.Bundle out = new android.os.Bundle();
-        out.putInt("scroll", contentScroll == null ? 0 : contentScroll.getScrollY());
+        out.putInt("scroll", 0);
         out.putInt("card", schematic.cardPage());
         return out;
     }
@@ -213,7 +179,6 @@ final class StatusPage extends FrameLayout {
     void restoreUiState(android.os.Bundle state) {
         if (state == null) return;
         schematic.restoreCardPage(state.getInt("card"));
-        if (contentScroll != null) contentScroll.post(() -> contentScroll.scrollTo(0, state.getInt("scroll")));
     }
 
     /** Called about once a second while visible with BatteryDataHub.dataJson(). */
@@ -322,7 +287,6 @@ final class StatusPage extends FrameLayout {
 
         if (cellsShown) {
             cells.setModel(CellsModel.from(data));
-            if (compact) adjustCompactBody();
         }
         else {
             long now = System.currentTimeMillis();
@@ -330,7 +294,6 @@ final class StatusPage extends FrameLayout {
             schematic.setTrend(history == null ? null : SocTrend.of(history, data, now, TimeZone.getDefault()));
             schematic.setData(data);
             flow.setData(data);
-            if (compact) adjustCompactBody();
         }
     }
 
@@ -347,8 +310,9 @@ final class StatusPage extends FrameLayout {
             capacityBattery.place(a[0] + glyph.left - b[0], glyph.height());
         }
         if (capacityBattery.getWidth() == 0) return;
+        if (compact) capacityBattery.place(capacityBattery.getWidth()-s.px(48),s.px(16));
         View cell = (View) capRemaining.getParent();
-        int pad = Math.max(s.px(20), Math.round(capacityBattery.getWidth() - capacityBattery.bodyLeft()) + s.px(16));
+        int pad = Math.max(s.px(20), Math.round(capacityBattery.getWidth() - capacityBattery.bodyLeft()) + s.px(compact ? 8 : 16));
         if (cell.getPaddingRight() != pad) cell.setPadding(cell.getPaddingLeft(), cell.getPaddingTop(), pad, cell.getPaddingBottom());
     }
 
@@ -378,7 +342,6 @@ final class StatusPage extends FrameLayout {
         schematic.setRunning(run);
         if (save) prefs.edit().putString(PREF_VIEW, on ? "cells" : "schematic").apply();
         if (lastData != null) draw(lastData);
-        if (compact) post(this::adjustCompactBody);
     }
 
     private void loadHistory(long now) {
@@ -419,10 +382,10 @@ final class StatusPage extends FrameLayout {
         for (int i = 0; i < bands.length; i++) {
             View sw = new View(c);
             sw.setBackground(s.round(colors[i], 2, 0, 0));
-            row.addView(sw, margins(new LinearLayout.LayoutParams(s.px(16), s.px(12)), 0, 0, s.px(5), 0));
-            TextView t = s.text(c, 19, 400, s.muted2);
+            row.addView(sw, margins(new LinearLayout.LayoutParams(s.px(compact ? 10 : 16), s.px(compact ? 9 : 12)), 0, 0, s.px(5), 0));
+            TextView t = s.text(c, compact ? 13 : 19, 400, s.muted2);
             t.setText(bands[i]);
-            row.addView(t, margins(wrap(), 0, 0, s.px(16), 0));
+            row.addView(t, margins(wrap(), 0, 0, s.px(compact ? 8 : 16), 0));
         }
         return row;
     }
@@ -430,6 +393,7 @@ final class StatusPage extends FrameLayout {
     private View scaleRow(Context c, TextView label, View sw) {
         LinearLayout row = new LinearLayout(c);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        if (compact) row.setOrientation(LinearLayout.VERTICAL);
         row.addView(label, margins(wrap(), 0, 0, s.px(14), 0));
         row.addView(sw, wrap());
         return row;
@@ -463,7 +427,7 @@ final class StatusPage extends FrameLayout {
 
     /** Over the capacity group, like the scales over the cells and sensors: what the battery's three fills are. */
     private View capacityLegend(Context c) {
-        TextView t = s.text(c, 20, 600, s.muted);
+        TextView t = s.text(c, compact ? 15 : 20, 600, s.muted);
         android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder(I18n.t("Capacity") + "  ");
         Object[][] parts = { { I18n.t("left"), s.accent }, { I18n.t("used"), usedColor() }, { I18n.t("ageing, reserve, cold"), lossColor() } };
         for (Object[] p : parts) {
@@ -486,13 +450,14 @@ final class StatusPage extends FrameLayout {
     private TextView fact(Context c, LinearLayout group, CharSequence label, TextView note, int titleSlot) {
         LinearLayout cell = new LinearLayout(c);
         cell.setOrientation(LinearLayout.VERTICAL);
-        cell.setPadding(s.px(20), s.px(16), s.px(20), s.px(16));
-        TextView l = s.text(c, 22, 600, s.muted);
+        cell.setPadding(s.px(compact ? 9 : 20), s.px(compact ? 8 : 16), s.px(compact ? 9 : 20), s.px(compact ? 8 : 16));
+        TextView l = s.text(c, compact ? 16 : 22, 600, s.muted);
         l.setText(label);
         l.setMaxLines(1);
         l.setEllipsize(TextUtils.TruncateAt.END);
         if (titleSlot >= 0 && titleSlot < factTitles.length) factTitles[titleSlot] = l;
-        TextView v = s.text(c, 32, 700, s.text);
+        TextView v = s.text(c, compact ? 26 : 32, 700, s.text);
+        if (compact) v.setAutoSizeTextTypeUniformWithConfiguration(22,26,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         v.setText(UiFormat.MISSING);
         v.setMaxLines(1);
         v.setEllipsize(TextUtils.TruncateAt.END);
@@ -504,7 +469,7 @@ final class StatusPage extends FrameLayout {
     }
 
     private TextView note(Context c, String text) {
-        TextView t = s.text(c, 18, 400, s.muted2);
+        TextView t = s.text(c, compact ? 14 : 18, 400, s.muted2);
         t.setText(text);
         t.setMaxLines(1);
         t.setEllipsize(TextUtils.TruncateAt.END);

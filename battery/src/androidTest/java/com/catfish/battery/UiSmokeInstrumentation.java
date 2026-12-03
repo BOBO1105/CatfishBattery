@@ -355,7 +355,7 @@ public final class UiSmokeInstrumentation extends Instrumentation {
                             || Math.abs(a.left - b.left) > 1 || Math.abs(a.right - b.right) > 1)
                         throw new AssertionError("Temperature legend does not align with temperature facts");
                 } else if (scale == null || facts == null || scale.getWidth() != facts.getWidth()) {
-                    throw new AssertionError("Portrait legend and facts must each use the content width");
+                    throw new AssertionError("Portrait legend must retain its facts column width");
                 }
             }
             for (int id : new int[]{R.id.battery_tab_status, R.id.battery_tab_cells}) {
@@ -370,14 +370,25 @@ public final class UiSmokeInstrumentation extends Instrumentation {
             boolean shown = (boolean) accessibleMethod(content.getClass(), "cellsShown").invoke(content);
             if (shown != cells) throw new AssertionError("Selected tab does not match pack content");
             if (narrow) {
-                View body = (View) field(content, "compactBody");
-                View canvas = (View) field(content, cells ? "cells" : "schematic");
-                int preferred = (int) accessibleMethod(canvas.getClass(), cells ? "contentHeight" : "preferredHeight", int.class)
-                        .invoke(canvas, body.getWidth());
-                if (body.getWidth() <= 0 || body.getMeasuredHeight() != preferred || body.getHeight() != preferred
-                        || canvas.getMeasuredHeight() != preferred || canvas.getHeight() != preferred)
-                    throw new AssertionError("Portrait body clipped: expected " + preferred + ", measured "
-                            + body.getMeasuredHeight() + ", actual " + body.getHeight() + ", canvas " + canvas.getHeight());
+                View body=(View) field(content,"compactBody"), canvas=(View) field(content,cells?"cells":"schematic");
+                assertFullyVisible(body,"One-screen portrait body");
+                if(body.getHeight()<=0 || body.getHeight()!=canvas.getHeight() || body.getMeasuredHeight()!=body.getHeight())
+                    throw new AssertionError("Portrait viewport and canvas sizes differ");
+                float[][] boxes=(float[][]) accessibleMethod(canvas.getClass(),"portraitContentBounds").invoke(canvas);
+                for(int i=0;i<boxes.length;i++) {
+                    float[] box=boxes[i];
+                    if(box[0]<-.5 || box[1]<-.5 || box[2]>canvas.getWidth()+.5 || box[3]>canvas.getHeight()+.5
+                            || box[2]<box[0] || box[3]<box[1])
+                        throw new AssertionError("Portrait content is off-screen at "+i+": "+java.util.Arrays.toString(box)
+                                +" inside "+canvas.getWidth()+"x"+canvas.getHeight());
+                }
+                for(String fieldName:new String[]{"legend","compactCellFacts","compactTempFacts","compactCapacityFacts"}) {
+                    View summary=(View) field(content,fieldName);
+                    if(summary.isShown()) assertFullyVisible(summary,"Portrait bottom "+fieldName);
+                }
+                if(content.canScrollVertically(1)||content.canScrollVertically(-1)
+                        || find(content,v -> v instanceof android.widget.ScrollView)!=null)
+                    throw new AssertionError("Portrait pack pages must not require vertical scrolling");
             }
             if (!cells) {
                 View schematic = (View) field(content, "schematic"), flow = (View) field(content, "flow");
