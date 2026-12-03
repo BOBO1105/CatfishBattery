@@ -54,6 +54,8 @@ public final class BatteryActivity extends Activity {
     private int appliedUiModeNight;
     private boolean layoutChecked;
     private int contentWidth, contentHeight;
+    private boolean recreatePending;
+
     private ScheduledExecutorService poller;
     private ScheduledFuture<?> tick;
     private int ticks;
@@ -106,7 +108,7 @@ public final class BatteryActivity extends Activity {
                     Log.i(TAG, "UI window " + (right - left) + "x" + (bottom - top)
                             + " at " + getResources().getDisplayMetrics().densityDpi + " dpi");
                     if (DisplayScale.refineFromContent(displaySnapshot, right - left, bottom - top)) {
-                        main.post(this::recreate);
+                        requestUiRecreation("content " + (right - left) + "x" + (bottom - top));
                     }
                 }
             });
@@ -139,6 +141,10 @@ public final class BatteryActivity extends Activity {
         for (int i = 0; i < tabs.length; i++) {
             final String name = PAGES[i];
             tabs[i].setOnClickListener(v -> select(name));
+        }
+        if (!VehicleProfile.showsCellsView()) {
+            tabs[java.util.Arrays.asList(PAGES).indexOf("cells")].setVisibility(View.GONE);
+            if ("cells".equals(page)) page = "status";
         }
         // no SOH or BMS energy history on this car: no Health page (the tabs share the bar)
         if (!VehicleProfile.showsHealthPage()) {
@@ -301,12 +307,24 @@ public final class BatteryActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
-        // Reinflate native chrome and pages when day/night or real display geometry changes; skip unrelated events.
+        // Views already relayout for pixel-bound changes. Reinflate only for a different theme or app scale;
+        // OEM system-bar events can repeat while returning from the launcher without changing either.
         int night = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
         DisplayScale.Snapshot now = DisplayScale.measure(getBaseContext());
-        if (night != appliedUiModeNight || !now.sameGeometry(displaySnapshot)) {
-            recreate();
+        if (night != appliedUiModeNight || displaySnapshot.needsRecreation(now)) {
+            requestUiRecreation("configuration dpi=" + displaySnapshot.targetDpi + "->" + now.targetDpi
+                    + " night=" + appliedUiModeNight + "->" + night);
         }
+    }
+
+    /** Coalesce layout and configuration callbacks before the pending replacement Activity is created. */
+    private void requestUiRecreation(String reason) {
+        if (recreatePending || isFinishing() || isDestroyed()) return;
+        recreatePending = true;
+        Log.i(TAG, "UI recreate: " + reason);
+        main.post(() -> {
+            if (!isFinishing() && !isDestroyed()) recreate();
+        });
     }
 
     @Override protected void onDestroy() {
@@ -319,6 +337,7 @@ public final class BatteryActivity extends Activity {
     private void select(String name) {
         if (name.equals(page)) return;
         if ("health".equals(name) && !VehicleProfile.showsHealthPage()) return;
+        if ("cells".equals(name) && !VehicleProfile.showsCellsView()) return;
         if (resumed) setPageVisible(page, false);
         page = name;
         show(name);
@@ -407,7 +426,7 @@ public final class BatteryActivity extends Activity {
             main.post(() -> {
                 if (!resumed || displayedRoute == VehicleProfile.route()) return;
                 displayedRoute = VehicleProfile.route();
-                recreate();
+                requestUiRecreation("vehicle route");
             });
             return;
         }

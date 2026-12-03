@@ -74,9 +74,51 @@ public class VehicleProfileTest {
     @Test public void existingPackagesKeepTheirHistoryWhenTheSharedReaderSelectsTheirOriginalProtocol() {
         assertEquals("battery-history", BatteryDataHub.historyFolder(VehicleProfile.Route.E245, "com.catfish.battery"));
         assertEquals("battery-history-dx11", BatteryDataHub.historyFolder(VehicleProfile.Route.DX11, "com.catfish.battery"));
+        assertEquals("battery-history-e22h", BatteryDataHub.historyFolder(VehicleProfile.Route.E22H, "com.catfish.battery"));
         assertEquals("battery-history", BatteryDataHub.historyFolder(VehicleProfile.Route.DX11, "com.catfish.battery.lynk08"));
         assertEquals("battery-history-e245", BatteryDataHub.historyFolder(VehicleProfile.Route.E245, "com.catfish.battery.lynk08"));
         assertEquals("battery-history-unmatched", BatteryDataHub.historyFolder(VehicleProfile.Route.UNMATCHED, "com.catfish.battery"));
+    }
+
+    @Test public void geomeXingyuanE22hUsesIsolatedCapiRouteWithoutMatchingOtherIhu801gBuilds() {
+        VehicleProfile.Identification car = VehicleProfile.identify("E22H___7", "IHU801G", null);
+        assertSame(VehicleProfile.Model.XINGYUAN, car.model);
+        assertEquals("Build.MODEL", car.source);
+        assertSame(VehicleProfile.Model.XINGYUAN, VehicleProfile.detectModel("E22H___5", "IHU801G", null));
+        assertSame(VehicleProfile.Model.XINGYUAN, VehicleProfile.detectModel("E22H___4", "IHU801G", null));
+        assertSame(VehicleProfile.Model.XINGYUAN, VehicleProfile.detectModel("E22H", "IHU801G", null));
+        // E22H-B1 aligns with EX2/E245, never this ECARX E02 CAPI route; generic IHU801G and overseas EX2 stay isolated
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("E22H-B1", "DHU650G", null));
+        assertSame(VehicleProfile.Model.EX2, VehicleProfile.detectModel("E22H-B1", "antora1000_e22", null));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("IHU801G", "IHU801G", null));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("E22", "IHU801G", null));
+        assertSame(VehicleProfile.Model.EX2, VehicleProfile.detectModel("EX2", "IHU801G", null));
+
+        VehicleProfile.applyIdentity(car);
+        assertSame(VehicleProfile.Route.E22H, VehicleProfile.route());
+        assertTrue(VehicleProfile.usesE22hCapiSignals());
+        assertFalse(VehicleProfile.hasNativeGrpcStreams());
+        assertFalse(VehicleProfile.usesE245Protocols());
+        assertFalse(VehicleProfile.usesLynk08Signals());
+        assertTrue(VehicleProfile.hasVerifiedCurrentDirection());
+        assertTrue(VehicleProfile.showsPackSchematic());
+        assertTrue(VehicleProfile.bmsDetailNotReported());
+        assertTrue(VehicleProfile.hidesUnavailableReadings());
+        assertTrue(VehicleProfile.lvSocNotReported());
+        assertTrue(VehicleProfile.thermalPowerNotReported());
+        assertFalse(VehicleProfile.hasCombustionEngine());
+        assertFalse(VehicleProfile.becmSohReadable());
+        assertFalse(VehicleProfile.refinesOdometerBySpeed());
+        assertEquals("Geome Xingyuan", VehicleProfile.title());
+        I18n.setZh(true);
+        assertEquals("银河星愿", VehicleProfile.title());
+
+        // Manual override away from E22H never opens E245 channels on E22H hardware
+        VehicleProfile.setManual(VehicleProfile.Model.EX5);
+        assertSame(VehicleProfile.Route.UNMATCHED, VehicleProfile.route());
+        assertFalse(VehicleProfile.usesE245Protocols());
+        VehicleProfile.setManual(null);
+        assertSame(VehicleProfile.Route.E22H, VehicleProfile.route());
     }
 
     @Test public void detectedNmcRetainsNominalEnergyWithoutUsingLfpCellThresholds() throws Exception {

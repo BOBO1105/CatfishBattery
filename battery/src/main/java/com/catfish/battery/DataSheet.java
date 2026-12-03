@@ -107,7 +107,8 @@ final class DataSheet {
         double nominalKwh = n(v, "kwh"), usable = Double.isFinite(n(bms, "leftWh")) ? n(bms, "leftWh") + n(bms, "roomWh") : n(v, "usableWh");
 
         telemetrySources = d.optJSONObject("telemetrySources");
-        if (telemetrySources == null && VehicleProfile.reportsPackCapacity()) telemetrySources = new JSONObject();
+        if (telemetrySources == null && (VehicleProfile.reportsPackCapacity() || VehicleProfile.usesE22hCapiSignals()))
+            telemetrySources = new JSONObject();
         boolean detailed = telemetrySources != null;
         group("Vehicle", "车辆");
         String modelSource = v == null ? "" : v.optString("modelSource");
@@ -136,10 +137,14 @@ final class DataSheet {
                     "车辆直接上报的累计公里数，不额外缩放或积分");
         } else {
             row("Odometer", "总里程", f(odoVal, fineOdo ? 1 : 0, " km"), odoSource,
-                    VehicleProfile.supportsCanOdometerOverride()
+                    VehicleProfile.usesE22hCapiSignals()
+                            ? "0.1 km from EVCC CAPI PERF_ODOMETER"
+                            : VehicleProfile.supportsCanOdometerOverride()
                             ? "0.1 km from EVCC CAN when available, else VHAL PERF_ODOMETER (1 km)"
                             : "0.1 km from CAN TotDstTrvld / BkpOfDstTrvldHiResl when the car forwards them, else the 1 km value",
-                    VehicleProfile.supportsCanOdometerOverride()
+                    VehicleProfile.usesE22hCapiSignals()
+                            ? "从 EVCC CAPI PERF_ODOMETER 读取（0.1 km 精度）"
+                            : VehicleProfile.supportsCanOdometerOverride()
                             ? "EVCC CAN 可用时精度 0.1 km，否则回退到 VHAL PERF_ODOMETER（1 km）"
                             : "车辆转发 CAN TotDstTrvld / BkpOfDstTrvldHiResl 时精度 0.1 km，否则用 1 km 精度的值");
         }
@@ -176,9 +181,14 @@ final class DataSheet {
         row("Highest cell", "最高单体", f(hi * 1000, 0, " mV"), source("cellMaxV", "CellUMax"), "BMS's own maximum", "BMS 上报的最高单体电压");
         row("Lowest cell", "最低单体", f(lo * 1000, 0, " mV"), source("cellMinV", "CellUMin"), "BMS's own minimum", "BMS 上报的最低单体电压");
         row("Cell spread", "单体压差", f((hi - lo) * 1000, 0, " mV"), "", "Highest − lowest", "最高 − 最低");
-        row("Temperature max / min / avg", "温度 最高 / 最低 / 平均",
-                VehicleProfile.bmsDetailNotReported() ? "" : join(" / ", f(n(d, "battTempMaxC"), 1, " °C"), f(n(d, "battTempMinC"), 1, " °C"), f(n(d, "battTempAvgC"), 1, " °C")),
-                sources("HvBattTMax / TMin / TAvg", "battTempMaxC", "battTempMinC", "battTempAvgC"), "Reported by the BMS", "BMS 上报");
+        if (VehicleProfile.bmsDetailNotReported()) {
+            row("Pack temp avg", "电池包均温", f(n(d, "battTempAvgC"), 1, " °C"),
+                    source("battTempAvgC", ""), "Reported by the vehicle", "车辆上报");
+        } else {
+            row("Temperature max / min / avg", "温度 最高 / 最低 / 平均",
+                    join(" / ", f(n(d, "battTempMaxC"), 1, " °C"), f(n(d, "battTempMinC"), 1, " °C"), f(n(d, "battTempAvgC"), 1, " °C")),
+                    sources("HvBattTMax / TMin / TAvg", "battTempMaxC", "battTempMinC", "battTempAvgC"), "Reported by the BMS", "BMS 上报");
+        }
         row("Temperature sensors", "温度传感器", n(v, "sensors") > 0 ? f(n(v, "sensors"), 0, "") : "", source("sensors", "HvBattCellTNr"), "Reported by the BMS", "BMS 上报");
         double sohPct = Double.isFinite(n(bms, "sohPct")) ? n(bms, "sohPct") : n(soh, "pct");
         row("State of health", "健康度 SOH", f(sohPct, 1, " %"), source("sohPct", Double.isFinite(n(bms, "sohPct")) ? "CAN 0x293 HvBattEgyCdn" : "BECM DID 496D / CAN"),
@@ -248,6 +258,10 @@ final class DataSheet {
         double realLeft = Double.isFinite(left) ? left : est;
         row("Real range", "真实续航", n(use, "km") >= EnergyModel.REAL_MIN_KM ? f(realLeft / whPerKm, 0, " km") : "", "",
                 "Energy left ÷ measured driving use (needs " + realMinKm + " km)", "剩余电量 ÷ 实测行驶电耗（需累计 " + realMinKm + " km）");
+        if (hy == null && Double.isFinite(n(flow, "e22hTripAvgElc"))) {
+            row("Car avg electric use", "车机平均电耗", f(n(flow, "e22hTripAvgElc"), 1, " kWh/100km"),
+                    source("e22hTripAvgElc", ""), "Head-unit average electric consumption", "车机统计的平均电耗");
+        }
 
         if (hy != null) {
             group("Hybrid & powertrain", "混动与动力");
@@ -349,6 +363,12 @@ final class DataSheet {
         if (Double.isFinite(n(flow, "batteryClimatePowerW")))
             row("Battery climate power signal", "电池温控功率信号", f(n(flow, "batteryClimatePowerW"), 0, " W"), source("batteryClimatePowerW", "HvBattClimaPwr"),
                     "Reported signal; not used in the HV load breakdown", "原厂信号；暂不用于高压负载拆分");
+        if (Double.isFinite(n(flow, "e22hDrivePowerW")))
+            row("Drive power signal", "驱动功率信号", f(n(flow, "e22hDrivePowerW"), 0, " W"), source("e22hDrivePowerW", ""),
+                    "Reported display power; not used in the HV load breakdown", "原厂能耗显示信号；暂不用于高压负载拆分");
+        if (Double.isFinite(n(flow, "e22hOtherPowerW")))
+            row("Other power signal", "其他负载功率信号", f(n(flow, "e22hOtherPowerW"), 0, " W"), source("e22hOtherPowerW", ""),
+                    "Reported display power; not used in the HV load breakdown", "原厂能耗显示信号；暂不用于高压负载拆分");
 
         group("Charging", "充电");
         if (detailed) {
@@ -385,6 +405,9 @@ final class DataSheet {
         row("Charge target", "充电目标 SOC", f(n(flow, "targetSoc"), 0, " %"), source("targetSoc", "PrpsnHvBattUsgOfChrgTarSOC"), "Reported", "车辆上报");
         row("DC charge power", "直流充电功率", f(n(d, "dcChargeKw"), 1, " kW"), source("dcChargeKw", "DCChaPwrAct"), "Reported", "车辆上报");
         row("AC charger", "交流充电机", join(" · ", f(n(flow, "obcV"), 0, " V"), f(n(flow, "obcA"), 1, " A")), sources("OnBdChrgrUAct / IAct", "obcV", "obcA"), "Reported", "车辆上报");
+        if (hy == null && Double.isFinite(n(flow, "e22hAcChargeKw")))
+            row("AC charge power", "交流充电功率", f(n(flow, "e22hAcChargeKw"), 1, " kW"), source("e22hAcChargeKw", ""),
+                    "Reported by the vehicle", "车辆上报");
 
         if (hy != null) {
             group("Environment, safety & chassis", "环境、安全与车况");

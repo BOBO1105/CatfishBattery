@@ -27,6 +27,8 @@ final class VehicleProfile {
         STARSHIP_7_2025("银河星舰 7（25 款）", "Galaxy Starship 7 (2025)", "P145"),
         GALAXY_L6_EMI("银河 L6 EM-i", "Galaxy L6 EM-i", "FS12-A1"),
         EX2("吉利 EX2", "Geely EX2", "E22"),
+        // Geely Geome Xingyuan (China; Android 9 ECARX E02, Build.MODEL E22H / Build.PRODUCT IHU801G): EVCC CAPI route
+        XINGYUAN("银河星愿", "Geome Xingyuan", "E22H"),
         LYNK_08("领克 08", "Lynk & Co 08", "DX11"),
         // 2026 Lynk & Co 08 EM-P (DX11-A1, GEEA 3.0): an E245-family data car, not the 2023 DX11's protocol
         LYNK_08_2026("领克 08（26 款）", "Lynk & Co 08 (2026)", "DX11-A1"),
@@ -99,6 +101,11 @@ final class VehicleProfile {
         // Owner-supplied diagnostic, 2026-12-02: Android 9 FS12-A1 / IHU040G. The head-unit product is not
         // a vehicle platform code; do not rename all P145 / EX5 EM-i cars as the reference APK did.
         if (m.equals("fs12-a1")) return new Identification(Model.GALAXY_L6_EMI, "Build.MODEL");
+        // Checked on real car 2026-12-03: Android 9 ECARX E02 (Build.PRODUCT IHU801G).
+        // ro.product.model is E22H, while ECARX framework exposes Build.MODEL with underscore trim suffixes
+        // (e.g. "E22H___7", "E22H___5", "E22H___4"). Exclude dash-suffixed variants like "E22H-B1" (aligned with
+        // EX2/E245) as well as overseas EX2 (E22) and generic IHU801G builds.
+        if (e22hCode(m)) return new Identification(Model.XINGYUAN, "Build.MODEL");
         if (oldDx11Code(m)) return new Identification(Model.LYNK_08, "Build.MODEL");
         if (platform == VehiclePlatform.LYNK_08) return new Identification(Model.LYNK_08, "Build.PRODUCT");
         if (m.equals("e245")) return new Identification(Model.GALAXY_E5, "Build.MODEL");
@@ -125,6 +132,10 @@ final class VehicleProfile {
         return model.equals("dx11") || model.equals("se1000_dx11_slave");
     }
 
+    private static boolean e22hCode(String model) {
+        return model.equals("e22h") || model.startsWith("e22h_");
+    }
+
     private static boolean otherDx11Build(String model, String product) {
         return (model.startsWith("dx11-") && !model.equals(LYNK_08_2026_BUILD)) || VehiclePlatform.isDx11Variant(product);
     }
@@ -141,6 +152,7 @@ final class VehicleProfile {
         if (name.contains("ex5 em-i") || name.contains("ex5 emi")) return Model.EX5_EMI;
         if (name.contains("ex5")) return Model.EX5;
         if (name.contains("ex2")) return Model.EX2;
+        if (name.contains("xingyuan") || name.replace(" ", "").contains("星愿")) return Model.XINGYUAN;
         return null;
     }
 
@@ -212,7 +224,7 @@ final class VehicleProfile {
     private static String packKey(String key) {
         if (usesE245Protocols()) return key;
         if (usesBoschSignals()) return model().name().toLowerCase(Locale.ROOT) + "." + key;
-        return (usesLynk08Signals() ? "lynk08." : "unmatched.") + key;
+        return (usesLynk08Signals() ? "lynk08." : usesE22hCapiSignals() ? "e22h." : "unmatched.") + key;
     }
 
     private static void restorePack() {
@@ -384,7 +396,7 @@ final class VehicleProfile {
     /** A China-market car: prices in CNY by default. */
     private static boolean chinaMarket() {
         return !usesE245Protocols() || model == Model.GALAXY_E5 || model == Model.STARSHIP_7 || model == Model.LYNK_08_2026
-                || model == Model.GALAXY_L6_EMI || model == Model.STARSHIP_7_2025;
+                || model == Model.GALAXY_L6_EMI || model == Model.STARSHIP_7_2025 || model == Model.XINGYUAN;
     }
 
     /** The 2026 Galaxy Starship 7 EM-i on the E245 data paths: a plug-in hybrid (see the capabilities below). */
@@ -399,7 +411,7 @@ final class VehicleProfile {
         return usesE245Protocols() && (model() == Model.STARSHIP_7 || model() == Model.LYNK_08_2026);
     }
 
-    enum Route { E245, DX11, BOSCH_EVCC, UNMATCHED }
+    enum Route { E245, DX11, BOSCH_EVCC, E22H, UNMATCHED }
 
     static Route routeFor(Model detected, Model selected) {
         return routeFor(detected, selected, familyNameOnly);
@@ -411,21 +423,30 @@ final class VehicleProfile {
         boolean boschSelected = selected == Model.G733 || selected == Model.G636;
         if (boschDetected) return selected == null || selected == detected ? Route.BOSCH_EVCC : Route.UNMATCHED;
         if (boschSelected) return detected == Model.GENERIC ? Route.BOSCH_EVCC : Route.UNMATCHED;
-        if ((detected == Model.GALAXY_L6_EMI || detected == Model.STARSHIP_7_2025)
+        if ((detected == Model.GALAXY_L6_EMI || detected == Model.STARSHIP_7_2025 || detected == Model.XINGYUAN)
                 && selected != null && selected != detected)
             return Route.UNMATCHED;
         // a 2026 Lynk 08 never reads through the 2023 DX11's vendor ids, even when that model is picked by hand
         if (detected == Model.LYNK_08_2026 && selected == Model.LYNK_08) return Route.UNMATCHED;
-        if ((selected == null ? detected : selected) == Model.LYNK_08) return Route.DX11;
-        return detected == Model.LYNK_08 ? Route.UNMATCHED : Route.E245;
+        Model active = selected == null ? detected : selected;
+        if (active == Model.LYNK_08) return Route.DX11;
+        if (detected == Model.LYNK_08) return Route.UNMATCHED;
+        if (active == Model.XINGYUAN) return Route.E22H;
+        return Route.E245;
     }
 
     static Route route() { return routeFor(model, manualModel); }
     static boolean usesBoschSignals() { return route() == Route.BOSCH_EVCC; }
     /** No audited native fallback exists for these head units, including a mismatched manual profile. */
-    static boolean usesEvccOnlySignals() { return usesBoschSignals() || model == Model.G733 || model == Model.G636; }
+    static boolean usesEvccOnlySignals() {
+        return usesBoschSignals() || usesE22hCapiSignals()
+                || model == Model.G733 || model == Model.G636 || model == Model.XINGYUAN;
+    }
     static boolean usesLynk08Signals() { return route() == Route.DX11; }
+    static boolean usesE22hCapiSignals() { return route() == Route.E22H; }
     static boolean usesE245Protocols() { return route() == Route.E245; }
+    /** Whether the built-in localhost VHAL (:40004) / APVP (:40005) gRPC daemons exist on this vehicle route. */
+    static boolean hasNativeGrpcStreams() { return usesE245Protocols() || usesLynk08Signals(); }
     static boolean supportsCanOdometerOverride() { return usesLynk08Signals(); }
     static boolean hasNativeCarPropertyReadings() { return usesLynk08Signals(); }
     // CAPI hybrids require their independently audited firmware gates as well as the model capability.
@@ -443,41 +464,43 @@ final class VehicleProfile {
     static boolean batteryLevelIsUnreported() { return readsCapiHybridTelemetry(); }
     static boolean reportsPackCapacity() { return usesLynk08Signals(); }
 
-    /** Positive pack current = discharge out of the pack, negative = charge/regen in (verified live on E245 and DX11). */
-    static boolean hasVerifiedCurrentDirection() { return usesE245Protocols() || usesLynk08Signals(); }
+    /** Positive pack current = discharge out of the pack, negative = charge/regen in (verified live on E245, DX11 and E22H AC charge). */
+    static boolean hasVerifiedCurrentDirection() { return usesE245Protocols() || usesLynk08Signals() || usesE22hCapiSignals(); }
 
     static boolean hasLfpReference() { return usesE245Protocols() && !nmc; }
 
     /** Whether to draw the 3D pack schematic and live energy-flow overlay. */
-    static boolean showsPackSchematic() { return usesE245Protocols() || usesLynk08Signals(); }
+    static boolean showsPackSchematic() { return usesE245Protocols() || usesLynk08Signals() || usesE22hCapiSignals(); }
 
     /** EX5/E245-specific pack defaults (118 cells, 12 named temperature sensor positions, per-cell view layout). */
     static boolean hasEx5PackDrawing() { return usesE245Protocols(); }
 
     /**
-     * The car exposes no BMS detail at all: no cell voltages, pack temperatures, SOH, BMS SOC or window, BMS energy
-     * left or room to full. The DX11 (2023 Lynk & Co 08 EM-P) has none of them in its APVP table (VDDM: pack volts,
-     * amps, Ah only), its VHAL or a CAN feed (no canspi broker on the head unit; checked on the car, 2026-12-02). The
-     * pages leave these out (no SOH figure, no Cells view, no Health page).
+     * The car exposes no BMS cell/SOH/window detail: no cell voltages, multi-point pack temperatures, SOH, BMS SOC
+     * window, BMS energy left or room to full. Applies to Bosch G733/G636, DX11 (2023 Lynk & Co 08 EM-P) and E22H
+     * (Geome Xingyuan, which reports pack average temperature only). No SOH or Health page is shown; Bosch retains
+     * the Cells entry with an unavailable explanation.
      */
-    static boolean bmsDetailNotReported() { return usesLynk08Signals() || usesBoschSignals(); }
+    static boolean bmsDetailNotReported() { return usesBoschSignals() || usesLynk08Signals() || usesE22hCapiSignals(); }
 
     /**
      * The pages leave out what the car does not give instead of showing "--" (owner, 2026-12-02, on the Lynk 08: what
      * cannot be had is not shown at all). A value that comes later (a charge, a fit, a measurement) appears then.
      */
-    static boolean hidesUnavailableReadings() { return usesBoschSignals() || usesLynk08Signals() || geea3Hybrid() || readsCapiHybridTelemetry(); }
+    static boolean hidesUnavailableReadings() {
+        return usesBoschSignals() || usesLynk08Signals() || usesE22hCapiSignals() || geea3Hybrid() || readsCapiHybridTelemetry();
+    }
 
-    /** The Cells view (cell voltages and sensor temperatures) has something to show on this car. */
-    static boolean showsCellsView() { return !bmsDetailNotReported(); }
+    /** Bosch retains the Cells entry with an honest unavailable state; other routes keep their existing policy. */
+    static boolean showsCellsView() { return usesBoschSignals() || !bmsDetailNotReported(); }
 
     /** The Health page (SOH and the BMS's usable energy over time) has something to show on this car. */
     static boolean showsHealthPage() { return !bmsDetailNotReported(); }
 
-    /** The car has no 12 V battery sensor SOC (the DX11 reports the 12 V system voltage only). */
+    /** The car has no 12 V battery sensor SOC (DX11 and E22H report the 12 V system voltage only). */
     static boolean lvSocNotReported() {
         // the Starship 7's 12 V sensor sends BattSocRaw 0 % and BattURaw 5 V (APVP and CAN, 2026-12-02): no sensor
-        return usesLynk08Signals() || starship7();
+        return usesLynk08Signals() || usesE22hCapiSignals() || starship7();
     }
 
     /** A plug-in hybrid: the engine can drive the wheels or charge the pack, so driving use counts electric km only. */
@@ -513,12 +536,12 @@ final class VehicleProfile {
     }
 
     /**
-     * HvCabinThermPwrCns / HvBattThermPwrCns stay 0 even with the air conditioning on. The 2026 Starship 7 switches to
-     * AcEgyDistbn / ThmEgyDistbn (verified live 2026-12-03); DX11-A1 keeps thermal loads hidden until AcEgyDistbn /
-     * ThmEgyDistbn are verified on a live car with HVAC active.
+     * Cabin climate and battery thermal HV loads are not separately reported on DX11-A1 (keeps them hidden until
+     * AcEgyDistbn / ThmEgyDistbn are verified on a live car with HVAC active) or E22H (exposes only a coarse
+     * unverified AC power byte in 0x2870035c and no battery thermal power).
      */
     static boolean thermalPowerNotReported() {
-        return geea3Hybrid() && !usesEnergyDistributionThermalLoads();
+        return (geea3Hybrid() && !usesEnergyDistributionThermalLoads()) || usesE22hCapiSignals();
     }
 
     /**

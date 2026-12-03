@@ -51,7 +51,7 @@ final class StatusPage extends FrameLayout {
     private final TextView cellMaxNote, cellMinNote, cellDeltaNote, tMaxNote, tMinNote, tSpreadNote;
     private final TextView legendCells, legendSensors;
     private final View cellsSwatches, sensorsSwatches;
-    private final View packWrap, legend, schematicPanel;
+    private final View packWrap, legend, schematicPanel, factsRow, cellFactsGroup, tempFactsGroup, capFactsGroup, cellScaleView, sensorScaleView;
     private View capLegend, compactCellFacts, compactTempFacts, compactCapacityFacts;
     private final PackSchematicView schematic;
     private final FlowOverlayView flow;
@@ -100,7 +100,8 @@ final class StatusPage extends FrameLayout {
         LinearLayout sensorsSw = swatches(context, new String[] { "<35 \u00b0C", "35\u201342 \u00b0C", ">42 \u00b0C" });
         cellsSwatches = cellsSw;
         sensorsSwatches = sensorsSw;
-        leg.addView(scaleRow(context, legendCells, cellsSw),
+        View cellScale = scaleRow(context, legendCells, cellsSw);
+        leg.addView(cellScale,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3));
         View sensorScale = scaleRow(context, legendSensors, sensorsSw);
         sensorScale.setTag("pack_sensor_legend");
@@ -119,6 +120,8 @@ final class StatusPage extends FrameLayout {
         packWrap = wrap;
         legend = leg;
         schematicPanel = wrap;
+        cellScaleView = cellScale;
+        sensorScaleView = sensorScale;
 
         // facts: cells, sensors, energy totals (3 : 3 : 4.5 like the window CSS)
         LinearLayout facts = new LinearLayout(context);
@@ -164,6 +167,10 @@ final class StatusPage extends FrameLayout {
         facts.addView(capBox, margins(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 4.5f), s.px(18), 0, 0, 0));
         card.addView(facts, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(18), 0, 0));
+        factsRow = facts;
+        cellFactsGroup = cellGroup;
+        tempFactsGroup = tempGroup;
+        capFactsGroup = capBox;
 
         showCells("cells".equals(prefs.getString(PREF_VIEW, "schematic")), false);
         draw(new JSONObject());
@@ -267,13 +274,27 @@ final class StatusPage extends FrameLayout {
         set(capRemainingNote, x.remainingNote);
         capacityBattery.set(x.remainingShare, x.usedShare, x.lossShare);
         if (VehicleProfile.hidesUnavailableReadings()) {
-            // what the car does not give (usable and remaining until measured on drives) is left out, the battery too
+            // what the car does not give (usable and remaining until measured on drives, or absent BMS cells/sensors)
+            // is left out instead of drawing empty "--" panels
+            boolean noBmsFacts = VehicleProfile.bmsDetailNotReported() && !x.hybridSummary;
+            boolean nominal = !UiFormat.MISSING.equals(x.nominal);
             boolean usable = !UiFormat.MISSING.equals(x.usable), remaining = !UiFormat.MISSING.equals(x.remaining);
+            shown(cellFactsGroup, !noBmsFacts);
+            shown(tempFactsGroup, !noBmsFacts);
+            shown(cellScaleView, !noBmsFacts);
+            shown(sensorScaleView, !noBmsFacts);
+            shown((View) capNominal.getParent(), !noBmsFacts || nominal);
             shown((View) capUsable.getParent(), usable);
             shown((View) capRemaining.getParent(), remaining);
             shown(capacityBattery, remaining);
-            // Reserve its column even without capacity readings, so the other legends stay over their facts.
-            capLegend.setVisibility(usable || remaining ? View.VISIBLE : View.INVISIBLE);
+            boolean anyCap = (!noBmsFacts || nominal) || usable || remaining;
+            shown(capFactsGroup, anyCap);
+            boolean anyFacts = !noBmsFacts || anyCap;
+            shown(factsRow, anyFacts);
+            // Reserve its column even without capacity readings when BMS/hybrid facts are shown, so legends stay aligned.
+            capLegend.setVisibility(usable || remaining ? View.VISIBLE : noBmsFacts ? View.GONE : View.INVISIBLE);
+            legend.setVisibility(VehicleProfile.showsPackSchematic() && anyFacts && (!noBmsFacts || usable || remaining)
+                    ? View.VISIBLE : View.GONE);
         }
 
         if (compact && !VehicleProfile.showsPackSchematic()) {

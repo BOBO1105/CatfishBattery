@@ -77,11 +77,13 @@ public final class UiSmokeInstrumentation extends Instrumentation {
             });
             String[] pages = {"status", "cells", "energy", "charging", "history", "health", "data", "settings"};
             for (String page : pages) {
-                boolean supported = !"health".equals(page) || capability("showsHealthPage");
+                boolean supported = "cells".equals(page) ? capability("showsCellsView")
+                        : !"health".equals(page) || capability("showsHealthPage");
                 if (!supported) {
                     onUi(() -> {
-                        if (current.findViewById(R.id.battery_tab_health).getVisibility() != View.GONE)
-                            throw new AssertionError("Health must be hidden when its data capability is absent");
+                        int id = "cells".equals(page) ? R.id.battery_tab_cells : R.id.battery_tab_health;
+                        if (current.findViewById(id).getVisibility() != View.GONE)
+                            throw new AssertionError(page + " must be hidden when its capability is absent");
                     });
                     capabilitySkips.put(page);
                     continue;

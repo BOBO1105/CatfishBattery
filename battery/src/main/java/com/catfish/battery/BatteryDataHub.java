@@ -48,6 +48,7 @@ final class BatteryDataHub {
         boolean originalDx11 = "com.catfish.battery.lynk08".equals(packageName);
         if (route == VehicleProfile.Route.BOSCH_EVCC) return "battery-history-" + VehicleProfile.model().name().toLowerCase(java.util.Locale.ROOT);
         if (route == VehicleProfile.Route.UNMATCHED) return "battery-history-unmatched";
+        if (route == VehicleProfile.Route.E22H) return "battery-history-e22h";
         if ((route == VehicleProfile.Route.DX11) == originalDx11) return "battery-history";
         return route == VehicleProfile.Route.DX11 ? "battery-history-dx11" : "battery-history-e245";
     }

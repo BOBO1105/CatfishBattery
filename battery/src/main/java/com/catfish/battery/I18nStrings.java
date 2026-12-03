@@ -627,6 +627,12 @@ final class I18nStrings {
 
         // ---- Data connection (built-in vs EVCC Open API) ----
         put("Data connection", "数据连接",
+            "This model reads telemetry via EVCC Open API (CAPI). Keep EVCC Open API mode enabled and authorized.",
+                "该车型通过 EVCC 开放 API（CAPI）读取车辆数据，请保持 EVCC 开放 API 模式开启并完成授权。",
+            "Requires EVCC Open API", "需要开启 EVCC 开放 API",
+            "AC charge power", "交流充电功率",
+            "AC charger voltage", "交流充电电压",
+            "Charge ETA", "充满剩余时间",
             "EVCC can fall back to supported built-in signals. Odometer prefers EVCC CAN (0.1 km) and falls back to VHAL.",
                 "EVCC 缺项时可自动回退到自有通道。总里程优先读取 EVCC CAN（0.1 km），否则回退到 VHAL。",
             "EVCC can fall back to supported built-in signals. Total mileage requires EVCC CAN.",
