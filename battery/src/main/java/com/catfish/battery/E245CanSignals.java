@@ -24,6 +24,6 @@ final class E245CanSignals {
         out.put(ODOMETER_BACKUP, new Entry(ODOMETER_BACKUP, CanSpiDecoder.ODOMETER_HIRES, .1, 1999999));
         return Collections.unmodifiableMap(out);
     }
-    static final int ODOMETER_BACKUP = 0x7F030001;
+    static final int ODOMETER_BACKUP = 0x7F050001;
     private E245CanSignals() { }
 }

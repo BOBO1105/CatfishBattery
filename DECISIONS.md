@@ -1,5 +1,23 @@
 # Decisions
 
+## 2026-12-03 · 1.9.15 / 42：领克 Z20（E335 纯电）实车适配、原生 VHAL 握手与内部键去重修复
+
+- 以 PR #2（`lemonwillbebetter`，保留提交 `005fb3b` 合入历史，移除根目录草稿文档）为起点，先对领克 Z20 实车（`se1000_e335_slave` / Android 11 / 2560×1600 / `user 11`）完成全量只读摸底，再落地纯电协议、数据与界面适配：
+  - **实车只读摸底结论**：实车提供 861 项 VHAL 配置（221 项实时值）、3807 项 APVP 信号（`e335_cn_apvp_signal_config.json`，80 项实时值）与 180 项 APCP 配置；无 `canspi`/MQTT、无 CAN 接口流量、无 DBC/ARXML，且无 `VehicleDiagIF`（无法读取单体电压、包内温度、BMS 剩余电量与 SOH，相应页面与字段严格隐藏或显示 `--`）。
+  - **协议隔离与关键信号修正**：
+    - `VehiclePlatform` / `VehicleProfile` 接入 `LYNK_Z20`（`e335`），通过语义能力方法（`dx11ApvpTableName`、`usesDirectRatedRangeSignal`、`usesApvpTireTemps`、`usesWhlMotSingleMotor`、`usesApvpChargeTargetFeedback`、`hasCombustionEngine = false`）隔离纯电 Z20 与 2023/2026 款领克 08，避免手选车型跨协议误读。
+    - `ApvpSignalConfig.loadPlatformTable()` 按车型加载 `e335_cn_apvp_signal_config.json`，修复原生 APVP 无法解析 `dx11_cn_apvp_signal_config.json` 的断链问题。
+    - 实车发现 Z20 在动态续航模式下 `DstEstimdToEmptyForDrvgElec` 仍直接上报 CLTC 标准工况剩余续航（`393 km`），`DstEstimdToEmptyForTarSoc1` / VHAL `0x21607338` 上报目标 SOC 满电续航（`422 km`），`BookChrgnTarValFb` 上报充电目标（`100 %`），APVP `LeFrnt/RiFrnt/LeRe/RiReTireMsgT` 上报真实胎温（`19/18/18/19 °C`，规避 VHAL `0x27607477` 的 `-100 °C` 固件偏移），`HvConvPwrAct` 在 DC-DC 工作时恒为 `0 W`（在 `SchematicData` 回退至 `12 V 电压 × 低压侧电流`，并在 `DataSheet` 隐藏死零 ZCU 读数）；`HvCabinThermPwrCns1` / `HVBatteryThermPwrCns1` / `MotSysPowCnsUIdc1` 经实车核验为累计能耗计数器，严禁映射为瞬时功率。
+  - **纯电界面适配**：`StatusFacts` 为无单体纯电车提供 6 项纯电车况底卡（标准工况续航、驾驶模式/动能回收、车机电耗/小计里程、座舱/车外温度与电池状态、四轮胎压、保养提醒）及「驾驶与车况」图例；`DataSheet` 与「设置 › 数据连接」全面移除混动/燃油/P1-P3 项，单驱动电机统一标注为 `WhlMotSysUdc / Idc`，车机报告容量注明可能随电池包电压浮动。
+  - **两项跨车型实车根因修复**：
+    1. **`VhalStream.java` 启动竞争**：原实现发起 `StartPropertyValuesStream` 后 0 ms 即发 `SendAllPropertyValuesToStream` 且不重试，在 Z20 `:40004` 稳定触发 `ABORTED: values not completed` 导致全量 VHAL 初始快照丢失。现增加分段延迟与重试（`300 / 600 / 1200 / 2500 ms`），全部耗尽且未收到批次时自动重连。
+    2. **内部合成键碰撞**：实车巡检数据页发现 `CapiHybridSignals`（原 `0x7F020001..04`）与 `Lynk08Vhal`（`0x7F020001..09`）发生键冲突（右前/左后胎压 `2.7 bar` 串入空调/电池温控功率显示为 `3 W`），且 `E245CanSignals.ODOMETER_BACKUP` 与 `E22hCapiSignals.AC_CHARGE_KW` 复用 `0x7F030001`。现分桶迁移至 `0x7F04xxxx` 与 `0x7F05xxxx` 并增加全量合成键全局唯一性单测守护。
+- **验证分级**：
+  - 本地验证：`:battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease` 全部通过（492 项 JVM 单测 0 失败，`ReadOnlyPolicyTest` / `I18nStringsTest` / `LynkZ20Test` / `VhalStreamTest` 全部通过，`lintRelease` 0 错误），Python 工具单测 8/8 通过。
+  - 实车验证（领克 Z20 `se1000_e335_slave`，`user 11`，驻车 P 挡，正式签名 `9ba0cfc4…e7d2`；因车机原装为非官方签名测试版，经用户明确确认备份历史后卸载迁移一次，随后均以 `pm install -r` 覆盖安装，历史目录 inode `904309` 与 `battery-log.csv` 完整保留）：原生 VHAL（`:40004`，642 项）与 APVP（`:40005`，42 项）全量在线，逐页视觉巡检示意图（含 3 张右上滑页）、电耗、充电、历史、数据（全表滚动）与设置 › 数据连接（29 项实时在线、9 项车辆未上报项如实标记不可用），进程零崩溃、历史正常追加。
+  - 待补充验证：行驶工况、交直流充电、V2L 对外放电，以及更换签名后在车机 EVCC 内完成一次只读重新授权后的 EVCC 开放 API 实时通路。
+- 按用户授权递增版本至 `1.9.15`（`versionCode 42`，包名 `com.catfish.battery`，`minSdk 28`，正式签名 `9ba0cfc4…e7d2`），完成 PR #2 合并提交并推送 `main` 与 `v1.9.15` 标签，由 GitHub Actions 自动构建签名发布至 GitHub Releases 并上传上线 EVCC 应用商店，实际结果以 CI 流水线为准。
+
 ## 2026-12-03 · 1.9.14 / 41：银河 L6 EM-i 双电机负载实车补齐、历史温度回退与 VHAL 日志治理
 
 - 实车试驾与驻车发动机启动联合采样（`FS12-A1` / `IHU040G` / Android 9 / EVCC 3.5.41 / `basedata_AC` `e02606.json`）查明 L6 EM-i 双电机物理映射：

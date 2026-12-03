@@ -163,7 +163,8 @@ final class DataSheet {
         row("Capacity", "容量", f(n(v, "ah"), 1, " Ah"), source("hvBattCap", "HvBattCap"), "Reported by the BMS (rated, not aged)", "BMS 上报的额定容量，不含衰减");
         if (VehicleProfile.reportsPackCapacity()) {
             row("Reported pack capacity", "车机报告容量", f(n(v, "reportedKwh"), 2, " kWh"), source("nominalWh", ""),
-                    "Capacity reported by the head unit, converted from Wh", "车机上报的容量，由 Wh 换算");
+                    "Capacity reported by the head unit, converted from Wh (may vary with pack voltage)",
+                    "车机上报的容量，由 Wh 换算（可能随电池包电压浮动）");
         } else {
             boolean nmc = VehicleProfile.nmcPack();
             row("Nominal energy", "标称电量", f(nominalKwh, 2, " kWh"), "",
@@ -229,7 +230,7 @@ final class DataSheet {
         String rangeSrc = d.optString("rangeSource", "");
         boolean electricRange = detailed || VehicleProfile.rangeRemainingIsCombined();
         row(electricRange ? "Displayed electric range" : "Car range", electricRange ? "仪表纯电续航" : "车机续航", f(n(d, "rangeKm"), 0, " km"), rangeSrc.isEmpty() ? source("rangeKm", "VHAL RANGE_REMAINING") : rangeSrc, "As the car shows it, under its display mode", "车机显示的续航，跟随车机的显示模式");
-        if (detailed) {
+        if (detailed && !VehicleProfile.usesDirectRatedRangeSignal()) {
             row("Estimated electric range (APVP)", "纯电预估续航（APVP）", f(n(flow, "dx11EstimatedRangeKm"), 0, " km"),
                     source("dx11EstimatedRangeKm", ""), "Separately reported electric range estimate", "单独上报的纯电预估里程");
         }
@@ -260,7 +261,8 @@ final class DataSheet {
         }
 
         if (hy != null) {
-            group("Hybrid & powertrain", "混动与动力");
+            if (hybrid) group("Hybrid & powertrain", "混动与动力");
+            else group("Drive & powertrain", "驾驶与动力");
             double driveMode = n(hy, "driveMode");
             row("Drive mode", "驾驶模式", Double.isFinite(driveMode) ? I18n.t(Lynk08Vhal.driveModeLabel(driveMode)) : "",
                     source("driveMode", ""), "Current vehicle drive mode selection", "车辆当前驾驶模式");
@@ -332,21 +334,28 @@ final class DataSheet {
         row("Converter efficiency", "转换效率", f(SchematicReadings.converterEfficiency(volts * hiA, lv * loA), 0, " %"), "",
                 "12 V side ÷ HV side; unavailable when input is too low or sampled output exceeds input",
                 "低压侧 ÷ 高压侧；输入过低或采样输出大于输入时不显示");
-        row("Converter power (ZCU)", "DC-DC 功率（ZCU）", f(n(d, "dcdcW"), 0, " W"), source("dcdcW", "HvConvPwrAct"), "The zone controller's figure, 20 W steps", "区域控制器给出的值，精度 20 W");
+        double zcuConvW = n(d, "dcdcW");
+        boolean deadZeroZcuConv = on instanceof Boolean && (Boolean) on && zcuConvW == 0 && lv * loA > 20;
+        row("Converter power (ZCU)", "DC-DC 功率（ZCU）", deadZeroZcuConv ? "" : f(zcuConvW, 0, " W"), source("dcdcW", "HvConvPwrAct"), "The zone controller's figure, 20 W steps", "区域控制器给出的值，精度 20 W");
         row("12 V battery SOC", "12 V 蓄电池 SOC", VehicleProfile.lvSocNotReported() ? "" : f(n(d, "socRaw"), 1, " %"), source("socRaw", "BattSocRaw (ZCU battery sensor)"),
                 "From the 12 V battery sensor; sits near 100 % while the DC-DC keeps it charged", "来自 12 V 蓄电池传感器；DC-DC 持续补电时通常接近 100 %");
 
         group("Loads", "负载");
         boolean elecMot2 = VehicleProfile.usesElecMot2DualMotor();
+        boolean singleWhlMot = VehicleProfile.usesWhlMotSingleMotor();
         double isgV = n(d, "isgVoltageV"), isgA = n(d, "isgCurrentA"), isg = isgV * isgA;
         double whlV = n(flow, "whlMotV"), whlA = n(flow, "whlMotA"), whl = n(flow, "whlMotW");
         double motor = SchematicReadings.motorPower(isg, whl);
-        row("Motor", "电机", f(motor, 0, " W"), sources(Double.isFinite(whl)
+        row("Motor", "电机", f(motor, 0, " W"), sources(singleWhlMot ? "WhlMotSysUdc × WhlMotSysIdc"
+                : Double.isFinite(whl)
                 ? (elecMot2 ? "IsgUDc × IsgIDc + ElecMot2UDc × ElecMot2IDc" : "IsgUDc × IsgIDc + WhlMotSysUdc × WhlMotSysIdc")
                 : "IsgUDc × IsgIDc",
                 "isgVoltageV", "isgCurrentA", "whlMotV", "whlMotA"), "Inverter voltage × current", "电机控制器电压 × 电流");
         if (hy != null) {
-            if (elecMot2) {
+            if (singleWhlMot) {
+                row("Traction motor", "驱动电机", join(" · ", f(whlV, 1, " V"), f(whlA, 1, " A"), f(whl, 0, " W")),
+                        sources("WhlMotSysUdc / Idc", "whlMotV", "whlMotA"), "Traction motor bus voltage, current and power", "驱动电机母线电压、电流与功率");
+            } else if (elecMot2) {
                 row("P3 traction motor", "P3 驱动电机", join(" · ", f(isgV, 1, " V"), f(isgA, 1, " A"), f(isg, 0, " W")),
                         sources("IsgUDc / IsgIDc", "isgVoltageV", "isgCurrentA"), "P3 drive motor bus voltage, current and power", "P3 驱动电机母线电压、电流与功率");
                 row("P1 ISG motor", "P1 发电/启动电机", join(" · ", f(whlV, 1, " V"), f(whlA, 1, " A"), f(whl, 0, " W")),

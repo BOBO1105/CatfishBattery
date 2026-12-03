@@ -32,6 +32,8 @@ final class VehicleProfile {
         LYNK_08("领克 08", "Lynk & Co 08", "DX11"),
         // 2026 Lynk & Co 08 EM-P (DX11-A1, GEEA 3.0): an E245-family data car, not the 2023 DX11's protocol
         LYNK_08_2026("领克 08（26 款）", "Lynk & Co 08 (2026)", "DX11-A1"),
+        // Lynk & Co Z20 (pure EV, se1000_e335_slave): SiEngine VHAL ids matching DX11, but a BEV with no hybrid signals.
+        LYNK_Z20("领克 Z20", "Lynk & Co Z20", "E335"),
         GENERIC("--", "--", "");
 
         final String zh, en, code;
@@ -101,6 +103,10 @@ final class VehicleProfile {
         // (e.g. "E22H___7", "E22H___5", "E22H___4"). Exclude dash-suffixed variants like "E22H-B1" (aligned with
         // EX2/E245) as well as overseas EX2 (E22) and generic IHU801G builds.
         if (e22hCode(m)) return new Identification(Model.XINGYUAN, "Build.MODEL");
+        // Owner-supplied diagnostic 2026-11-25: Build.MODEL se1000_e335_slave, PRODUCT se1000_e335_slave_car,
+        // Android 11, pure EV. Match the e335 code on either build field, ahead of the generic Geely-name checks.
+        if (isZ20Code(m)) return new Identification(Model.LYNK_Z20, "Build.MODEL");
+        if (platform == VehiclePlatform.LYNK_Z20) return new Identification(Model.LYNK_Z20, "Build.PRODUCT");
         if (oldDx11Code(m)) return new Identification(Model.LYNK_08, "Build.MODEL");
         if (platform == VehiclePlatform.LYNK_08) return new Identification(Model.LYNK_08, "Build.PRODUCT");
         if (m.equals("e245")) return new Identification(Model.GALAXY_E5, "Build.MODEL");
@@ -122,6 +128,11 @@ final class VehicleProfile {
     }
 
     static final String STARSHIP_7_BUILD = "p145-a1-e04", LYNK_08_2026_BUILD = "dx11-a1";
+
+    /** Z20's build model is se1000_e335_slave; accept the bare e335 code too (normalized lower-case). */
+    private static boolean isZ20Code(String model) {
+        return model.equals("e335") || model.equals("se1000_e335_slave");
+    }
 
     private static boolean oldDx11Code(String model) {
         return model.equals("dx11") || model.equals("se1000_dx11_slave");
@@ -416,11 +427,15 @@ final class VehicleProfile {
         if ((detected == Model.GALAXY_L6_EMI || detected == Model.STARSHIP_7_2025 || detected == Model.XINGYUAN)
                 && selected != null && selected != detected)
             return Route.UNMATCHED;
-        // a 2026 Lynk 08 never reads through the 2023 DX11's vendor ids, even when that model is picked by hand
-        if (detected == Model.LYNK_08_2026 && selected == Model.LYNK_08) return Route.UNMATCHED;
+        // a 2026 Lynk 08 never reads through the 2023 DX11 or Z20 SiEngine vendor ids, even when picked by hand
+        if (detected == Model.LYNK_08_2026 && (selected == Model.LYNK_08 || selected == Model.LYNK_Z20))
+            return Route.UNMATCHED;
+        // DX11 (2023 Lynk 08 PHEV) and E335 (Lynk Z20 BEV) share the SiEngine VHAL route but have distinct APVP tables
+        // and capabilities; manual overrides away from either detected car stay unmatched rather than misrouting.
+        if ((detected == Model.LYNK_08 || detected == Model.LYNK_Z20) && selected != null && selected != detected)
+            return Route.UNMATCHED;
         Model active = selected == null ? detected : selected;
-        if (active == Model.LYNK_08) return Route.DX11;
-        if (detected == Model.LYNK_08) return Route.UNMATCHED;
+        if (active == Model.LYNK_Z20 || active == Model.LYNK_08) return Route.DX11;
         if (active == Model.XINGYUAN) return Route.E22H;
         return Route.E245;
     }
@@ -435,6 +450,26 @@ final class VehicleProfile {
     static boolean hasNativeGrpcStreams() { return usesE245Protocols() || usesLynk08Signals(); }
     /** Android 9 CAPI hybrids (FS12-A1 / bare P145) have no native VHAL gRPC :40004 service; APVP :40005 still runs. */
     static boolean hasNativeVhalStream() { return hasNativeGrpcStreams() && !readsCapiHybridTelemetry(); }
+    /** APVP signal config filename under /vendor/etc/transfers/libapvp for SiEngine (Route.DX11) vehicles. */
+    static String dx11ApvpTableName() {
+        return usesLynk08Signals() && !hasCombustionEngine()
+                ? "e335_cn_apvp_signal_config.json" : "dx11_cn_apvp_signal_config.json";
+    }
+    /**
+     * Real-car verified on Z20 (2026-12-03, ShowTypOfDTESet=2 dynamic): APVP DstEstimdToEmptyForDrvgElec (394 km at
+     * 74 % SOC) is always the CLTC rated remaining range, and DstEstimdToEmptyForTarSoc1 / VHAL 0x21607338 (422 km)
+     * is the full range at the configured charge target SOC.
+     */
+    static boolean usesDirectRatedRangeSignal() { return usesLynk08Signals() && !hasCombustionEngine(); }
+    /**
+     * Real-car verified on Z20 (2026-12-03): VHAL TIRE_TEMPERATURE (0x27607477) carries a -100 °C firmware offset
+     * (-81 / -77 °C vs 20 °C ambient), while APVP LeFrnt/RiFrnt/LeRe/RiReTireMsgT report exact °C (19 / 19 / 23 / 19).
+     */
+    static boolean usesApvpTireTemps() { return usesLynk08Signals() && !hasCombustionEngine(); }
+    /** Pure-EV SiEngine traction bus: WhlMotSysUdc/Idc is the sole traction motor (IsgUDc/Idc stay 0 V / 0 A). */
+    static boolean usesWhlMotSingleMotor() { return usesLynk08Signals() && !hasCombustionEngine(); }
+    /** Real-car verified on Z20 (2026-12-03): VHAL CHARGE_FUNC_CHARGING_SOC is absent; APVP BookChrgnTarValFb reports %. */
+    static boolean usesApvpChargeTargetFeedback() { return usesLynk08Signals() && !hasCombustionEngine(); }
     static boolean supportsCanOdometerOverride() { return usesLynk08Signals(); }
     static boolean hasNativeCarPropertyReadings() { return usesLynk08Signals(); }
     // CAPI hybrids require their independently audited firmware gates as well as the model capability.
@@ -491,7 +526,9 @@ final class VehicleProfile {
     }
 
     /** A plug-in hybrid: the engine can drive the wheels or charge the pack, so driving use counts electric km only. */
-    static boolean hasCombustionEngine() { return usesLynk08Signals() || geea3Hybrid() || readsCapiHybridTelemetry(); }
+    static boolean hasCombustionEngine() {
+        return (usesLynk08Signals() && model() != Model.LYNK_Z20) || geea3Hybrid() || readsCapiHybridTelemetry();
+    }
 
     /**
      * VHAL RANGE_REMAINING is the combined electric + fuel range (Starship 7: 319 = 198 electric + 121 fuel,

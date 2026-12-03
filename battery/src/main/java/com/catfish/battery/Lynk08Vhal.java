@@ -14,7 +14,9 @@ final class Lynk08Vhal {
     // Core EV / pack / charging VHAL IDs (area 0)
     static final int DISPLAY_PERCENT = 559969079;
     static final int CLUSTER_PERCENT = 559972461;
+    static final int Z20_CLUSTER_PERCENT = 559972446;      // 0x2160805e DispHvBattLvlOfChrg on E335 (Lynk & Co Z20)
     static final int ELECTRIC_RANGE = 559969024;
+    static final int CHARGING_RANGE_ID = 559969080;        // 0x21607338 TYPE_CHARGING_ENDURANCE_MILEAGE (km at target SOC)
     static final int CHARGE_TARGET_SOC = 559968916;
     static final int CHARGE_STATE = 557872045, CONNECTOR_STATE = 557871791;
     static final int CAPACITY_WH = 291504390;
@@ -69,7 +71,9 @@ final class Lynk08Vhal {
     enum Signal {
         DISPLAY(DISPLAY_PERCENT, "TYPE_EV_BATTERY_PERCENTAGE", 0, 100),
         CLUSTER(CLUSTER_PERCENT, "DispHvBattLvlOfChrg", 0, 100),
+        Z20_CLUSTER(Z20_CLUSTER_PERCENT, "DispHvBattLvlOfChrg", 0, 100),
         RANGE(ELECTRIC_RANGE, "SENSOR_TYPE_ENDURANCE_MILEAGE_EV", 0, 1500),
+        CHARGING_RANGE(CHARGING_RANGE_ID, "TYPE_CHARGING_ENDURANCE_MILEAGE", 1, 2000),
         CAPACITY(CAPACITY_WH, "INFO_EV_BATTERY_CAPACITY", 1000, 300000),
         CHARGE_TARGET(CHARGE_TARGET_SOC, "CHARGE_FUNC_CHARGING_SOC", 1, 100),
         CHARGING(CHARGE_STATE, "CHARGE_FUNC_CHARGING_DISCHARGING_STATE", 0, 31, true),
@@ -168,6 +172,36 @@ final class Lynk08Vhal {
     static Signal byKey(int key) { return BY_KEY.get(key); }
 
     static Signal byIdAndArea(int id, int area) { return BY_ID_AREA.get(idAreaKey(id, area)); }
+
+    /** Signals present only on PHEV DX11 (Lynk & Co 08), omitted on pure-EV SiEngine cars like Z20. */
+    static boolean isHybridOnly(Signal s) {
+        switch (s) {
+            case CLUSTER:
+            case CHARGE_TARGET:
+            case FUEL_RANGE:
+            case COMBINED_RANGE:
+            case FUEL_PERCENT:
+            case HYBRID_HOLD_SOC:
+            case HYBRID_BATTERY_MODE:
+            case ENGINE_MILEAGE:
+            case FUEL_SAVED:
+            case TRIP_AVG_FUEL:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** Signals added specifically for E335 (Lynk & Co Z20); kept off 2023 DX11 subscriptions. */
+    static boolean isZ20Only(Signal s) {
+        return s == Signal.Z20_CLUSTER || s == Signal.CHARGING_RANGE;
+    }
+
+    /** VHAL tire temperature carries a -100 °C offset on Z20; APVP LeFrnt/RiFrnt/LeRe/RiReTireMsgT replace it there. */
+    static boolean isVhalTireTemp(Signal s) {
+        return s == Signal.TIRE_TEMP_FL || s == Signal.TIRE_TEMP_FR
+                || s == Signal.TIRE_TEMP_RL || s == Signal.TIRE_TEMP_RR;
+    }
 
     static boolean isDcChargingState(double v) { return v == 15 || v == 24 || v == 28; }
     static boolean isAcChargingState(double v) { return v == 2 || v == 30; }
@@ -339,6 +373,8 @@ final class Lynk08Vhal {
         Object car = CarProps.manager(context);
         Map<Signal, Double> current = new EnumMap<>(Signal.class);
         for (Signal s : Signal.values()) {
+            if (!VehicleProfile.hasCombustionEngine() && (isHybridOnly(s) || (VehicleProfile.usesApvpTireTemps() && isVhalTireTemp(s)))) continue;
+            if (VehicleProfile.hasCombustionEngine() && isZ20Only(s)) continue;
             synchronized (this) { if (stream.containsKey(s)) continue; }
             Number result = CarProps.readArea(car, s.id, s.area, s.integerType() ? Integer.class : Float.class);
             if (result != null && s.valid(result.doubleValue())) current.put(s, result.doubleValue());

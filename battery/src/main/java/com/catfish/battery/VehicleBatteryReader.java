@@ -339,8 +339,10 @@ public final class VehicleBatteryReader {
                     readScalar(floats, integers, DC_CHARGE_KW, 0d, 400d),
                     VehicleProfile.thermalPowerNotReported() ? null : readScalar(floats, integers, cabinThermalKey(), 0d, thermalMaxW()),
                     VehicleProfile.thermalPowerNotReported() ? null : readScalar(floats, integers, batteryThermalKey(), 0d, thermalMaxW()),
-                    readScalar(floats, integers, DCDC_W, 0d, 10000d), readScalar(floats, integers, ISG_CURRENT_A, -1000d, 1000d),
-                    readScalar(floats, integers, ISG_VOLTAGE_V, 0d, 1000d), readScalar(floats, integers, TOT_DRIVE_PWR, -1000000d, 1000000d),
+                    readScalar(floats, integers, DCDC_W, 0d, 10000d),
+                    VehicleProfile.usesWhlMotSingleMotor() ? null : readScalar(floats, integers, ISG_CURRENT_A, -1000d, 1000d),
+                    VehicleProfile.usesWhlMotSingleMotor() ? null : readScalar(floats, integers, ISG_VOLTAGE_V, 0d, 1000d),
+                    readScalar(floats, integers, TOT_DRIVE_PWR, -1000000d, 1000000d),
                     readScalar(floats, integers, BATT_CAP_ESTIMD, 0d, 1000000d), readScalar(floats, integers, HV_BATT_CAP, 0d, 1000000d),
                     (apvpConnected || evccConnected || nativeCanConnected || dx11 != null) ? flowJson(evccMode) : "{}");
             if (dx11 != null) {
@@ -529,7 +531,8 @@ public final class VehicleBatteryReader {
                 propertyId == ApvpBatteryStream.SENSOR_COUNT || propertyId == ApvpBatteryStream.RANGE_MODE ||
                 propertyId == ApvpBatteryStream.FULL_RANGE || propertyId == ApvpBatteryStream.RATED_REMAIN ||
                 propertyId == ApvpBatteryStream.SPEED_MS || propertyId == CapiHybridSignals.HOLD_SOC ||
-                (propertyId >= ApvpBatteryStream.DX11_DISPLAY_SOC && propertyId <= ApvpBatteryStream.DX11_TOTAL_CHRG_MIN);
+                (propertyId >= ApvpBatteryStream.DX11_DISPLAY_SOC && propertyId <= ApvpBatteryStream.DX11_TOTAL_CHRG_MIN) ||
+                (propertyId >= ApvpBatteryStream.DX11_CHARGE_TARGET_FB && propertyId <= ApvpBatteryStream.DX11_TIRE_T_RR);
     }
 
     private static boolean isFlowId(int propertyId) {
@@ -541,9 +544,16 @@ public final class VehicleBatteryReader {
     private synchronized String flowJson(boolean evccMode) {
         StringBuilder b = new StringBuilder("{");
         for (int i = 0; i < FLOW_IDS.length; i++) {
-            Double value = dx11 != null && FLOW_IDS[i] == 291504192
-                    ? dx11Number(Lynk08Vhal.CHARGE_TARGET_SOC, 1, 100, evccMode)
-                    : readApvpScalar(FLOW_IDS[i], -1e9, 1e9);
+            Double value;
+            if (dx11 != null && FLOW_IDS[i] == 291504192) {
+                value = VehicleProfile.usesApvpChargeTargetFeedback()
+                        ? dx11Number(ApvpBatteryStream.DX11_CHARGE_TARGET_FB, 1, 100, evccMode)
+                        : dx11Number(Lynk08Vhal.CHARGE_TARGET_SOC, 1, 100, evccMode);
+                if (value == null && !VehicleProfile.usesApvpChargeTargetFeedback())
+                    value = dx11Number(ApvpBatteryStream.DX11_CHARGE_TARGET_FB, 1, 100, evccMode);
+            } else {
+                value = readApvpScalar(FLOW_IDS[i], -1e9, 1e9);
+            }
             b.append(i > 0 ? "," : "").append('"').append(FLOW_KEYS[i]).append("\":").append(Snapshot.number(value));
         }
         if (dx11 != null) {
@@ -554,7 +564,9 @@ public final class VehicleBatteryReader {
             Double whlV = readApvpScalar(ApvpBatteryStream.WHL_MOT_V, 0, 1000);
             Double whlA = readApvpScalar(ApvpBatteryStream.WHL_MOT_A, -1000, 1000);
             Double whlW = whlV != null && whlA != null ? Double.valueOf(whlV * whlA) : null;
-            b.append(",\"dx11EstimatedRangeKm\":").append(Snapshot.number(readApvpScalar(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 0, 1500)))
+            Double estRange = VehicleProfile.usesDirectRatedRangeSignal()
+                    ? null : readApvpScalar(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 0, 1500);
+            b.append(",\"dx11EstimatedRangeKm\":").append(Snapshot.number(estRange))
                     .append(",\"dx11ChargeState\":").append(Snapshot.number(charging))
                     .append(",\"dx11ConnectorState\":").append(Snapshot.number(connector))
                     .append(",\"dx11ChargingKind\":").append(kind == null ? "null" : org.json.JSONObject.quote(kind))
@@ -571,9 +583,15 @@ public final class VehicleBatteryReader {
                     .append(",\"whlMotW\":").append(Snapshot.number(whlW));
         }
         // range display mode (1 rated, 2 dynamic) and the full-charge range under it
+        Double fullRange = readApvpScalar(ApvpBatteryStream.FULL_RANGE, 1, 2000);
+        if (fullRange == null && dx11 != null && VehicleProfile.usesDirectRatedRangeSignal()) {
+            fullRange = dx11Number(Lynk08Vhal.CHARGING_RANGE_ID, 1, 2000, evccMode);
+        }
         b.append(",\"rangeMode\":").append(Snapshot.number(readApvpScalar(ApvpBatteryStream.RANGE_MODE, 0, 10)))
-         .append(",\"fullRangeKm\":").append(Snapshot.number(readApvpScalar(ApvpBatteryStream.FULL_RANGE, 1, 2000)));
-        Double ratedRemain = readApvpScalar(ApvpBatteryStream.RATED_REMAIN, 0, 2000);
+         .append(",\"fullRangeKm\":").append(Snapshot.number(fullRange));
+        Double ratedRemain = dx11 != null && VehicleProfile.usesDirectRatedRangeSignal()
+                ? dx11Number(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 1, 2000, evccMode)
+                : readApvpScalar(ApvpBatteryStream.RATED_REMAIN, 0, 2000);
         if (ratedRemain != null && !Double.isFinite(CarSignals.givenRange(ratedRemain))) ratedRemain = null;
         b.append(",\"ratedRemainKm\":").append(Snapshot.number(ratedRemain));
         b.append(",\"climatePowerW\":").append(Snapshot.number(readApvpScalar(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046)))
@@ -803,6 +821,8 @@ public final class VehicleBatteryReader {
             if (display.known()) return display;
             display = dx11.reading(Lynk08Vhal.Signal.CLUSTER);
             if (display.known()) return display;
+            display = dx11.reading(Lynk08Vhal.Signal.Z20_CLUSTER);
+            if (display.known()) return display;
             key = ApvpBatteryStream.DX11_DISPLAY_SOC;
         } else if (key == RANGE_KM) {
             signal = Lynk08Vhal.Signal.RANGE;
@@ -821,22 +841,26 @@ public final class VehicleBatteryReader {
 
     private String dx11HybridJson(boolean evcc) {
         org.json.JSONObject o = new org.json.JSONObject();
+        boolean hybrid = VehicleProfile.hasCombustionEngine();
+        boolean apvpTireT = VehicleProfile.usesApvpTireTemps();
         try {
-            putOpt(o, "fuelRangeKm", dx11Number(Lynk08Vhal.FUEL_RANGE_ID, 0, 2000, evcc));
-            putOpt(o, "combinedRangeKm", dx11Number(Lynk08Vhal.KEY_COMBINED_RANGE, 0, 3000, evcc));
-            putOpt(o, "fuelPct", dx11Number(Lynk08Vhal.FUEL_PERCENT_ID, 0, 100, evcc));
-            putOpt(o, "hybridHoldSoc", dx11Number(Lynk08Vhal.HYBRID_HOLD_SOC_ID, 0, 100, evcc));
-            putOpt(o, "hybridBatteryMode", dx11Number(Lynk08Vhal.HYBRID_BATTERY_MODE_ID, 0, 10, evcc));
-            putOpt(o, "apvpBatteryUsageMode", dx11Number(ApvpBatteryStream.DX11_BATT_USAGE_MODE, 0, 7, evcc));
+            if (hybrid) {
+                putOpt(o, "fuelRangeKm", dx11Number(Lynk08Vhal.FUEL_RANGE_ID, 0, 2000, evcc));
+                putOpt(o, "combinedRangeKm", dx11Number(Lynk08Vhal.KEY_COMBINED_RANGE, 0, 3000, evcc));
+                putOpt(o, "fuelPct", dx11Number(Lynk08Vhal.FUEL_PERCENT_ID, 0, 100, evcc));
+                putOpt(o, "hybridHoldSoc", dx11Number(Lynk08Vhal.HYBRID_HOLD_SOC_ID, 0, 100, evcc));
+                putOpt(o, "hybridBatteryMode", dx11Number(Lynk08Vhal.HYBRID_BATTERY_MODE_ID, 0, 10, evcc));
+                putOpt(o, "apvpBatteryUsageMode", dx11Number(ApvpBatteryStream.DX11_BATT_USAGE_MODE, 0, 7, evcc));
+                putOpt(o, "engineMileageKm", dx11Number(Lynk08Vhal.ENGINE_MILEAGE_ID, 0, 2_000_000, evcc));
+                putOpt(o, "fuelSavedL", dx11Number(Lynk08Vhal.FUEL_SAVED_ID, 0, 1_000_000, evcc));
+                putOpt(o, "engineRpm", dx11Number(ApvpBatteryStream.DX11_ENGINE_RPM, 0, 10000, evcc));
+                putOpt(o, "propulsionMode", dx11Number(ApvpBatteryStream.DX11_PROPULSION_MODE, 0, 20, evcc));
+                putOpt(o, "tripAvgFuel", dx11Number(Lynk08Vhal.TRIP_AVG_FUEL_ID, 0, 100, evcc));
+            }
             putOpt(o, "regenLevel", dx11Number(Lynk08Vhal.REGEN_LEVEL_ID, 0, 10, evcc));
             putOpt(o, "driveMode", dx11Number(Lynk08Vhal.DRIVE_MODE_ID, 0, 255, evcc));
-            putOpt(o, "engineMileageKm", dx11Number(Lynk08Vhal.ENGINE_MILEAGE_ID, 0, 2_000_000, evcc));
-            putOpt(o, "fuelSavedL", dx11Number(Lynk08Vhal.FUEL_SAVED_ID, 0, 1_000_000, evcc));
-            putOpt(o, "engineRpm", dx11Number(ApvpBatteryStream.DX11_ENGINE_RPM, 0, 10000, evcc));
-            putOpt(o, "propulsionMode", dx11Number(ApvpBatteryStream.DX11_PROPULSION_MODE, 0, 20, evcc));
 
             putOpt(o, "tripAvgElc", dx11Number(Lynk08Vhal.TRIP_AVG_ELC_ID, 0, 200, evcc));
-            putOpt(o, "tripAvgFuel", dx11Number(Lynk08Vhal.TRIP_AVG_FUEL_ID, 0, 100, evcc));
             putOpt(o, "tripDistanceKm", dx11Number(Lynk08Vhal.TRIP_DISTANCE_ID, 0, 1_000_000, evcc));
             putOpt(o, "tripAvgSpeed", dx11Number(Lynk08Vhal.TRIP_AVG_SPEED_ID, 0, 300, evcc));
             putOpt(o, "tripDurationS", dx11Number(Lynk08Vhal.TRIP_DURATION_ID, 0, 100_000_000, evcc));
@@ -859,10 +883,10 @@ public final class VehicleBatteryReader {
             putOpt(o, "tirePressureFr", dx11Number(Lynk08Vhal.KEY_TIRE_P_FR, 0.5, 6.0, evcc));
             putOpt(o, "tirePressureRl", dx11Number(Lynk08Vhal.KEY_TIRE_P_RL, 0.5, 6.0, evcc));
             putOpt(o, "tirePressureRr", dx11Number(Lynk08Vhal.KEY_TIRE_P_RR, 0.5, 6.0, evcc));
-            putOpt(o, "tireTempFl", dx11Number(Lynk08Vhal.KEY_TIRE_T_FL, -40, 150, evcc));
-            putOpt(o, "tireTempFr", dx11Number(Lynk08Vhal.KEY_TIRE_T_FR, -40, 150, evcc));
-            putOpt(o, "tireTempRl", dx11Number(Lynk08Vhal.KEY_TIRE_T_RL, -40, 150, evcc));
-            putOpt(o, "tireTempRr", dx11Number(Lynk08Vhal.KEY_TIRE_T_RR, -40, 150, evcc));
+            putOpt(o, "tireTempFl", dx11TireTemp(ApvpBatteryStream.DX11_TIRE_T_FL, Lynk08Vhal.KEY_TIRE_T_FL, apvpTireT, evcc));
+            putOpt(o, "tireTempFr", dx11TireTemp(ApvpBatteryStream.DX11_TIRE_T_FR, Lynk08Vhal.KEY_TIRE_T_FR, apvpTireT, evcc));
+            putOpt(o, "tireTempRl", dx11TireTemp(ApvpBatteryStream.DX11_TIRE_T_RL, Lynk08Vhal.KEY_TIRE_T_RL, apvpTireT, evcc));
+            putOpt(o, "tireTempRr", dx11TireTemp(ApvpBatteryStream.DX11_TIRE_T_RR, Lynk08Vhal.KEY_TIRE_T_RR, apvpTireT, evcc));
 
             putOpt(o, "acChargeW", dx11Number(ApvpBatteryStream.DX11_AC_CHARGE_W, 0, 50000, evcc));
             putOpt(o, "v2lPowerW", dx11Number(ApvpBatteryStream.DX11_V2L_POWER_W, 0, 50000, evcc));
@@ -874,14 +898,25 @@ public final class VehicleBatteryReader {
         return o.length() == 0 ? "null" : o.toString();
     }
 
+    private Double dx11TireTemp(int apvpKey, int vhalKey, boolean apvpFirst, boolean evcc) {
+        if (apvpFirst) {
+            Double v = dx11Number(apvpKey, -40, 150, evcc);
+            if (v != null) return v;
+        }
+        return dx11Number(vhalKey, -40, 150, evcc);
+    }
+
     private static void putOpt(org.json.JSONObject o, String key, Double v) throws org.json.JSONException {
         if (v != null && Double.isFinite(v)) o.put(key, v);
     }
 
     private String dx11Sources(boolean evcc) {
         org.json.JSONObject sources = new org.json.JSONObject();
+        boolean hybrid = VehicleProfile.hasCombustionEngine();
+        boolean apvpTireT = VehicleProfile.usesApvpTireTemps();
         try {
-            addSource(sources, "dx11EstimatedRangeKm", ApvpBatteryStream.DX11_ELECTRIC_RANGE, evcc);
+            if (!VehicleProfile.usesDirectRatedRangeSignal())
+                addSource(sources, "dx11EstimatedRangeKm", ApvpBatteryStream.DX11_ELECTRIC_RANGE, evcc);
             addSource(sources, "socCar", CarSignals.TYPE_EV_BATTERY_PERCENTAGE, evcc);
             addSource(sources, "nominalWh", Lynk08Vhal.CAPACITY_WH, evcc);
             addSource(sources, "hvBattCap", HV_BATT_CAP, evcc);
@@ -903,29 +938,36 @@ public final class VehicleBatteryReader {
             addSource(sources, "socRaw", SOC_RAW, evcc);
             addSource(sources, "cabinThermW", CABIN_THERM_W, evcc);
             addSource(sources, "battThermW", BATT_THERM_W, evcc);
-            addSource(sources, "isgCurrentA", ISG_CURRENT_A, evcc);
-            addSource(sources, "isgVoltageV", ISG_VOLTAGE_V, evcc);
+            if (!VehicleProfile.usesWhlMotSingleMotor()) {
+                addSource(sources, "isgCurrentA", ISG_CURRENT_A, evcc);
+                addSource(sources, "isgVoltageV", ISG_VOLTAGE_V, evcc);
+            }
             addSource(sources, "whlMotA", ApvpBatteryStream.WHL_MOT_A, evcc);
             addSource(sources, "whlMotV", ApvpBatteryStream.WHL_MOT_V, evcc);
             addSource(sources, "totDrivePwr", TOT_DRIVE_PWR, evcc);
             for (int i = 0; i < FLOW_IDS.length; i++) {
-                int id = FLOW_IDS[i] == 291504192 ? Lynk08Vhal.CHARGE_TARGET_SOC : FLOW_IDS[i];
+                int id = FLOW_IDS[i] == 291504192
+                        ? (VehicleProfile.usesApvpChargeTargetFeedback()
+                        ? ApvpBatteryStream.DX11_CHARGE_TARGET_FB : Lynk08Vhal.CHARGE_TARGET_SOC)
+                        : FLOW_IDS[i];
                 addSource(sources, FLOW_KEYS[i], id, evcc);
             }
-            addSource(sources, "fuelRangeKm", Lynk08Vhal.FUEL_RANGE_ID, evcc);
-            addSource(sources, "combinedRangeKm", Lynk08Vhal.KEY_COMBINED_RANGE, evcc);
-            addSource(sources, "fuelPct", Lynk08Vhal.FUEL_PERCENT_ID, evcc);
-            addSource(sources, "hybridHoldSoc", Lynk08Vhal.HYBRID_HOLD_SOC_ID, evcc);
-            addSource(sources, "hybridBatteryMode", Lynk08Vhal.HYBRID_BATTERY_MODE_ID, evcc);
-            addSource(sources, "apvpBatteryUsageMode", ApvpBatteryStream.DX11_BATT_USAGE_MODE, evcc);
+            if (hybrid) {
+                addSource(sources, "fuelRangeKm", Lynk08Vhal.FUEL_RANGE_ID, evcc);
+                addSource(sources, "combinedRangeKm", Lynk08Vhal.KEY_COMBINED_RANGE, evcc);
+                addSource(sources, "fuelPct", Lynk08Vhal.FUEL_PERCENT_ID, evcc);
+                addSource(sources, "hybridHoldSoc", Lynk08Vhal.HYBRID_HOLD_SOC_ID, evcc);
+                addSource(sources, "hybridBatteryMode", Lynk08Vhal.HYBRID_BATTERY_MODE_ID, evcc);
+                addSource(sources, "apvpBatteryUsageMode", ApvpBatteryStream.DX11_BATT_USAGE_MODE, evcc);
+                addSource(sources, "engineMileageKm", Lynk08Vhal.ENGINE_MILEAGE_ID, evcc);
+                addSource(sources, "fuelSavedL", Lynk08Vhal.FUEL_SAVED_ID, evcc);
+                addSource(sources, "engineRpm", ApvpBatteryStream.DX11_ENGINE_RPM, evcc);
+                addSource(sources, "propulsionMode", ApvpBatteryStream.DX11_PROPULSION_MODE, evcc);
+                addSource(sources, "tripAvgFuel", Lynk08Vhal.TRIP_AVG_FUEL_ID, evcc);
+            }
             addSource(sources, "regenLevel", Lynk08Vhal.REGEN_LEVEL_ID, evcc);
             addSource(sources, "driveMode", Lynk08Vhal.DRIVE_MODE_ID, evcc);
-            addSource(sources, "engineMileageKm", Lynk08Vhal.ENGINE_MILEAGE_ID, evcc);
-            addSource(sources, "fuelSavedL", Lynk08Vhal.FUEL_SAVED_ID, evcc);
-            addSource(sources, "engineRpm", ApvpBatteryStream.DX11_ENGINE_RPM, evcc);
-            addSource(sources, "propulsionMode", ApvpBatteryStream.DX11_PROPULSION_MODE, evcc);
             addSource(sources, "tripAvgElc", Lynk08Vhal.TRIP_AVG_ELC_ID, evcc);
-            addSource(sources, "tripAvgFuel", Lynk08Vhal.TRIP_AVG_FUEL_ID, evcc);
             addSource(sources, "tripDistanceKm", Lynk08Vhal.TRIP_DISTANCE_ID, evcc);
             addSource(sources, "tripAvgSpeed", Lynk08Vhal.TRIP_AVG_SPEED_ID, evcc);
             addSource(sources, "tripDurationS", Lynk08Vhal.TRIP_DURATION_ID, evcc);
@@ -945,10 +987,10 @@ public final class VehicleBatteryReader {
             addSource(sources, "tirePressureFr", Lynk08Vhal.KEY_TIRE_P_FR, evcc);
             addSource(sources, "tirePressureRl", Lynk08Vhal.KEY_TIRE_P_RL, evcc);
             addSource(sources, "tirePressureRr", Lynk08Vhal.KEY_TIRE_P_RR, evcc);
-            addSource(sources, "tireTempFl", Lynk08Vhal.KEY_TIRE_T_FL, evcc);
-            addSource(sources, "tireTempFr", Lynk08Vhal.KEY_TIRE_T_FR, evcc);
-            addSource(sources, "tireTempRl", Lynk08Vhal.KEY_TIRE_T_RL, evcc);
-            addSource(sources, "tireTempRr", Lynk08Vhal.KEY_TIRE_T_RR, evcc);
+            addSource(sources, "tireTempFl", apvpTireT ? ApvpBatteryStream.DX11_TIRE_T_FL : Lynk08Vhal.KEY_TIRE_T_FL, evcc);
+            addSource(sources, "tireTempFr", apvpTireT ? ApvpBatteryStream.DX11_TIRE_T_FR : Lynk08Vhal.KEY_TIRE_T_FR, evcc);
+            addSource(sources, "tireTempRl", apvpTireT ? ApvpBatteryStream.DX11_TIRE_T_RL : Lynk08Vhal.KEY_TIRE_T_RL, evcc);
+            addSource(sources, "tireTempRr", apvpTireT ? ApvpBatteryStream.DX11_TIRE_T_RR : Lynk08Vhal.KEY_TIRE_T_RR, evcc);
             addSource(sources, "acChargeW", ApvpBatteryStream.DX11_AC_CHARGE_W, evcc);
             addSource(sources, "v2lPowerW", ApvpBatteryStream.DX11_V2L_POWER_W, evcc);
             addSource(sources, "v2lEnergyKwh", ApvpBatteryStream.DX11_V2L_ENERGY_KWH, evcc);

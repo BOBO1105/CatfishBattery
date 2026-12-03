@@ -65,7 +65,13 @@ final class ApvpSignalConfig {
 
     /** DX11 has a dedicated China-market table; neighboring platform tables can map its IDs to other signals. */
     static Map<String, Integer> loadDx11(File root) {
-        return read(new File(root, "dx11_cn_apvp_signal_config.json"));
+        return loadPlatformTable(root, "dx11_cn_apvp_signal_config.json");
+    }
+
+    /** Loads one explicit platform APVP signal table file (e.g. dx11_cn_apvp_signal_config.json or e335_cn_apvp_signal_config.json). */
+    static Map<String, Integer> loadPlatformTable(File root, String fileName) {
+        if (root == null || fileName == null || fileName.isEmpty()) return null;
+        return read(new File(root, fileName));
     }
 
     private static Map<String, Integer> read(File file) {

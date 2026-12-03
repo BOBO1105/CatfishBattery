@@ -1,6 +1,7 @@
 package com.catfish.battery;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -8,6 +9,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 
 /** VHAL stream batches decoded by hand (no generated protobuf code). */
@@ -97,5 +100,32 @@ public class VhalStreamTest {
         VhalStream.decodeBatch(new byte[]{(byte) 0x0a, (byte) 0x7f, 1, 2}, List.of(got)); // length past the end
         VhalStream.decodeBatch(new byte[0], List.of(got));
         assertTrue(got.events.isEmpty());
+    }
+
+    @Test public void requestAllValuesRetriesTransientRaceThenSucceeds() throws InterruptedException {
+        CountDownLatch ended = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        boolean ok = VhalStream.requestAllValues(ended, new long[]{1, 1, 1}, () -> {
+            if (calls.incrementAndGet() == 1) throw new RuntimeException("ABORTED: values not completed");
+        });
+        assertTrue(ok);
+        assertEquals(2, calls.get());
+    }
+
+    @Test public void requestAllValuesStopsImmediatelyWhenStreamEnded() throws InterruptedException {
+        CountDownLatch ended = new CountDownLatch(0);
+        AtomicInteger calls = new AtomicInteger();
+        assertFalse(VhalStream.requestAllValues(ended, new long[]{50, 50}, calls::incrementAndGet));
+        assertEquals(0, calls.get());
+    }
+
+    @Test public void requestAllValuesReturnsFalseWhenExhausted() throws InterruptedException {
+        CountDownLatch ended = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        assertFalse(VhalStream.requestAllValues(ended, new long[]{0, 0, 0}, () -> {
+            calls.incrementAndGet();
+            throw new RuntimeException("ABORTED: values not completed");
+        }));
+        assertEquals(3, calls.get());
     }
 }

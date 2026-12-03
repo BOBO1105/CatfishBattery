@@ -96,7 +96,8 @@ final class SchematicData {
         double low = number(current,"dcdcLoA",0,300);
         double converter = number(current,"dcdcW",0,10000);
         double derived = lv * low;
-        double conv = Double.isFinite(converter) ? converter : derived;
+        // Some cars (verified on Z20) keep HvConvPwrAct at 0 W while DC-DC actively delivers 150-220 W on the 12 V side.
+        double conv = Double.isFinite(converter) && (converter > 0 || !dcOn || !(derived > 0)) ? converter : derived;
         double isg = number(current,"isgVoltageV",0,1000) * number(current,"isgCurrentA",-1000,1000);
         double whl = number(flow,"whlMotW",-1_000_000,1_000_000);
         double motor = SchematicReadings.motorPower(isg, whl);

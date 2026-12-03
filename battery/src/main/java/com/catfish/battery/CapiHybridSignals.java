@@ -7,10 +7,10 @@ import java.util.Map;
 /** Canonical-value guards for the FS12-A1 and bare P145 CAPI / APVP / decoded-CAN routes.
  * Does not decode raw CAN frames, invent missing loads, or apply a static battery specification. */
 final class CapiHybridSignals {
-    static final int HOLD_SOC = 0x7F020001;
-    static final int FUEL_LITERS = 0x7F020002;
+    static final int HOLD_SOC = 0x7F040001;
+    static final int FUEL_LITERS = 0x7F040002;
     // Separate metrics: neither is proven equivalent to the complete HV cabin/battery thermal split.
-    static final int CLIMATE_POWER_W = 0x7F020003, BATTERY_CLIMATE_POWER_W = 0x7F020004;
+    static final int CLIMATE_POWER_W = 0x7F040003, BATTERY_CLIMATE_POWER_W = 0x7F040004;
     static final int CHARGE_TARGET = 291504192, CHARGE_ETA = 306185647, DRIVE_ETA = 308282987;
 
     private CapiHybridSignals() { }

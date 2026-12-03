@@ -112,14 +112,10 @@ final class StatusFacts {
             hyBadgeBottom = elc != null ? I18n.f("%.1f kWh/100km", elc)
                     : fuelPct != null ? I18n.t("Fuel") + " " + UiFormat.fixed(fuelPct, 0, " %") : sensorCount;
 
-            String evShareStr = "";
-            if (odoKm != null && engKm != null && odoKm >= engKm && odoKm > 0) {
-                evShareStr = I18n.f("EV share %.1f %%", (odoKm - engKm) / odoKm * 100);
-            }
-            // the DX11 keeps its fuel-saving estimate at 0.0 L whatever was driven: a zero is "not given", not shown
-            String savedStr = fuelSaved != null && fuelSaved > 0 ? I18n.f("Saved %.1f L", fuelSaved) : "";
-            String leftDetail = join(evShareStr, savedStr);
-            hyLegendLeft = I18n.t("Hybrid") + (UiFormat.MISSING.equals(leftDetail) ? "" : "  " + leftDetail);
+            boolean isHybrid = VehicleProfile.hasCombustionEngine()
+                    || comb != null || fuelKm != null || fuelPct != null
+                    || vhalBm != null || engKm != null || fuelSaved != null;
+            String regPart = regen != null ? I18n.t("Regen") + " " + I18n.t(Lynk08Vhal.regenLevelLabel(regen)) : "";
 
             StringBuilder split = new StringBuilder();
             if (dDrv != null) split.append(I18n.t("Drive")).append(' ').append(UiFormat.fixed(dDrv, 0, "%"));
@@ -128,21 +124,64 @@ final class StatusFacts {
             if (dOth != null) { if (split.length() > 0) split.append(" \u00b7 "); split.append(I18n.t("Other")).append(' ').append(UiFormat.fixed(dOth, 0, "%")); }
             hyLegendMid = split.length() > 0 ? I18n.t("Energy split") + "  " + split : I18n.t("Vehicle telemetry");
 
-            hyTitle[0] = I18n.t("Combined range");
-            hyVal[0] = comb != null ? UiFormat.fixed(comb, 0, " km") : UiFormat.MISSING;
-            String evPart = evKmNow != null ? I18n.t("EV") + " " + UiFormat.fixed(evKmNow, 0, "") : "";
-            String fuPart = fuelKm != null ? I18n.t("Fuel") + " " + UiFormat.fixed(fuelKm, 0, "") : "";
-            hyNote[0] = join(evPart, fuPart);
+            if (isHybrid) {
+                String evShareStr = "";
+                if (odoKm != null && engKm != null && odoKm >= engKm && odoKm > 0) {
+                    evShareStr = I18n.f("EV share %.1f %%", (odoKm - engKm) / odoKm * 100);
+                }
+                // the DX11 keeps its fuel-saving estimate at 0.0 L whatever was driven: a zero is "not given", not shown
+                String savedStr = fuelSaved != null && fuelSaved > 0 ? I18n.f("Saved %.1f L", fuelSaved) : "";
+                String leftDetail = join(evShareStr, savedStr);
+                hyLegendLeft = I18n.t("Hybrid") + (UiFormat.MISSING.equals(leftDetail) ? "" : "  " + leftDetail);
 
-            hyTitle[1] = I18n.t("Fuel level");
-            hyVal[1] = fuelPct != null ? UiFormat.fixed(fuelPct, 0, " %") : UiFormat.MISSING;
-            String regPart = regen != null ? I18n.t("Regen") + " " + I18n.t(Lynk08Vhal.regenLevelLabel(regen)) : "";
-            String rpmPart = rpm != null && rpm > 0 ? UiFormat.fixed(rpm, 0, " rpm") : ""; // only while the engine runs
-            hyNote[1] = join(regPart, rpmPart);
+                hyTitle[0] = I18n.t("Combined range");
+                hyVal[0] = comb != null ? UiFormat.fixed(comb, 0, " km") : UiFormat.MISSING;
+                String evPart = evKmNow != null ? I18n.t("EV") + " " + UiFormat.fixed(evKmNow, 0, "") : "";
+                String fuPart = fuelKm != null ? I18n.t("Fuel") + " " + UiFormat.fixed(fuelKm, 0, "") : "";
+                hyNote[0] = join(evPart, fuPart);
 
-            hyTitle[2] = I18n.t("Car avg use");
-            hyVal[2] = elc != null ? UiFormat.fixed(elc, 1, "") : UiFormat.MISSING;
-            hyNote[2] = elc != null ? (fuelUse != null ? "kWh/100km \u00b7 " + UiFormat.fixed(fuelUse, 1, " L") : "kWh/100km") : UiFormat.MISSING;
+                hyTitle[1] = I18n.t("Fuel level");
+                hyVal[1] = fuelPct != null ? UiFormat.fixed(fuelPct, 0, " %") : UiFormat.MISSING;
+                String rpmPart = rpm != null && rpm > 0 ? UiFormat.fixed(rpm, 0, " rpm") : ""; // only while the engine runs
+                hyNote[1] = join(regPart, rpmPart);
+
+                hyTitle[2] = I18n.t("Car avg use");
+                hyVal[2] = elc != null ? UiFormat.fixed(elc, 1, "") : UiFormat.MISSING;
+                hyNote[2] = elc != null ? (fuelUse != null ? "kWh/100km \u00b7 " + UiFormat.fixed(fuelUse, 1, " L") : "kWh/100km") : UiFormat.MISSING;
+            } else {
+                JSONObject flowObj = data.optJSONObject("flow");
+                Double ratedRem = num(flowObj, "ratedRemainKm");
+                if (ratedRem == null && sigs != null) ratedRem = num(sigs.optJSONObject("RANGE_RATED"), "v");
+                Double fullRem = num(flowObj, "fullRangeKm");
+                if (fullRem == null && sigs != null) fullRem = num(sigs.optJSONObject("FULL_RANGE"), "v");
+                Double targetSoc = num(flowObj, "targetSoc");
+                Double tripKm = num(hy, "tripDistanceKm");
+
+                String evLeftDetail = join(dmStr, regPart);
+                hyLegendLeft = I18n.t("Drive & chassis") + (UiFormat.MISSING.equals(evLeftDetail) ? "" : "  " + evLeftDetail);
+
+                hyTitle[0] = I18n.t("Rated-condition range");
+                hyVal[0] = ratedRem != null ? UiFormat.fixed(ratedRem, 0, " km")
+                        : evKmNow != null ? UiFormat.fixed(evKmNow, 0, " km") : UiFormat.MISSING;
+                if (fullRem != null && fullRem > 0) {
+                    hyNote[0] = targetSoc != null
+                            ? I18n.f("Target %d %% · %d km", (int) Math.round(targetSoc), (int) Math.round(fullRem))
+                            : I18n.f("Full %d km", (int) Math.round(fullRem));
+                } else {
+                    hyNote[0] = evKmNow != null && ratedRem != null
+                            ? I18n.t("Dynamic") + " " + UiFormat.fixed(evKmNow, 0, " km") : UiFormat.MISSING;
+                }
+
+                hyTitle[1] = I18n.t("Drive mode");
+                hyVal[1] = !dmStr.isEmpty() ? dmStr : UiFormat.MISSING;
+                hyNote[1] = !regPart.isEmpty() ? regPart : UiFormat.MISSING;
+
+                hyTitle[2] = I18n.t("Car avg use");
+                hyVal[2] = elc != null ? UiFormat.fixed(elc, 1, "") : UiFormat.MISSING;
+                hyNote[2] = elc != null
+                        ? (tripKm != null && tripKm > 0 ? "kWh/100km \u00b7 " + UiFormat.fixed(tripKm, 0, " km") : "kWh/100km")
+                        : UiFormat.MISSING;
+            }
 
             hyTitle[3] = I18n.t("Cabin / Ambient");
             hyVal[3] = cabin != null || amb != null

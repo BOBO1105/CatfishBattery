@@ -55,7 +55,11 @@ final class ApvpBatteryStream implements AutoCloseable {
             DX11_AC_CHARGE_W = 0x7F00000A, DX11_V2L_POWER_W = 0x7F00000B, DX11_V2L_ENERGY_KWH = 0x7F00000C,
             DX11_ENGINE_RPM = 0x7F00000D, DX11_PROPULSION_MODE = 0x7F00000E, DX11_BATT_USAGE_MODE = 0x7F00000F,
             DX11_THERM_PRECOND = 0x7F000010, DX11_POWER_LIMIT = 0x7F000011, DX11_TOTAL_CHRG_MIN = 0x7F000012;
-    private static final int[] POLLED = {RANGE_MODE};
+    // E335 (Lynk & Co Z20) APVP scalars: charge target SOC feedback & 4-wheel TPMS temperatures (°C).
+    static final int DX11_CHARGE_TARGET_FB = 0x7F000015,
+            DX11_TIRE_T_FL = 0x7F000016, DX11_TIRE_T_FR = 0x7F000017,
+            DX11_TIRE_T_RL = 0x7F000018, DX11_TIRE_T_RR = 0x7F000019;
+    private static final int[] POLLED = {RANGE_MODE, DX11_CHARGE_TARGET_FB};
     private static final int[] IDS = {308282803,308282801,CELL_UI_ARRAY,CELL_TEMP_ARRAY,308282837,308282838,308282836,308282129,308282181,306185790,308282947,308282958,306185644,308282795,
             306184675,306184674,306184676,308281832,308282990,306184741,306185030,308282798,
             306185657,306185799,308282952,308282950,306185797,306185645,306184632,306184633,308282806,306185647,308282987,291504192,308282946,308282944,306185807,306185808,306185842,
@@ -63,7 +67,8 @@ final class ApvpBatteryStream implements AutoCloseable {
             DX11_AC_CHARGE_W,DX11_V2L_POWER_W,DX11_V2L_ENERGY_KWH,DX11_ENGINE_RPM,DX11_PROPULSION_MODE,DX11_BATT_USAGE_MODE,DX11_THERM_PRECOND,DX11_POWER_LIMIT,DX11_TOTAL_CHRG_MIN,
             CapiHybridSignals.HOLD_SOC,VehicleBatteryReader.RANGE_KM,VehicleBatteryReader.FUEL_RANGE_KM,
             VehicleBatteryReader.FUEL_PERCENT,CapiHybridSignals.FUEL_LITERS,
-            VehicleBatteryReader.CABIN_EGY_DISTBN_W,VehicleBatteryReader.BATT_THM_EGY_DISTBN_W};
+            VehicleBatteryReader.CABIN_EGY_DISTBN_W,VehicleBatteryReader.BATT_THM_EGY_DISTBN_W,
+            DX11_CHARGE_TARGET_FB,DX11_TIRE_T_FL,DX11_TIRE_T_FR,DX11_TIRE_T_RL,DX11_TIRE_T_RR};
     private static final String[] NAMES = {"HvBattUDc","HvBattIDc1","PA_HvBattCellUIInfo_Res","PA_HvBattCellTinfo_Res","HvBattTMax","HvBattTMin","HvBattTAvg","VehBattUSysU","BattSocRaw","DcDcActvd","IDcDcActHiSide","IDcDcActLoSideIDcDcActLoSide","DCChrgSt","DCChaPwrAct",
             "HvCabinThermPwrCns","HvBattThermPwrCns","HvConvPwrAct","IsgIDc","IsgUDc","TotDrvPwrAct","BattCpEstimdRaw","HvBattCap",
             "HvSysRlyStsHvSysRlySts","OnBdChrgrSt","OnBdChrgrUAct","OnBdChrgrIAct","OnBdChrgrHndlSts1","DCChrgnHndlSts","ChrgLidAcSts","ChrgLidDCorAcDcSts","TotSingleChrgEgy","HvBattChrgnTiEstimd","RemnTiOfDrvChrg","PrpsnHvBattUsgOfChrgTarSOC","DchaUAct","DchaIAct","DischrgPwrExceedWarn","DischrgPwrExceedFlt","HvBattFullChrgCaution",
@@ -77,7 +82,8 @@ final class ApvpBatteryStream implements AutoCloseable {
             "ACChaPwrAct","DchaPwrAct","DchaEgyAct","EngNSafeEngN","DispOfPrpsnMod","PrpsnHvBattUsgModAct","HvBattSupChrgThermSts","HvBattLimnIndcn","TotChrgDischTime",
             "PrpsnHvBattUsgOfChrgTarSOC","TotDstToEmptyDstToEmpty","DstToEmptyIndcdDstToEmpty",
             "PercOfFuLvlIndcn","FuLvlIndcdFuLvlValFromFuTbl",
-            "AcEgyDistbn","ThmEgyDistbn"};
+            "AcEgyDistbn","ThmEgyDistbn",
+            "BookChrgnTarValFb","LeFrntTireMsgT","RiFrntTireMsgT","LeReTireMsgT","RiReTireMsgT"};
     private static final String CELL_TEMP_STRUCT = "PA_HvBattCellTinfo_Res";
 
     // Canonical app keys only. The APVP service always receives the name and the ID from its own DX11 table.
@@ -113,6 +119,7 @@ final class ApvpBatteryStream implements AutoCloseable {
         DISCHARGE_V(308282946, 0, 1000),
         DISCHARGE_A(308282944, 0, 200),
         RANGE_MODE(ApvpBatteryStream.RANGE_MODE, 1, 2),
+        FULL_RANGE(ApvpBatteryStream.FULL_RANGE, 1, 2000),
         SPEED_MS(ApvpBatteryStream.SPEED_MS, -100, 100),
         DISPLAY_SOC(DX11_DISPLAY_SOC, 0, 100),
         ELECTRIC_RANGE(DX11_ELECTRIC_RANGE, 0, 1500),
@@ -124,7 +131,12 @@ final class ApvpBatteryStream implements AutoCloseable {
         BATT_USAGE_MODE(DX11_BATT_USAGE_MODE, 0, 7),
         THERM_PRECOND(DX11_THERM_PRECOND, 0, 5),
         POWER_LIMIT(DX11_POWER_LIMIT, 0, 10),
-        TOTAL_CHRG_MIN(DX11_TOTAL_CHRG_MIN, 0, 100000);
+        TOTAL_CHRG_MIN(DX11_TOTAL_CHRG_MIN, 0, 100000),
+        CHARGE_TARGET_FB(DX11_CHARGE_TARGET_FB, 1, 100),
+        TIRE_T_FL(DX11_TIRE_T_FL, -40, 150),
+        TIRE_T_FR(DX11_TIRE_T_FR, -40, 150),
+        TIRE_T_RL(DX11_TIRE_T_RL, -40, 150),
+        TIRE_T_RR(DX11_TIRE_T_RR, -40, 150);
 
         final int key;
         final double minimum, maximum;
@@ -151,14 +163,24 @@ final class ApvpBatteryStream implements AutoCloseable {
 
     static boolean lynk08ScalarSupported(int key) { return DX11_SCALARS.containsKey(key); }
 
+    static boolean isDx11HybridOnlyApvp(int key) {
+        return key == DX11_ENGINE_RPM || key == DX11_PROPULSION_MODE || key == DX11_BATT_USAGE_MODE
+                || key == VehicleBatteryReader.ISG_CURRENT_A || key == VehicleBatteryReader.ISG_VOLTAGE_V;
+    }
+
+    static boolean isZ20OnlyApvp(int key) {
+        return key == FULL_RANGE || key == DX11_CHARGE_TARGET_FB
+                || (key >= DX11_TIRE_T_FL && key <= DX11_TIRE_T_RR);
+    }
+
     static boolean lynk08ValueValid(int key, double value) {
         Dx11Scalar signal = DX11_SCALARS.get(key);
         if (signal == null || !Double.isFinite(value) || value < signal.minimum || value > signal.maximum) return false;
         // APVP type 0x00400000 is Int32/Enum. DX11 integer/enum app keys also enforce whole numbers.
         boolean wholeNumber = (key & 0x00ff0000) == 0x00400000 || key == DX11_ELECTRIC_RANGE || key == RANGE_MODE
-                || key == DX11_AC_CHARGE_W || key == DX11_V2L_POWER_W || key == DX11_PROPULSION_MODE
+                || key == FULL_RANGE || key == DX11_AC_CHARGE_W || key == DX11_V2L_POWER_W || key == DX11_PROPULSION_MODE
                 || key == DX11_BATT_USAGE_MODE || key == DX11_THERM_PRECOND || key == DX11_POWER_LIMIT
-                || key == DX11_TOTAL_CHRG_MIN;
+                || key == DX11_TOTAL_CHRG_MIN || (key >= DX11_TIRE_T_FL && key <= DX11_TIRE_T_RR);
         return !wholeNumber || value == Math.rint(value);
     }
 
@@ -208,7 +230,12 @@ final class ApvpBatteryStream implements AutoCloseable {
             if (capiHybrid && !CapiHybridSignals.supported(IDS[i])) continue;
             if (dx11) {
                 if (!lynk08ScalarSupported(IDS[i]) || table == null) continue;
-            } else if (IDS[i] >= DX11_DISPLAY_SOC && IDS[i] <= DX11_TOTAL_CHRG_MIN) {
+                if (VehicleProfile.usesLynk08Signals()) {
+                    if (!VehicleProfile.hasCombustionEngine() && isDx11HybridOnlyApvp(IDS[i])) continue;
+                    if (VehicleProfile.hasCombustionEngine() && isZ20OnlyApvp(IDS[i])) continue;
+                }
+            } else if ((IDS[i] >= DX11_DISPLAY_SOC && IDS[i] <= DX11_TOTAL_CHRG_MIN)
+                    || (IDS[i] >= DX11_CHARGE_TARGET_FB && IDS[i] <= DX11_TIRE_T_RR)) {
                 if (!capiHybrid || (IDS[i] != DX11_DISPLAY_SOC && IDS[i] != DX11_ELECTRIC_RANGE
                         && IDS[i] != DX11_ENGINE_RPM)) continue;
             }
@@ -229,7 +256,8 @@ final class ApvpBatteryStream implements AutoCloseable {
 
     static Plan resolvePlan() {
         if (VehicleProfile.usesLynk08Signals()) {
-            Map<String, Integer> table = ApvpSignalConfig.loadDx11(ApvpSignalConfig.ROOT);
+            Map<String, Integer> table = ApvpSignalConfig.loadPlatformTable(
+                    ApvpSignalConfig.ROOT, VehicleProfile.dx11ApvpTableName());
             return plan(table, true);
         }
         if (!VehicleProfile.usesE245Protocols()) return plan(null, true); // mismatched manual override on DX11

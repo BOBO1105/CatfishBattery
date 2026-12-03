@@ -24,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Read-only listener on the head unit's VHAL gRPC server (localhost:40004). It opens the value stream, asks the server
@@ -35,6 +36,9 @@ final class VhalStream {
     private static final String TAG = "CatfishBatteryVhal";
     private static final String SERVICE = "vhal_proto.VehicleServer/";
     private static final long RETRY_MS = 3000;
+    /** Wait briefly so the server registers StartPropertyValuesStream before SendAllPropertyValuesToStream arrives. */
+    static final long[] SEND_ALL_DELAYS_MS = {300, 600, 1200, 2500};
+    private static final long SEND_ALL_DEADLINE_MS = 5000;
     private static final Map<Integer, Integer> INTS = new ConcurrentHashMap<>();
     private static final Map<Integer, Float> FLOATS = new ConcurrentHashMap<>();
     private static VhalStream shared;
@@ -117,13 +121,18 @@ final class VhalStream {
                     @Override public void onError(Throwable t) { Log.w(TAG, "VHAL stream closed: " + t.getMessage()); ended.countDown(); }
                     @Override public void onCompleted() { ended.countDown(); }
                 });
-                // empty request; the server answers by pushing every current value into the stream above
-                ClientCalls.asyncUnaryCall(channel.newCall(SEND_ALL, CallOptions.DEFAULT), new byte[0], new StreamObserver<byte[]>() {
-                    @Override public void onNext(byte[] ignored) { }
-                    @Override public void onError(Throwable t) { Log.w(TAG, "VHAL send-all failed: " + t.getMessage()); }
-                    @Override public void onCompleted() { }
-                });
-                ended.await();
+                // Wait briefly before SendAllPropertyValuesToStream so the server finishes registering
+                // StartPropertyValuesStream first; retry on transient races such as ABORTED: values not completed.
+                ManagedChannel active = channel;
+                boolean snapshotRequested = requestAllValues(ended, SEND_ALL_DELAYS_MS, () ->
+                        ClientCalls.blockingUnaryCall(active, SEND_ALL,
+                                CallOptions.DEFAULT.withDeadlineAfter(SEND_ALL_DEADLINE_MS, TimeUnit.MILLISECONDS),
+                                new byte[0]));
+                if (snapshotRequested || connected) {
+                    ended.await();
+                } else if (ended.getCount() > 0) {
+                    Log.w(TAG, "VHAL send-all failed without initial snapshot; reconnecting");
+                }
             } catch (InterruptedException e) {
                 return;
             } catch (RuntimeException e) {
@@ -134,6 +143,26 @@ final class VhalStream {
             }
             try { Thread.sleep(RETRY_MS); } catch (InterruptedException e) { return; }
         }
+    }
+
+    /**
+     * Triggers SendAllPropertyValuesToStream with staged delays while the stream stays alive.
+     * Returns true once the server accepts the snapshot request, false if the stream ended or retries exhausted.
+     */
+    static boolean requestAllValues(CountDownLatch ended, long[] delaysMs, Runnable sendAll)
+            throws InterruptedException {
+        for (int i = 0; i < delaysMs.length; i++) {
+            long delay = delaysMs[i];
+            if (delay > 0 && ended.await(delay, TimeUnit.MILLISECONDS)) return false;
+            if (ended.getCount() == 0) return false;
+            try {
+                sendAll.run();
+                return true;
+            } catch (RuntimeException e) {
+                Log.w(TAG, "VHAL send-all attempt " + (i + 1) + " failed: " + e.getMessage());
+            }
+        }
+        return false;
     }
 
     /**

@@ -245,7 +245,8 @@ final class EvccApiChannel {
     private static Map<PropertySelector, Integer> dx11Keys() {
         Map<PropertySelector, Integer> keys = new LinkedHashMap<>();
         for (Lynk08Vhal.Signal s : DX11_VHAL) {
-            int key = (s == Lynk08Vhal.Signal.DISPLAY || s == Lynk08Vhal.Signal.CLUSTER)
+            int key = (s == Lynk08Vhal.Signal.DISPLAY || s == Lynk08Vhal.Signal.CLUSTER
+                    || s == Lynk08Vhal.Signal.Z20_CLUSTER)
                     ? CarSignals.TYPE_EV_BATTERY_PERCENTAGE
                     : s == Lynk08Vhal.Signal.RANGE ? VehicleBatteryReader.RANGE_KM : s.key;
             keys.put(vhal(s.id, s.area), key);
@@ -1232,7 +1233,24 @@ final class EvccApiChannel {
     static List<PropertySelector> buildSelectors(List<SourceState> states) {
         if (VehicleProfile.usesLynk08Signals()) {
             // Keeping both scoped sources subscribed lets a currently-off source come back online.
-            List<PropertySelector> selectors = new ArrayList<>(DX11_KEYS.keySet());
+            boolean hybrid = VehicleProfile.hasCombustionEngine();
+            boolean apvpTireT = VehicleProfile.usesApvpTireTemps();
+            List<PropertySelector> selectors = new ArrayList<>(DX11_KEYS.size() + 1);
+            for (Map.Entry<PropertySelector, Integer> e : DX11_KEYS.entrySet()) {
+                PropertySelector sel = e.getKey();
+                int key = e.getValue();
+                if (Source.VHAL.equals(sel.source) && sel.id != null) {
+                    Lynk08Vhal.Signal sig = Lynk08Vhal.byIdAndArea(sel.id.intValue(), sel.areaId == null ? 0 : sel.areaId);
+                    if (sig != null) {
+                        if (!hybrid && (Lynk08Vhal.isHybridOnly(sig) || (apvpTireT && Lynk08Vhal.isVhalTireTemp(sig)))) continue;
+                        if (hybrid && Lynk08Vhal.isZ20Only(sig)) continue;
+                    }
+                } else if (Source.APVP.equals(sel.source)) {
+                    if (!hybrid && ApvpBatteryStream.isDx11HybridOnlyApvp(key)) continue;
+                    if (hybrid && ApvpBatteryStream.isZ20OnlyApvp(key)) continue;
+                }
+                selectors.add(sel);
+            }
             Lynk08CanOdometer target = canOdometer;
             PropertySelector manual = manualOdometer;
             if (manual != null) selectors.add(manual);
@@ -2146,7 +2164,9 @@ final class EvccApiChannel {
         out.add(rangeRow(r, evcc));
         out.add(signalRow("Range", "Range display mode", CarSignals.Q.RANGE_MODE, ApvpBatteryStream.RANGE_MODE,
                 v -> v == 1 ? I18n.t("Rated") : v == 2 ? I18n.t("Dynamic") : UiFormat.MISSING, evcc));
-        out.add(signalRow("Range", "Rated-condition range", CarSignals.Q.RANGE_RATED, ApvpBatteryStream.RATED_REMAIN, v -> UiFormat.fixed(v, 0, " km"), evcc));
+        out.add(signalRow("Range", "Rated-condition range", CarSignals.Q.RANGE_RATED,
+                VehicleProfile.usesDirectRatedRangeSignal() ? ApvpBatteryStream.DX11_ELECTRIC_RANGE : ApvpBatteryStream.RATED_REMAIN,
+                v -> UiFormat.fixed(v, 0, " km"), evcc));
         out.add(signalRow("Range", "Range at charge target", CarSignals.Q.FULL_RANGE, ApvpBatteryStream.FULL_RANGE, v -> UiFormat.fixed(v, 0, " km"), evcc));
         if (VehicleProfile.readsE245HybridTelemetry()) {
             out.add(scalarRow("Hybrid", "Combined range", r, VehicleBatteryReader.RANGE_KM, 0, 3000,
@@ -2171,17 +2191,23 @@ final class EvccApiChannel {
         }
         // DC-DC, loads & charging
         if (VehicleProfile.usesLynk08Signals()) {
-            out.add(scalarRow("Hybrid", "Combined range", r, Lynk08Vhal.KEY_COMBINED_RANGE, 0, 3000,
-                    "VHAL RANGE_REMAINING", v -> UiFormat.fixed(v, 0, " km"), evcc));
-            out.add(scalarRow("Hybrid", "Fuel range", r, Lynk08Vhal.FUEL_RANGE_ID, 0, 2000,
-                    "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL", v -> UiFormat.fixed(v, 0, " km"), evcc));
-            out.add(scalarRow("Hybrid", "Fuel level", r, Lynk08Vhal.FUEL_PERCENT_ID, 0, 100,
-                    "VHAL TYPE_FUEL_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));
-            out.add(scalarRow("Hybrid", "Drive mode", r, Lynk08Vhal.DRIVE_MODE_ID, 0, 255,
+            boolean hybrid = VehicleProfile.hasCombustionEngine();
+            if (hybrid) {
+                out.add(scalarRow("Hybrid", "Combined range", r, Lynk08Vhal.KEY_COMBINED_RANGE, 0, 3000,
+                        "VHAL RANGE_REMAINING", v -> UiFormat.fixed(v, 0, " km"), evcc));
+                out.add(scalarRow("Hybrid", "Fuel range", r, Lynk08Vhal.FUEL_RANGE_ID, 0, 2000,
+                        "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL", v -> UiFormat.fixed(v, 0, " km"), evcc));
+                out.add(scalarRow("Hybrid", "Fuel level", r, Lynk08Vhal.FUEL_PERCENT_ID, 0, 100,
+                        "VHAL TYPE_FUEL_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));
+            }
+            String driveGroup = hybrid ? "Hybrid" : "Drive & powertrain";
+            out.add(scalarRow(driveGroup, "Drive mode", r, Lynk08Vhal.DRIVE_MODE_ID, 0, 255,
                     "VHAL DRIVE_MODE_SELECT", v -> I18n.t(Lynk08Vhal.driveModeLabel(v)), evcc));
-            out.add(scalarRow("Hybrid", "Battery usage mode", r, Lynk08Vhal.HYBRID_BATTERY_MODE_ID, 0, 10,
-                    "VHAL HYBRID_FUNC_BATTERY_MODE", v -> I18n.t(Lynk08Vhal.hybridBatteryModeLabel(v)), evcc));
-            out.add(scalarRow("Hybrid", "Energy regeneration", r, Lynk08Vhal.REGEN_LEVEL_ID, 0, 10,
+            if (hybrid) {
+                out.add(scalarRow("Hybrid", "Battery usage mode", r, Lynk08Vhal.HYBRID_BATTERY_MODE_ID, 0, 10,
+                        "VHAL HYBRID_FUNC_BATTERY_MODE", v -> I18n.t(Lynk08Vhal.hybridBatteryModeLabel(v)), evcc));
+            }
+            out.add(scalarRow(driveGroup, "Energy regeneration", r, Lynk08Vhal.REGEN_LEVEL_ID, 0, 10,
                     "VHAL SETTING_FUNC_ENERGY_REGENERATION", v -> I18n.t(Lynk08Vhal.regenLevelLabel(v)), evcc));
             out.add(scalarRow("Trip & environment", "Car avg electric use", r, Lynk08Vhal.TRIP_AVG_ELC_ID, 0, 200,
                     "VHAL TYPE_AVG_ENERGY_CONSUMPTION", v -> UiFormat.fixed(v, 1, " kWh/100km"), evcc));
@@ -2189,19 +2215,33 @@ final class EvccApiChannel {
                     "VHAL CABIN_TEMPERATURE", v -> UiFormat.fixed(v, 1, " °C"), evcc));
             out.add(scalarRow("Trip & environment", "Ambient temperature", r, Lynk08Vhal.AMBIENT_TEMP_ID, -50, 100,
                     "VHAL AMBIENT_TEMPERATURE", v -> UiFormat.fixed(v, 1, " °C"), evcc));
+            if (VehicleProfile.usesApvpTireTemps()) {
+                out.add(scalarRow("Trip & environment", "Tire temperature", r, ApvpBatteryStream.DX11_TIRE_T_FL, -40, 150,
+                        "APVP LeFrntTireMsgT", v -> UiFormat.fixed(v, 0, " °C"), evcc));
+            }
             out.add(scalarRow("Charging", "Charge state", r, Lynk08Vhal.CHARGE_STATE, 0, 31,
                     "VHAL CHARGE_FUNC_CHARGING_DISCHARGING_STATE", v -> I18n.t(Lynk08Vhal.chargeStateLabel(v)), evcc));
             out.add(scalarRow("Charging", "Charge connector", r, Lynk08Vhal.CONNECTOR_STATE, 0, 31,
                     "VHAL CHARGE_FUNC_CHARGING_PLUG_STATE", v -> I18n.t(Lynk08Vhal.connectorStateLabel(v)), evcc));
-            out.add(scalarRow("Charging", "Charge target", r, Lynk08Vhal.CHARGE_TARGET_SOC, 1, 100,
-                    "VHAL CHARGE_FUNC_CHARGING_SOC", v -> UiFormat.fixed(v, 0, " %"), evcc));
+            if (VehicleProfile.usesApvpChargeTargetFeedback()) {
+                out.add(scalarRow("Charging", "Charge target", r, ApvpBatteryStream.DX11_CHARGE_TARGET_FB, 1, 100,
+                        "APVP BookChrgnTarValFb", v -> UiFormat.fixed(v, 0, " %"), evcc));
+            } else {
+                out.add(scalarRow("Charging", "Charge target", r, Lynk08Vhal.CHARGE_TARGET_SOC, 1, 100,
+                        "VHAL CHARGE_FUNC_CHARGING_SOC", v -> UiFormat.fixed(v, 0, " %"), evcc));
+            }
         }
         out.add(scalarRow("DC-DC and 12 V", "DC-DC", r, VehicleBatteryReader.DCDC_ACTIVE, 0, 255, "APVP DcDcActvd", v -> I18n.t(v != 0 ? "On" : "Off"), evcc));
         out.add(scalarRow("DC-DC and 12 V", "12 V voltage", r, VehicleBatteryReader.LV_BATTERY_V, 6, 20, "APVP VehBattUSysU", v -> UiFormat.fixed(v, 1, " V"), evcc));
-        String isgLabel = VehicleProfile.usesElecMot2DualMotor() ? "Traction motor current"
-                : VehicleProfile.hasCombustionEngine() ? "Generator current" : "Motor current";
-        out.add(scalarRow("Loads", isgLabel,
-                r, VehicleBatteryReader.ISG_CURRENT_A, -1000, 1000, "APVP IsgIDc", v -> UiFormat.fixed(v, 1, " A"), evcc));
+        if (VehicleProfile.usesWhlMotSingleMotor()) {
+            out.add(scalarRow("Loads", "Motor current",
+                    r, ApvpBatteryStream.WHL_MOT_A, -1000, 1000, "APVP WhlMotSysIdc", v -> UiFormat.fixed(v, 1, " A"), evcc));
+        } else {
+            String isgLabel = VehicleProfile.usesElecMot2DualMotor() ? "Traction motor current"
+                    : VehicleProfile.hasCombustionEngine() ? "Generator current" : "Motor current";
+            out.add(scalarRow("Loads", isgLabel,
+                    r, VehicleBatteryReader.ISG_CURRENT_A, -1000, 1000, "APVP IsgIDc", v -> UiFormat.fixed(v, 1, " A"), evcc));
+        }
         boolean egyDistbn = VehicleProfile.usesEnergyDistributionThermalLoads();
         double thermalMax = VehicleBatteryReader.thermalMaxW();
         out.add(scalarRow("Loads", "Cabin climate", r, VehicleBatteryReader.cabinThermalKey(), 0, thermalMax,

@@ -184,9 +184,19 @@ final class CarSignals {
             case RANGE_MODE:
                 return lynk08Value(ApvpBatteryStream.RANGE_MODE, 1, 2);
             case RANGE_RATED: {
+                if (VehicleProfile.usesDirectRatedRangeSignal()) {
+                    Value cltc = lynk08Value(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 1, 1500);
+                    if (cltc.known()) return cltc;
+                }
                 Value mode = lynk08Value(ApvpBatteryStream.RANGE_MODE, 1, 2);
                 if (!mode.known() || mode.v != VehicleProfile.RANGE_RATED) return Value.NONE;
                 return lynk08Value(VehicleBatteryReader.RANGE_KM, 0, 1500);
+            }
+            case FULL_RANGE: {
+                if (!VehicleProfile.usesDirectRatedRangeSignal()) return Value.NONE;
+                Value apvp = lynk08Value(ApvpBatteryStream.FULL_RANGE, 1, 2000);
+                if (apvp.known()) return apvp;
+                return lynk08Value(Lynk08Vhal.CHARGING_RANGE_ID, 1, 2000);
             }
             default:
                 // DX11 reports combined fuel + electric RANGE_REMAINING and a placeholder EV_BATTERY_LEVEL.

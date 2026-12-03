@@ -783,6 +783,11 @@ final class I18nStrings {
             "Hybrid hold target SOC", "保电目标 SOC",
             "Fuel volume", "剩余燃油");
         put("Battery charged to %d %%", "电池已充到 %d %%",
-            "Charge alert", "充电提醒");
+            "Charge alert", "充电提醒",
+            "Drive & powertrain", "驾驶与动力",
+            "Drive & chassis", "驾驶与车况",
+            "Target %d %% · %d km", "目标 %d %% · %d km",
+            "Full %d km", "满电 %d km",
+            "Tire temperature", "四轮胎温");
     }
 }
