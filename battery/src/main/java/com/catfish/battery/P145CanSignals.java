@@ -5,9 +5,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import com.catfish.battery.NativeCanSignals.Entry;
 
-/** Bare P145, 2.5.0: E7 gee83 v1.1.2 and 87 gee23R4U3593 v1.0.7 agree on all retained definitions.
- * The 52 shared definitions were individually audited, not inferred from the model or signal name.
- * Missing traction frames remain unavailable. ElecMot2 is not a proven replacement for WhlMotSys.
+/** Bare P145, 2.5.0: E7 gee83 v1.1.2 and 87 gee23R4U3593 v1.0.7 agree on all retained definitions
+ * (including AcEgyDistbn / ThmEgyDistbn in bus1 0x171). Every definition was individually audited, not inferred
+ * from the model or signal name. Missing traction frames remain unavailable; ElecMot2 is not a proven replacement for WhlMotSys.
  */
 final class P145CanSignals {
     static final String BUILD_ID = "UNU02500O07072026191347";
@@ -71,8 +71,8 @@ final class P145CanSignals {
         add(out, new Entry(CapiHybridSignals.BATTERY_CLIMATE_POWER_W, 2, 0x341, "HvBattClimaPwr", 2, 11, false, 100.0, 0.0, "W", 0, 204600));
         out.put(ApvpBatteryStream.WHL_MOT_A, new Entry(ApvpBatteryStream.WHL_MOT_A, 2, 0x110, "WhlMotSysIdc", 55, 14, false, .1, -818.8, "A", -818.8, 818.8));
         out.put(ApvpBatteryStream.WHL_MOT_V, new Entry(ApvpBatteryStream.WHL_MOT_V, 2, 0x60, "WhlMotSysUdc", 34, 11, false, .25, 0, "Volt", 0, 511.5));
-        out.put(VehicleBatteryReader.CABIN_THERM_W, new Entry(VehicleBatteryReader.CABIN_THERM_W, 1, 0x210, "HvCabinThermPwrCns", 201, 10, false, 20, 0, "W", 0, 20440));
-        out.put(VehicleBatteryReader.BATT_THERM_W, new Entry(VehicleBatteryReader.BATT_THERM_W, 1, 0x210, "HvBattThermPwrCns", 185, 10, false, 20, 0, "W", 0, 20440));
+        add(out, new Entry(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 1, 0x171, "AcEgyDistbn", 7, 10, false, 20.0, 0.0, "W", 0, 20440));
+        add(out, new Entry(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, 1, 0x171, "ThmEgyDistbn", 217, 10, false, 20.0, 0.0, "W", 0, 20440));
         out.put(VehicleBatteryReader.FUEL_RANGE_KM, new Entry(VehicleBatteryReader.FUEL_RANGE_KM, 1, 0x2D1, "DstToEmptyIndcdDstToEmpty", 327, 13, false, 1, 0, "", 0, 2000));
         out.put(VehicleBatteryReader.RANGE_KM, new Entry(VehicleBatteryReader.RANGE_KM, 1, 0x2D1, "TotDstToEmptyDstToEmpty", 343, 13, false, 1, 0, "", 0, 3000));
         out.put(VehicleBatteryReader.FUEL_PERCENT, new Entry(VehicleBatteryReader.FUEL_PERCENT, 1, 0x22E, "PercOfFuLvlIndcn", 71, 8, false, 1, 0, "%", 0, 100));

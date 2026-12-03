@@ -338,8 +338,11 @@ final class DataSheet {
             row("P3 traction motor", "P3 驱动电机", join(" · ", f(whlV, 1, " V"), f(whlA, 1, " A"), f(whl, 0, " W")),
                     sources("WhlMotSysUdc / Idc", "whlMotV", "whlMotA"), "P3 drive motor bus voltage, current and power", "P3 驱动电机母线电压、电流与功率");
         }
-        row("Cabin climate", "座舱空调", f(n(d, "cabinThermW"), 0, " W"), source("cabinThermW", "HvCabinThermPwrCns"), "Reported", "车辆上报");
-        row("Battery thermal", "电池热管理", f(n(d, "battThermW"), 0, " W"), source("battThermW", "HvBattThermPwrCns"), "Reported", "车辆上报");
+        boolean egyDistbn = VehicleProfile.usesEnergyDistributionThermalLoads();
+        row("Cabin climate", "座舱空调", f(n(d, "cabinThermW"), 0, " W"),
+                source("cabinThermW", egyDistbn ? "AcEgyDistbn" : "HvCabinThermPwrCns"), "Reported", "车辆上报");
+        row("Battery thermal", "电池热管理", f(n(d, "battThermW"), 0, " W"),
+                source("battThermW", egyDistbn ? "ThmEgyDistbn" : "HvBattThermPwrCns"), "Reported", "车辆上报");
         if (Double.isFinite(n(flow, "climatePowerW")))
             row("Climate power signal", "空调功率信号", f(n(flow, "climatePowerW"), 0, " W"), source("climatePowerW", "ClimaPwrCns"),
                     "Reported signal; not verified as total HV climate load", "原厂信号；尚未证实等于完整高压空调负载");

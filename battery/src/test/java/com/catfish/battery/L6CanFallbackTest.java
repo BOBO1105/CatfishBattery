@@ -56,7 +56,47 @@ public class L6CanFallbackTest {
         assertTrue(c.reading(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046, now).source.contains("bus1 0x1c3 ClimaPwrCns"));
         assertNull(c.reading(VehicleBatteryReader.CABIN_THERM_W, 0, 40000, now));
         assertNull(c.reading(VehicleBatteryReader.BATT_THERM_W, 0, 40000, now));
+        assertNull(c.reading(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 0, 20440, now));
+        assertNull(c.reading(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, 0, 20440, now));
         assertFalse(L6CanSignals.ENTRIES.containsKey(ApvpBatteryStream.WHL_MOT_V));
+    }
+
+    @Test public void bus1Frame171DecodesAcEgyDistbnAndThmEgyDistbnAndRejectsAllOnesSentinel() {
+        long now = System.currentTimeMillis();
+        byte[] data = new byte[64];
+        // AcEgyDistbn = 9 * 20 = 180 W, HvConvPwrAct = 14 * 20 = 280 W, ThmEgyDistbn = 15 * 20 = 300 W
+        putBits(data, 7, 10, 9);
+        putBits(data, 73, 10, 14);
+        putBits(data, 217, 10, 15);
+        NativeCanSignals.Cache c = cache(now, new CanSpiDecoder.Frame(1, 0x171, data));
+        NativeCanSignals.Reading ac = c.reading(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 0, 20440, now);
+        NativeCanSignals.Reading thm = c.reading(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, 0, 20440, now);
+        assertNotNull(ac);
+        assertNotNull(thm);
+        assertEquals(180, ac.value, 0);
+        assertEquals(300, thm.value, 0);
+        assertEquals(280, c.reading(VehicleBatteryReader.DCDC_W, 0, 10000, now).value, 0);
+        assertTrue(ac.source.contains("bus1 0x171 AcEgyDistbn"));
+        assertTrue(thm.source.contains("bus1 0x171 ThmEgyDistbn"));
+        // Raw 1023 (20460 W) clears AcEgyDistbn / ThmEgyDistbn without dropping valid HvConvPwrAct in the same frame.
+        byte[] invalid = new byte[64];
+        putBits(invalid, 7, 10, 1023);
+        putBits(invalid, 73, 10, 14);
+        putBits(invalid, 217, 10, 1023);
+        assertTrue(c.accept(snapshot(now + 1, new CanSpiDecoder.Frame(1, 0x171, invalid)), now + 1));
+        assertEquals(280, c.reading(VehicleBatteryReader.DCDC_W, 0, 10000, now + 1).value, 0);
+        assertNull(c.reading(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 0, 20440, now + 1));
+        assertNull(c.reading(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, 0, 20440, now + 1));
+        putBits(invalid, 73, 10, 1023);
+        assertFalse(c.accept(snapshot(now + 2, new CanSpiDecoder.Frame(1, 0x171, invalid)), now + 2));
+        assertFalse(c.accept(snapshot(now + 3, new CanSpiDecoder.Frame(2, 0x171, data)), now + 3));
+    }
+
+    private static void putBits(byte[] data, int start, int length, long value) {
+        for (int i = length - 1, bit = start; i >= 0; i--) {
+            if ((value & (1L << i)) != 0) data[bit / 8] |= (byte) (1 << (bit % 8));
+            bit = bit % 8 == 0 ? bit + 15 : bit - 1;
+        }
     }
 
     @Test public void zeroIsAvailableButAllOnesWrongBusAndTruncationAreNot() {

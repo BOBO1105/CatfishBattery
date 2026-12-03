@@ -1,5 +1,13 @@
 # Decisions
 
+## 2026-12-03 · 混动热管理负载拆分（`AcEgyDistbn` / `ThmEgyDistbn`）
+
+- 实车排查 `P145-A1-E04`（26 款银河星舰 7 EM-i，开风暖 PTC 时「负载」仅显示电机 `0 W` 与其他 `1.5 kW`）发现：原厂 `libvhal-property.so` 将 `TRIP_ED_CLIMATE_ENERGY_FLOW` / `TRIP_ED_BATTERY_ENERGY_FLOW` 分别绑定到 APVP 的 **`AcEgyDistbn`** 与 **`ThmEgyDistbn`**，而非固定为 `0 W` 的 `HvCabinThermPwrCns` / `HvBattThermPwrCns`；实车 15 s 只读 `canspi` 采样中 `AcEgyDistbn` 与 `FrntAirPtcHVPwrActl` 逐秒相等，且每秒满足 `HvAuxActPwr == HvConvPwrAct + AcEgyDistbn`。
+- 跨车型复核已有实车诊断与原厂 DBC：25 款银河星舰 7（裸 `P145`）实车开空调快照中 `AcEgyDistbn = 400 W`、`HvConvPwrAct = 440 W`、`HvAuxActPwr = 840 W`（APVP 仅含 `AcEgyDistbn / ThmEgyDistbn`）；银河 L6 EM-i（`FS12-A1`）实车制冷快照中 `AcEgyDistbn = 180 → 300 W`（`FrntAirPtcHVPwrActl = 0 W`，证实同时覆盖压缩机制冷），且其选中目录 `e02606` 与 APVP 表均不含 `HvCabinThermPwrCns` / `HvBattThermPwrCns`。全量核对的所有原厂 DBC 中两信号位布局一致（`bus1 0x171`：`AcEgyDistbn` start 7 len 10 ×20 W、`ThmEgyDistbn` start 217 len 10 ×20 W，`0..20440 W`，`1023 = 20460 W` 为无效哨兵；EVCC CAN 引用 `can:bus1:0x2558f67b/0`、`can:bus1:0x2d5f4d6f/0`）。
+- 在 `VehicleProfile` 增加语义能力 `usesEnergyDistributionThermalLoads()`，对已实测/有实车诊断证据的 `STARSHIP_7`、`STARSHIP_7_2025`、`GALAXY_L6_EMI` 启用独立内部键 `CABIN_EGY_DISTBN_W` / `BATT_THM_EGY_DISTBN_W`（覆盖 EVCC 开放 API 优先、内置 APVP 按名解析与 `L6CanSignals` / `P145CanSignals` 原生 CAN 回退，并同步解除 `STARSHIP_7` 的 `thermalPowerNotReported()` 隐藏）。`GALAXY_E5` / `EX5` / `EX5_EMI` / `EX2` 与 23 款领克 08 维持原有 `HvCabinThermPwrCns` / `HvBattThermPwrCns` 不受影响；`ClimaPwrCns` / `HvBattClimaPwr` 仍作为独立诊断信号保留。
+- 26 款领克 08 EM-P（`DX11-A1`）的 `26R1*` DBC 虽然同样包含一致的 `bus1 0x171 AcEgyDistbn / ThmEgyDistbn` 定义，但当前目标车机离线且尚无带空调开启的实车 APVP/VHAL 样本，保守维持 `thermalPowerNotReported() = true`，待实车验证后再放开。
+- 实车验证（`P145-A1-E04`，`user 11`，`adb install -r` 保留历史/设置/EVCC 授权，数据目录 inode 未变）：示意图负载卡片恢复 4 行，驻车开暖风时实时显示电机 `0 W`、座舱空调 `440 W`、电池热管理 `0 W`、其他 `80 W`（总输出 `760 W`、DC-DC `240 W`），设置 › 数据连接显示 `EVCC · APVP AcEgyDistbn` / `ThmEgyDistbn`，数据页与 `battery-log.csv` 连续记录实时功率，无崩溃；25 款 `P145` 与 `FS12-A1` 为离线实车诊断与 DBC 核验，尚未单独装车复测。
+
 ## 2026-12-03 · 1.9.11 / 38：修复 3D 示意图 SOC 趋势标题重叠
 
 - 实车反馈 3D 电池包卡片右上角 SOC 趋势图在充电状态下左侧 `SOC · 本次充电` 与右侧 `+XX.X % · X 小时 X 分钟` 重叠。原区域宽度仅 `189` 设计单位（`SPARK_L = 185`..`SPARK_R = 374`），且中文标题沿用 `MONO` 字体进一步拉宽了 `·` 间距。

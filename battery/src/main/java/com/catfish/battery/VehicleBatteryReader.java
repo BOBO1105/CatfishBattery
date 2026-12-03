@@ -64,10 +64,26 @@ public final class VehicleBatteryReader {
     // DC-DC 13.6 V x 44 A on 2026-09-29); TotDrvPwrAct is logged raw, scale unknown.
     static final int CABIN_THERM_W = 306184675;
     static final int BATT_THERM_W = 306184674;
+    // Energy-distribution thermal loads (AcEgyDistbn / ThmEgyDistbn, 20 W steps, 0..20440 W; raw 1023 = 20460 W invalid).
+    // Kept on separate canonical keys so dead 0 W values on HvCabinThermPwrCns / HvBattThermPwrCns never shadow live readings.
+    static final int CABIN_EGY_DISTBN_W = 0x7F000013;
+    static final int BATT_THM_EGY_DISTBN_W = 0x7F000014;
     static final int DCDC_W = 306184676;
     static final int ISG_CURRENT_A = 308281832;
     static final int ISG_VOLTAGE_V = 308282990;
     static final int TOT_DRIVE_PWR = 306184741;
+
+    static int cabinThermalKey() {
+        return VehicleProfile.usesEnergyDistributionThermalLoads() ? CABIN_EGY_DISTBN_W : CABIN_THERM_W;
+    }
+
+    static int batteryThermalKey() {
+        return VehicleProfile.usesEnergyDistributionThermalLoads() ? BATT_THM_EGY_DISTBN_W : BATT_THERM_W;
+    }
+
+    static double thermalMaxW() {
+        return VehicleProfile.usesEnergyDistributionThermalLoads() ? 20440d : 40000d;
+    }
     // Energy-flow tab (read-only, same subscription): HV relay, on-board charger, plug handles, charge lid, session
     // energy / ETA / target SOC, V2L output, warnings. Exposed raw under "flow" in the JSON; enums decoded in the page.
     static final int[] FLOW_IDS = {306185657, 306185799, 308282952, 308282950, 306185797, 306185645, 306184632, 306184633,
@@ -315,8 +331,8 @@ public final class VehicleBatteryReader {
                     readScalar(floats, integers, DCDC_HI_A, 0d, 50d), readScalar(floats, integers, DCDC_LO_A, 0d, 300d),
                     dcChargeState == null ? null : dcChargeState.intValue(),
                     readScalar(floats, integers, DC_CHARGE_KW, 0d, 400d),
-                    VehicleProfile.thermalPowerNotReported() ? null : readScalar(floats, integers, CABIN_THERM_W, 0d, 40000d),
-                    VehicleProfile.thermalPowerNotReported() ? null : readScalar(floats, integers, BATT_THERM_W, 0d, 40000d),
+                    VehicleProfile.thermalPowerNotReported() ? null : readScalar(floats, integers, cabinThermalKey(), 0d, thermalMaxW()),
+                    VehicleProfile.thermalPowerNotReported() ? null : readScalar(floats, integers, batteryThermalKey(), 0d, thermalMaxW()),
                     readScalar(floats, integers, DCDC_W, 0d, 10000d), readScalar(floats, integers, ISG_CURRENT_A, -1000d, 1000d),
                     readScalar(floats, integers, ISG_VOLTAGE_V, 0d, 1000d), readScalar(floats, integers, TOT_DRIVE_PWR, -1000000d, 1000000d),
                     readScalar(floats, integers, BATT_CAP_ESTIMD, 0d, 1000000d), readScalar(floats, integers, HV_BATT_CAP, 0d, 1000000d),
@@ -401,7 +417,8 @@ public final class VehicleBatteryReader {
                 propertyId == LV_BATTERY_V || propertyId == SOC_RAW || propertyId == SOC_APVP ||
                 propertyId == DCDC_ACTIVE || propertyId == DCDC_HI_A || propertyId == DCDC_LO_A ||
                 propertyId == DC_CHARGE_STATE || propertyId == DC_CHARGE_KW ||
-                propertyId == CABIN_THERM_W || propertyId == BATT_THERM_W || propertyId == DCDC_W ||
+                propertyId == CABIN_THERM_W || propertyId == BATT_THERM_W ||
+                propertyId == CABIN_EGY_DISTBN_W || propertyId == BATT_THM_EGY_DISTBN_W || propertyId == DCDC_W ||
                 propertyId == ISG_CURRENT_A || propertyId == ISG_VOLTAGE_V || propertyId == TOT_DRIVE_PWR ||
                 propertyId == BATT_CAP_ESTIMD || propertyId == HV_BATT_CAP || isFlowId(propertyId) ||
                 propertyId == ApvpBatteryStream.CELL_U_MAX || propertyId == ApvpBatteryStream.CELL_U_MIN ||
@@ -460,14 +477,16 @@ public final class VehicleBatteryReader {
         b.append(",\"ageMs\":{");
         long now = System.currentTimeMillis();
         for (int i = 0; i < AGE_IDS.length; i++) {
+            int ageId = AGE_IDS[i] == CABIN_THERM_W ? cabinThermalKey()
+                    : AGE_IDS[i] == BATT_THERM_W ? batteryThermalKey() : AGE_IDS[i];
             Long at = null;
             if (evccMode) {
-                EvccApiChannel.Reading r = EvccApiChannel.reading(AGE_IDS[i], -1e9, 1e9);
+                EvccApiChannel.Reading r = EvccApiChannel.reading(ageId, -1e9, 1e9);
                 if (r != null && r.updatedAtMs > 0) at = r.updatedAtMs;
             }
-            if (at == null) at = observedAtMs.get(AGE_IDS[i]);
+            if (at == null) at = observedAtMs.get(ageId);
             if (at == null) {
-                NativeCanSignals.Reading can = NativeCanFallback.reading(AGE_IDS[i], -1e9, 1e9);
+                NativeCanSignals.Reading can = NativeCanFallback.reading(ageId, -1e9, 1e9);
                 if (can != null) at = can.atMs;
             }
             b.append(i > 0 ? "," : "").append('"').append(AGE_KEYS[i]).append("\":").append(at == null ? "null" : String.valueOf(Math.max(0, now - at)));
@@ -950,8 +969,8 @@ public final class VehicleBatteryReader {
         capiHybridSource(out, "isgCurrentA", ISG_CURRENT_A, -1000, 1000);
         capiHybridSource(out, "whlMotV", ApvpBatteryStream.WHL_MOT_V, 0, 1000);
         capiHybridSource(out, "whlMotA", ApvpBatteryStream.WHL_MOT_A, -1000, 1000);
-        capiHybridSource(out, "cabinThermW", CABIN_THERM_W, 0, 40000);
-        capiHybridSource(out, "battThermW", BATT_THERM_W, 0, 40000);
+        capiHybridSource(out, "cabinThermW", cabinThermalKey(), 0, thermalMaxW());
+        capiHybridSource(out, "battThermW", batteryThermalKey(), 0, thermalMaxW());
         capiHybridSource(out, "climatePowerW", CapiHybridSignals.CLIMATE_POWER_W, 0, 2046);
         capiHybridSource(out, "batteryClimatePowerW", CapiHybridSignals.BATTERY_CLIMATE_POWER_W, 0, 204600);
         for (int i = 0; i < FLOW_IDS.length; i++) capiHybridSource(out, FLOW_KEYS[i], FLOW_IDS[i], -1e9, 1e9);

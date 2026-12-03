@@ -502,10 +502,24 @@ final class VehicleProfile {
     static boolean totDistanceInZcu2Frame3F() { return geea3Hybrid(); }
 
     /**
-     * HvCabinThermPwrCns / HvBattThermPwrCns stay 0 even with the air conditioning on (EVCC fleet logs of 12 Starship 7
-     * cars, 6 of them with HVAC_AC_ON true, 2026-12-02): the cabin climate and battery thermal loads are not given.
+     * Cabin climate and battery thermal loads come from the energy-distribution signals ({@code AcEgyDistbn} /
+     * {@code ThmEgyDistbn}, mapped to VHAL {@code TRIP_ED_CLIMATE_ENERGY_FLOW} / {@code TRIP_ED_BATTERY_ENERGY_FLOW}
+     * on the 2026 Starship 7) rather than {@code HvCabinThermPwrCns} / {@code HvBattThermPwrCns}, which stay 0 W or
+     * are absent on these hybrids. Verified on live P145-A1-E04 (2026-12-03, PTC heating) and real-car diagnostics for
+     * bare P145 (2026-12-03) and FS12-A1 (2026-12-02, A/C cooling).
      */
-    static boolean thermalPowerNotReported() { return geea3Hybrid(); }
+    static boolean usesEnergyDistributionThermalLoads() {
+        return usesE245Protocols() && (model() == Model.STARSHIP_7 || readsCapiHybridTelemetry());
+    }
+
+    /**
+     * HvCabinThermPwrCns / HvBattThermPwrCns stay 0 even with the air conditioning on. The 2026 Starship 7 switches to
+     * AcEgyDistbn / ThmEgyDistbn (verified live 2026-12-03); DX11-A1 keeps thermal loads hidden until AcEgyDistbn /
+     * ThmEgyDistbn are verified on a live car with HVAC active.
+     */
+    static boolean thermalPowerNotReported() {
+        return geea3Hybrid() && !usesEnergyDistributionThermalLoads();
+    }
 
     /**
      * The cluster's SOC is the BMS SOC itself (DX11-A1: 86.65 -> 87, 54.55 -> 55, 25.85 -> 26 in 25 fleet logs; Starship 7:

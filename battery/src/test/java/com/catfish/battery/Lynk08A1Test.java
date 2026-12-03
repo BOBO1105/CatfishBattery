@@ -36,6 +36,7 @@ public class Lynk08A1Test {
         assertTrue(VehicleProfile.hasCombustionEngine());
         assertTrue(VehicleProfile.rangeRemainingIsCombined());
         assertTrue(VehicleProfile.totDistanceInZcu2Frame3F());
+        assertFalse(VehicleProfile.usesEnergyDistributionThermalLoads());
         assertTrue(VehicleProfile.thermalPowerNotReported());
         assertTrue(VehicleProfile.readsE245HybridTelemetry());
         assertTrue(VehicleProfile.hidesUnavailableReadings());
