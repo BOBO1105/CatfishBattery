@@ -156,6 +156,7 @@ final class PackSchematicView extends View {
     private UiPalette palette;
     private final boolean compact;
     private PortraitSchematicLayout portraitLayout;
+    private PortraitSchematicLayout.Box voltageHeader, currentHeader, powerHeader;
     private final Prism illustrativeShell = new Prism(oct(-6,-6,372,192,16),0,42);
     private final List<String[]> portraitMetrics = new ArrayList<>();
     private Selection selected;
@@ -166,13 +167,20 @@ final class PackSchematicView extends View {
         super.onSizeChanged(w, h, oldw, oldh);
         sideOutset = compact ? 0 : fit(w, h).sideOutset();
         verticalOutset = compact ? 0 : fit(w, h).verticalOutset();
-        if (compact) portraitLayout = PortraitSchematicLayout.fit(w,h,VehicleProfile.showsPackSchematic(),data.sensorReadings.length,portraitMetrics.size());
+        if (compact) updatePortraitLayout(w,h);
         for (int i = 0; i < FLOW_KEYS.length; i++) {
             flowPaths[i] = compact ? portraitLayout.route(i) : flowPath(FLOW_KEYS[i], sideOutset, verticalOutset);
             flows[i] = polyline(flowPaths[i]);
         }
         for (int i = 0; i < sensors.size(); i++) sensors.set(i, new DrawableSensor(sensors.get(i).sensor));
         selected = null;
+    }
+
+    private void updatePortraitLayout(int width,int height) {
+        portraitLayout = PortraitSchematicLayout.fit(width,height,VehicleProfile.showsPackSchematic(),data.sensorReadings.length,portraitMetrics.size());
+        voltageHeader = portraitLayout.electrical(0);
+        currentHeader = portraitLayout.electrical(1);
+        powerHeader = portraitLayout.electrical(2);
     }
 
     PackSchematicView(Context context) {
@@ -331,7 +339,7 @@ final class PackSchematicView extends View {
         data = new SchematicData(batteryData);
         if (compact) {
             updatePortraitMetrics(batteryData);
-            portraitLayout = PortraitSchematicLayout.fit(getWidth(),getHeight(),VehicleProfile.showsPackSchematic(),data.sensorReadings.length,portraitMetrics.size());
+            updatePortraitLayout(getWidth(),getHeight());
             for (int i=0;i<flows.length;i++) { flowPaths[i]=portraitLayout.route(i); flows[i]=polyline(flowPaths[i]); }
         }
         buildSolids(visualCells(data.cellCount));
@@ -389,9 +397,9 @@ final class PackSchematicView extends View {
         if (data.showSoh && !UiFormat.MISSING.equals(data.soh))
             label(canvas,"SOH " + data.soh,240,31,14,muted(),NORMAL,Paint.Align.RIGHT);
         if (VehicleProfile.showsBasicPackElectricalReadings()) {
-            drawElectricalReading(canvas,portraitLayout.electrical(0),I18n.t("Pack voltage"),data.packVoltage,12,24);
-            drawElectricalReading(canvas,portraitLayout.electrical(1),I18n.t("Pack current"),data.packCurrent,12,24);
-            drawElectricalReading(canvas,portraitLayout.electrical(2),data.packPowerTitle,data.packPower,11.5f,23);
+            drawElectricalReading(canvas,voltageHeader.left,voltageHeader.top,voltageHeader.right,voltageHeader.bottom,I18n.t("Pack voltage"),data.packVoltage,12,24);
+            drawElectricalReading(canvas,currentHeader.left,currentHeader.top,currentHeader.right,currentHeader.bottom,I18n.t("Pack current"),data.packCurrent,12,24);
+            drawElectricalReading(canvas,powerHeader.left,powerHeader.top,powerHeader.right,powerHeader.bottom,data.packPowerTitle,data.packPower,11.5f,23);
         } else if (!UiFormat.MISSING.equals(data.packKwText)) {
             label(canvas,data.packPowerTitle,280,34,15,muted(),NORMAL,Paint.Align.LEFT);
             label(canvas,data.packPower,280,74,24,data.powerIn ? palette.good : ink(),BOLD,Paint.Align.LEFT);
@@ -463,12 +471,12 @@ final class PackSchematicView extends View {
         if (verified && (motion.moving() || motion.hovering() || pager.moving() || pager.dragging() || shouldAnimateAmbient())) postInvalidateOnAnimation();
     }
 
-    private void drawElectricalReading(Canvas canvas,PortraitSchematicLayout.Box box,String title,String value,float labelSize,float valueSize) {
-        float width=box.right-box.left;
+    private void drawElectricalReading(Canvas canvas,float left,float top,float right,float bottom,String title,String value,float labelSize,float valueSize) {
+        float width=right-left;
         labelSize=Math.min(labelSize,width/Math.max(1,measure(title,labelSize,NORMAL))*labelSize);
         valueSize=Math.min(valueSize,width/Math.max(1,measure(value,valueSize,BOLD))*valueSize);
-        label(canvas,title,box.left,box.top+labelSize,labelSize,muted(),NORMAL,Paint.Align.LEFT);
-        label(canvas,value,box.left,box.bottom-5,valueSize,ink(),BOLD,Paint.Align.LEFT);
+        label(canvas,title,left,top+labelSize,labelSize,muted(),NORMAL,Paint.Align.LEFT);
+        label(canvas,value,left,bottom-5,valueSize,ink(),BOLD,Paint.Align.LEFT);
     }
 
     /** Only an external illustration: no internal topology, cell count, temperature or flow direction is implied. */
@@ -599,12 +607,9 @@ final class PackSchematicView extends View {
             drawIllustrativeShell(canvas);
             // Reuse the otherwise empty sensor-legend space; verified landscape packs retain their old layout.
             float x=HERO_L+16-sideOutset;
-            String[] titles={I18n.t("Pack voltage"),I18n.t("Pack current"),data.packPowerTitle};
-            String[] values={data.packVoltage,data.packCurrent,data.packPower};
-            for(int i=0;i<3;i++) {
-                float top=156+i*82;
-                drawElectricalReading(canvas,new PortraitSchematicLayout.Box(x,top,x+218,top+63),titles[i],values[i],15,29);
-            }
+            drawElectricalReading(canvas,x,156,x+218,219,I18n.t("Pack voltage"),data.packVoltage,15,29);
+            drawElectricalReading(canvas,x,238,x+218,301,I18n.t("Pack current"),data.packCurrent,15,29);
+            drawElectricalReading(canvas,x,320,x+218,383,data.packPowerTitle,data.packPower,15,29);
             label(canvas,I18n.t("Battery pack illustration"),x+109,420,15,muted(),NORMAL,Paint.Align.CENTER);
             label(canvas,I18n.t("Internal data not reported"),x+109,440,13,muted(),NORMAL,Paint.Align.CENTER);
         } else {
