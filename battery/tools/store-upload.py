@@ -91,7 +91,84 @@ class StoreClient:
             return e.code, val
 
 
-def upload_apk(apk_path, allow_signer_change=False, timeout_s=300):
+def select_oldest_deletable(items, count):
+    """Return up to `count` oldest deletable non-current history version records."""
+    if count <= 0:
+        return []
+    candidates = [
+        row
+        for row in items
+        if isinstance(row, dict)
+        and row.get("deletable")
+        and not row.get("current")
+        and row.get("version_id")
+    ]
+    candidates.sort(
+        key=lambda row: (
+            int(row.get("uploaded_at") or row.get("updated_at") or 0),
+            int(row.get("version_code") or 0),
+            str(row.get("version") or ""),
+        )
+    )
+    return candidates[:count]
+
+
+def collect_versions(client, state):
+    """Return `(versions_meta, all_items)` across all pages."""
+    first = state.get("versions")
+    if not isinstance(first, dict):
+        first = client.api("versions?page=0")
+    items = list(first.get("items") or [])
+    meta = dict(first)
+    page = int(first.get("page") or 0)
+    has_more = bool(first.get("has_more"))
+    while has_more:
+        page += 1
+        nxt = client.api(f"versions?page={page}")
+        page_items = nxt.get("items") or []
+        if not page_items:
+            break
+        items.extend(page_items)
+        if nxt.get("revision"):
+            meta["revision"] = nxt["revision"]
+        has_more = bool(nxt.get("has_more"))
+    return meta, items
+
+
+def prune_history_if_full(client, state, max_prune=None):
+    """When history reached `history_limit`, delete the oldest deletable version(s) to free 1 slot."""
+    meta, items = collect_versions(client, state)
+    limit = meta.get("history_limit")
+    if not isinstance(limit, int) or limit <= 0:
+        return state
+    count = meta.get("history_count")
+    if not isinstance(count, int):
+        count = sum(1 for row in items if isinstance(row, dict) and not row.get("current"))
+    needed = count - limit + 1
+    if needed <= 0:
+        return state
+    if max_prune is not None:
+        needed = min(needed, max_prune)
+    to_delete = select_oldest_deletable(items, needed)
+    if not to_delete:
+        raise RuntimeError(
+            f"Store history limit reached ({count}/{limit}), but no deletable old versions were found."
+        )
+    labels = ", ".join(
+        f"{row.get('version') or '?'} (code {row.get('version_code') or '?'})" for row in to_delete
+    )
+    print(f"Store history limit reached ({count}/{limit}); pruning oldest version(s): {labels}")
+    payload = {"version_ids": [row["version_id"] for row in to_delete]}
+    revision = meta.get("revision") or state.get("revision")
+    if revision:
+        payload["revision"] = revision
+    client.api("delete-versions", payload)
+    refreshed = client.api("state")
+    client.csrf = refreshed.get("csrf") or client.csrf
+    return refreshed
+
+
+def upload_apk(apk_path, allow_signer_change=False, timeout_s=300, auto_prune_history=True):
     raw_url = os.environ.get("EVCC_STORE_MANAGE_URL", "").strip()
     if not raw_url:
         print("EVCC_STORE_MANAGE_URL is not set; skipping store upload.")
@@ -118,6 +195,10 @@ def upload_apk(apk_path, allow_signer_change=False, timeout_s=300):
         f"Current store item: version={item.get('version') or 'none'}, "
         f"listed={was_listed}, placeholder={bool(item.get('placeholder'))}"
     )
+
+    if auto_prune_history:
+        state = prune_history_if_full(client, state)
+        item = state.get("item") or item
 
     request_id = uuid.uuid4().hex
     ticket = client.api(
@@ -279,9 +360,19 @@ def main():
         action="store_true",
         help="Confirm APK replacement if signing certificate differs from the previous store version",
     )
+    parser.add_argument(
+        "--no-prune-history",
+        action="store_true",
+        help="Do not automatically delete the oldest historical version(s) when store history limit is reached",
+    )
     parser.add_argument("--timeout", type=int, default=300, help="Max seconds to wait for server recognition")
     args = parser.parse_args()
-    return upload_apk(args.apk_path, allow_signer_change=args.allow_signer_change, timeout_s=args.timeout)
+    return upload_apk(
+        args.apk_path,
+        allow_signer_change=args.allow_signer_change,
+        timeout_s=args.timeout,
+        auto_prune_history=not args.no_prune_history,
+    )
 
 
 if __name__ == "__main__":
