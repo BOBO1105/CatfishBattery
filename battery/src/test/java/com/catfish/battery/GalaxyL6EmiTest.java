@@ -87,6 +87,8 @@ public class GalaxyL6EmiTest {
         assertTrue(VehicleProfile.hasCombustionEngine());
         assertTrue(VehicleProfile.rangeRemainingIsCombined());
         assertFalse(VehicleProfile.lvSocNotReported());
+        assertTrue(VehicleProfile.usesEnergyDistributionThermalLoads());
+        assertFalse(VehicleProfile.thermalPowerNotReported());
         assertFalse(VehicleProfile.becmSohReadable());
         assertTrue(VehicleProfile.hasNativeCanStream());
         assertFalse(VehicleProfile.usesE245CanLayout());
@@ -112,6 +114,14 @@ public class GalaxyL6EmiTest {
         }
         assertTrue(all.contains(selector(Source.ADAPT_API, "TYPE_FUEL_PERCENTAGE", 1)));
         assertFalse(all.contains(selector(Source.ADAPT_API, "TYPE_FUEL_PERCENTAGE", 0)));
+        assertTrue(all.contains(selector(Source.APVP, "AcEgyDistbn", 0)));
+        assertTrue(all.contains(selector(Source.CAN, "AcEgyDistbn", 0)));
+        assertTrue(all.contains(selector(Source.APVP, "ThmEgyDistbn", 0)));
+        assertTrue(all.contains(selector(Source.CAN, "ThmEgyDistbn", 0)));
+        assertEquals("can:bus1:0x2558f67b/0", selector(Source.CAN, "AcEgyDistbn", 0).name);
+        assertEquals("can:bus1:0x2d5f4d6f/0", selector(Source.CAN, "ThmEgyDistbn", 0).name);
+        assertFalse(all.contains(selector(Source.APVP, "HvCabinThermPwrCns", 0)));
+        assertFalse(all.contains(selector(Source.APVP, "HvBattThermPwrCns", 0)));
         List<PropertySelector> onlyApvp = EvccApiChannel.buildSelectors(Arrays.asList(
                 new SourceState(Source.APVP, Status.AVAILABLE, "", 1, NOW),
                 new SourceState(Source.CAN, Status.UNAVAILABLE, "", 1, NOW)));
@@ -329,6 +339,28 @@ public class GalaxyL6EmiTest {
             if (label.equals("Hybrid hold target SOC")) assertEquals("30 %", row.valueText);
         }
         assertFalse(rows.stream().anyMatch(r -> "Motor current".equals(r.label)));
+    }
+
+    @Test public void acCoolingEnergyDistributionWorksViaApvpAndCanWhileClimaPwrCnsStaysSeparate() throws Exception {
+        send(Source.APVP, "AcEgyDistbn", 0, "180");
+        send(Source.CAN, "AcEgyDistbn", 0, "300");
+        send(Source.APVP, "ThmEgyDistbn", 0, "0");
+        send(Source.CAN, "ClimaPwrCns", 0, "185");
+        assertEquals(180, scalar(VehicleBatteryReader.CABIN_EGY_DISTBN_W), 0);
+        assertEquals(0, scalar(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W), 0);
+        assertEquals(185, scalar(CapiHybridSignals.CLIMATE_POWER_W), 0);
+        // Pending APVP falls back to exact CAN reference; wrong bus and raw 1023 sentinel are rejected.
+        PropertySelector apvpAc = selector(Source.APVP, "AcEgyDistbn", 0);
+        EvccApiChannel.acceptRecord(record(apvpAc, Source.APVP, "AcEgyDistbn", 0, "0", false, 1), NOW);
+        assertEquals(300, scalar(VehicleBatteryReader.CABIN_EGY_DISTBN_W), 0);
+        EvccApiChannel.acceptRecord(recordWithReference(null, Source.CAN, "AcEgyDistbn", 0, "600", true, 1,
+                "can:bus2:0x2558f67b/0"), NOW);
+        assertEquals(300, scalar(VehicleBatteryReader.CABIN_EGY_DISTBN_W), 0);
+        send(Source.CAN, "AcEgyDistbn", 0, "20460");
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 0, 20440));
+        List<DataSheet.Row> rows = DataSheet.rows(new org.json.JSONObject().put("cabinThermW", 180).put("battThermW", 0), false);
+        assertTrue(rows.stream().anyMatch(r -> "Cabin climate".equals(r.item) && "180 W".equals(r.value) && "AcEgyDistbn".equals(r.source)));
+        assertTrue(rows.stream().anyMatch(r -> "Battery thermal".equals(r.item) && "0 W".equals(r.value) && "ThmEgyDistbn".equals(r.source)));
     }
 
     @Test public void snapshotProjectionDoesNotInventTractionLoadsOrPlugCharging() throws Exception {

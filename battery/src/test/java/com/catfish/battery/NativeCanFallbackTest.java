@@ -105,17 +105,41 @@ public class NativeCanFallbackTest {
     @Test public void p145ReadsItsVerifiedFuelAndClimateSignalsWithoutInventingMissingMotorPower() {
         VehicleProfile.setDetectedModel(VehicleProfile.Model.STARSHIP_7_2025);
         long now = System.currentTimeMillis();
+        byte[] f171 = new byte[64];
+        // AcEgyDistbn = 20 * 20 = 400 W (start 7, len 10); ThmEgyDistbn = 0 W (start 217, len 10); HvConvPwrAct = 22 * 20 = 440 W (start 73, len 10)
+        putMotorola(f171, 7, 10, 20);
+        putMotorola(f171, 73, 10, 22);
+        putMotorola(f171, 217, 10, 0);
         NativeCanFallback.sampleForTest(sample(now, frame(1, 0x1c3, 64, 10, 11, 210),
                 frame(2, 0x341, 8, 2, 11, 0), frame(1, 0x22e, 64, 71, 8, 75),
                 frame(1, 0x3f, 64, 65, 10, 150), frame(1, 0x210, 64, 185, 10, 0),
+                new CanSpiDecoder.Frame(1, 0x171, f171),
                 frame(1, 0x482, 64, 447, 11, 1300), frame(1, 0x489, 64, 247, 14, 8188)), now);
         assertEquals(210, NativeCanFallback.scalar(CapiHybridSignals.CLIMATE_POWER_W, 0, 2046), 0);
-        assertEquals(0, NativeCanFallback.scalar(VehicleBatteryReader.CABIN_THERM_W, 0, 40000), 0);
+        assertEquals(400, NativeCanFallback.scalar(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 0, 20440), 0);
+        assertEquals(0, NativeCanFallback.scalar(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, 0, 20440), 0);
+        assertEquals(440, NativeCanFallback.scalar(VehicleBatteryReader.DCDC_W, 0, 10000), 0);
+        assertNull(NativeCanFallback.scalar(VehicleBatteryReader.CABIN_THERM_W, 0, 40000));
+        assertNull(NativeCanFallback.scalar(VehicleBatteryReader.BATT_THERM_W, 0, 40000));
         assertEquals(75, NativeCanFallback.scalar(VehicleBatteryReader.FUEL_PERCENT, 0, 100), 0);
         assertEquals(30, NativeCanFallback.scalar(CapiHybridSignals.FUEL_LITERS, 0, 200), 0);
         assertNull(NativeCanFallback.scalar(ApvpBatteryStream.WHL_MOT_V, 0, 1000));
         assertNull(NativeCanFallback.scalar(ApvpBatteryStream.WHL_MOT_A, -1000, 1000));
         assertTrue(Double.isNaN(SchematicReadings.motorPower(0, Double.NaN)));
+        // All-ones raw 1023 (20460 W) on AcEgyDistbn / ThmEgyDistbn is rejected as invalid.
+        byte[] invalid171 = new byte[64];
+        putMotorola(invalid171, 7, 10, 1023);
+        putMotorola(invalid171, 217, 10, 1023);
+        NativeCanFallback.sampleForTest(sample(now + 1, new CanSpiDecoder.Frame(1, 0x171, invalid171)), now + 1);
+        assertNull(NativeCanFallback.scalar(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 0, 20440));
+        assertNull(NativeCanFallback.scalar(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, 0, 20440));
+    }
+
+    private static void putMotorola(byte[] bytes, int start, int length, long raw) {
+        for (int i = length - 1, bit = start; i >= 0; i--) {
+            if ((raw & (1L << i)) != 0) bytes[bit / 8] |= (byte) (1 << (bit % 8));
+            bit = bit % 8 == 0 ? bit + 15 : bit - 1;
+        }
     }
 
     @Test public void sameRouteModelChangesRequireNewDecodersAndRejectPreviousOwner() {

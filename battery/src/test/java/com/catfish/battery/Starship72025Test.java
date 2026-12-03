@@ -81,6 +81,7 @@ public class Starship72025Test {
         assertTrue(VehicleProfile.hasCombustionEngine());
         assertTrue(VehicleProfile.rangeRemainingIsCombined());
         assertFalse(VehicleProfile.lvSocNotReported());
+        assertTrue(VehicleProfile.usesEnergyDistributionThermalLoads());
         assertFalse(VehicleProfile.thermalPowerNotReported());
         assertFalse(VehicleProfile.zeroFuelPairIsUnreported());
         assertFalse(VehicleProfile.becmSohReadable());
@@ -113,6 +114,14 @@ public class Starship72025Test {
         assertTrue(all.contains(selector(Source.CAPI, "FUEL_LEVEL")));
         assertTrue(all.contains(selector(Source.CAN, "DstToEmptyIndcdDstToEmpty")));
         assertEquals("can:bus1:0x2a62e452/0", selector(Source.CAN, "DstToEmptyIndcdDstToEmpty").name);
+        assertTrue(all.contains(selector(Source.APVP, "AcEgyDistbn")));
+        assertTrue(all.contains(selector(Source.CAN, "AcEgyDistbn")));
+        assertTrue(all.contains(selector(Source.APVP, "ThmEgyDistbn")));
+        assertTrue(all.contains(selector(Source.CAN, "ThmEgyDistbn")));
+        assertEquals("can:bus1:0x2558f67b/0", selector(Source.CAN, "AcEgyDistbn").name);
+        assertEquals("can:bus1:0x2d5f4d6f/0", selector(Source.CAN, "ThmEgyDistbn").name);
+        assertFalse(all.contains(selector(Source.APVP, "HvCabinThermPwrCns")));
+        assertFalse(all.contains(selector(Source.APVP, "HvBattThermPwrCns")));
         assertTrue(EvccApiChannel.buildSelectors(Collections.singletonList(
                 new SourceState(Source.ADAPT_API, Status.AVAILABLE, "", 1, NOW))).isEmpty());
         List<PropertySelector> nativeOnly = EvccApiChannel.buildSelectors(Collections.singletonList(
@@ -265,6 +274,34 @@ public class Starship72025Test {
         assertEquals(EvccApiChannel.Route.EVCC, row.route);
         assertEquals("19.6 L", row.valueText);
         assertTrue(row.sourceDetail.contains("CAPI"));
+    }
+
+    @Test public void energyDistributionThermalLoadsPreferApvpFallBackToCanAndRejectSentinel() throws Exception {
+        send(Source.APVP, "AcEgyDistbn", "400");
+        send(Source.CAN, "AcEgyDistbn", "380");
+        send(Source.APVP, "ThmEgyDistbn", "0");
+        assertEquals(400, scalar(VehicleBatteryReader.CABIN_EGY_DISTBN_W), 0);
+        assertEquals(0, scalar(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W), 0);
+        EvccApiChannel.PropertyRow cabinRow = EvccApiChannel.statusSnapshot().properties.stream()
+                .filter(r -> "Cabin climate".equals(r.label)).findFirst().orElse(null);
+        assertNotNull(cabinRow);
+        assertEquals("400 W", cabinRow.valueText);
+        assertTrue(cabinRow.sourceDetail.contains("AcEgyDistbn"));
+        // Pending APVP falls back cleanly to CAN; raw 1023 (20460 W) is rejected.
+        EvccApiChannel.acceptRecord(record(Source.APVP, "AcEgyDistbn", 0, "0", false, 1), NOW);
+        assertEquals(380, scalar(VehicleBatteryReader.CABIN_EGY_DISTBN_W), 0);
+        send(Source.CAN, "AcEgyDistbn", "20460");
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 0, 20440));
+        send(Source.APVP, "ThmEgyDistbn", "20460");
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, 0, 20440));
+        // Native APVP resolves AcEgyDistbn / ThmEgyDistbn by name and skips dead HvCabinThermPwrCns.
+        ApvpBatteryStream.Plan plan = ApvpBatteryStream.plan(Map.of(
+                "AcEgyDistbn", 306184751, "ThmEgyDistbn", 306184752,
+                "HvCabinThermPwrCns", 306184675, "HvBattThermPwrCns", 306184674), false, true);
+        assertEquals(2, plan.resolved);
+        List<DataSheet.Row> rows = DataSheet.rows(new JSONObject().put("cabinThermW", 400).put("battThermW", 0), false);
+        assertTrue(rows.stream().anyMatch(r -> "Cabin climate".equals(r.item) && "400 W".equals(r.value) && "AcEgyDistbn".equals(r.source)));
+        assertTrue(rows.stream().anyMatch(r -> "Battery thermal".equals(r.item) && "0 W".equals(r.value) && "ThmEgyDistbn".equals(r.source)));
     }
 
     @Test public void snapshotProjectionShowsElectricRangeAndHonestPowerAndEnergy() throws Exception {

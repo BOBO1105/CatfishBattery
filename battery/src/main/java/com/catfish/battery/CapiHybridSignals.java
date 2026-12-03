@@ -23,6 +23,7 @@ final class CapiHybridSignals {
 
     private static Map<String, String> canReferences() {
         Map<String, String> refs = new LinkedHashMap<>();
+        refs.put("AcEgyDistbn", "can:bus1:0x2558f67b/0");
         refs.put("BattSocRaw", "can:bus1:0x53ece930/0");
         refs.put("BkpOfDstTrvld", "can:bus1:0x393c79aa/0");
         refs.put("BkpOfDstTrvldHiResl", "can:bus1:0x7cc4c289/0");
@@ -56,10 +57,8 @@ final class CapiHybridSignals {
         refs.put("HvBattTAvg", "can:bus2:0x6991da0b/0");
         refs.put("HvBattTMax", "can:bus2:0x784e201a/0");
         refs.put("HvBattTMin", "can:bus2:0x4a5c3dae/0");
-        refs.put("HvBattThermPwrCns", "can:bus1:0x53bf06ce/0");
         refs.put("HvBattUDc", "can:bus2:0x18e1cd6c/0");
         refs.put("HvBattVoltMaxSerlNr", "can:bus2:0x75611ad8/0");
-        refs.put("HvCabinThermPwrCns", "can:bus1:0x197ec026/0");
         refs.put("HvConvPwrAct", "can:bus1:0x9368ba6/0");
         refs.put("HvSysRlyStsHvSysRlySts", "can:bus2:0x6b1f84a1/0");
         refs.put("IDcDcActHiSide", "can:bus2:0x70ce3d99/0");
@@ -72,6 +71,7 @@ final class CapiHybridSignals {
         refs.put("OnBdChrgrUAct", "can:bus2:0x6877dfff/0");
         refs.put("PrpsnHvBattUsgOfChrgTarSOC", "can:bus1:0x629e4fe2/0");
         refs.put("ShowTypOfDTESet", "can:bus1:0x2464b5c0/0");
+        refs.put("ThmEgyDistbn", "can:bus1:0x2d5f4d6f/0");
         refs.put("TotDstTrvld", "can:bus1:0x2bbd6616/0");
         refs.put("TotSingleChrgEgy", "can:bus2:0x5494a271/0");
         refs.put("VehBattUSysU", "can:bus4:0x37b3fa83/0");
@@ -128,6 +128,8 @@ final class CapiHybridSignals {
             case HOLD_SOC: return value >= 0 && value <= 100;
             case CLIMATE_POWER_W: return whole(value, 0, 2046);
             case BATTERY_CLIMATE_POWER_W: return value >= 0 && value <= 204600 && value % 100 == 0;
+            case VehicleBatteryReader.CABIN_EGY_DISTBN_W:
+            case VehicleBatteryReader.BATT_THM_EGY_DISTBN_W: return whole(value, 0, 20440); // 10-bit 20 W steps; 1023 = 20460 invalid
             case FUEL_LITERS: return value >= 0 && value <= 200;
             case VehicleBatteryReader.DCDC_ACTIVE: return whole(value, 0, 1);
             case VehicleBatteryReader.DC_CHARGE_STATE: return whole(value, 0, 13); // 12 Supercharging, 13 SuperchargingEnd

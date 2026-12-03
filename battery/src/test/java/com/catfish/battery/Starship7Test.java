@@ -2,10 +2,25 @@ package com.catfish.battery;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.catfish.battery.EvccApiProtocol.PropertyDescriptor;
+import com.catfish.battery.EvccApiProtocol.PropertyRecord;
+import com.catfish.battery.EvccApiProtocol.PropertySelector;
+import com.catfish.battery.EvccApiProtocol.Source;
+import com.catfish.battery.EvccApiProtocol.Status;
+import com.catfish.battery.EvccApiProtocol.Value;
+import com.catfish.battery.EvccApiProtocol.ValueType;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.json.JSONObject;
 import org.junit.After;
@@ -14,7 +29,11 @@ import org.junit.Test;
 
 /** 2026 Galaxy Starship 7 EM-i (P145-A1-E04): a plug-in hybrid on the E245 data paths (1.9.6). */
 public class Starship7Test {
-    @Before @After public void clean() { VehicleProfile.reset(); I18n.setZh(false); }
+    @Before @After public void clean() {
+        EvccApiChannel.resetForTest();
+        VehicleProfile.reset();
+        I18n.setZh(false);
+    }
 
     @Test public void onlyTheCheckedBuildIsThe2026Starship7() {
         VehicleProfile.Identification car = VehicleProfile.identify("P145-A1-E04", "DHU650G", "512068");
@@ -37,7 +56,8 @@ public class Starship7Test {
         assertTrue(VehicleProfile.zeroRangeIsUnreported());
         assertTrue(VehicleProfile.totDistanceInZcu2Frame3F());
         assertTrue(VehicleProfile.lvSocNotReported());
-        assertTrue(VehicleProfile.thermalPowerNotReported());
+        assertTrue(VehicleProfile.usesEnergyDistributionThermalLoads());
+        assertFalse(VehicleProfile.thermalPowerNotReported());
         assertTrue(VehicleProfile.hidesUnavailableReadings());
         assertTrue(VehicleProfile.readsE245HybridTelemetry());
         // it has cells, sensors and an SOH: the Cells view and the Health page stay
@@ -52,6 +72,7 @@ public class Starship7Test {
             assertFalse(m.name(), VehicleProfile.zeroRangeIsUnreported());
             assertFalse(m.name(), VehicleProfile.totDistanceInZcu2Frame3F());
             assertFalse(m.name(), VehicleProfile.lvSocNotReported());
+            assertFalse(m.name(), VehicleProfile.usesEnergyDistributionThermalLoads());
             assertFalse(m.name(), VehicleProfile.thermalPowerNotReported());
             assertFalse(m.name(), VehicleProfile.hidesUnavailableReadings());
             assertFalse(m.name(), VehicleProfile.readsE245HybridTelemetry());
@@ -98,16 +119,17 @@ public class Starship7Test {
     }
 
     private static JSONObject live() throws Exception {
-        // the car parked, 2026-12-02: 349.5 V x 0.6 A out, DC-DC 160 W, the generator and the traction motor idle
-        return new JSONObject().put("streamConnected", true).put("battVoltageV", 349.5).put("battCurrentA", 0.6)
-                .put("isgVoltageV", 351.5).put("isgCurrentA", 0.0).put("dcdcW", 160).put("rangeKm", 198)
+        // the car parked with cabin Air PTC running (2026-12-03): 349.5 V x 2.7 A (~944 W), DC-DC 240 W, AcEgyDistbn 680 W, ThmEgyDistbn 0 W
+        return new JSONObject().put("streamConnected", true).put("battVoltageV", 349.5).put("battCurrentA", 2.7)
+                .put("isgVoltageV", 351.5).put("isgCurrentA", 0.0).put("dcdcW", 240)
+                .put("cabinThermW", 680).put("battThermW", 0).put("rangeKm", 198)
                 .put("rangeSource", "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_EV")
                 .put("cells", new org.json.JSONArray())
                 .put("flow", new JSONObject().put("whlMotV", 350.0).put("whlMotA", 0.0).put("whlMotW", 0.0).put("rangeMode", 1))
                 .put("hybrid", new JSONObject().put("fuelRangeKm", 121).put("combinedRangeKm", 319).put("fuelPct", 10).put("engineRpm", 0));
     }
 
-    @Test public void theStarship7sPagesShowTheElectricRangeAndLeaveOutItsDeadSignals() throws Exception {
+    @Test public void theStarship7sPagesShowTheElectricRangeAndThermalLoadsWhileLeavingOutDeadSignals() throws Exception {
         VehicleProfile.setDetectedModel(VehicleProfile.Model.STARSHIP_7);
         List<DataSheet.Row> rows = DataSheet.rows(live(), true);
         DataSheet.Row range = find(rows, "Displayed electric range");
@@ -119,22 +141,131 @@ public class Starship7Test {
         assertEquals("10 %", find(rows, "Fuel level").value);
         assertEquals("APVP EngNSafeEngN", find(rows, "Engine speed").source);
         assertEquals("350.0 V · 0.0 A · 0 W", find(rows, "P3 traction motor").value);
-        for (String gone : new String[] { "Cabin climate", "Battery thermal", "12 V battery SOC", "Rated-condition range", "Range at charge target" })
+        assertEquals("680 W", find(rows, "Cabin climate").value);
+        assertEquals("AcEgyDistbn", find(rows, "Cabin climate").source);
+        assertEquals("0 W", find(rows, "Battery thermal").value);
+        assertEquals("ThmEgyDistbn", find(rows, "Battery thermal").source);
+        for (String gone : new String[] { "12 V battery SOC", "Rated-condition range", "Range at charge target" })
             assertFalse(gone, has(rows, gone));
         for (DataSheet.Row r : rows) assertFalse(r.item, UiFormat.MISSING.equals(r.value));
 
         SchematicData s = new SchematicData(live());
-        assertFalse(s.loadShown[1]);
-        assertFalse(s.loadShown[2]);
-        assertTrue(s.loadShown[0] && s.loadShown[3]);
+        assertTrue(s.loadShown[0] && s.loadShown[1] && s.loadShown[2] && s.loadShown[3]);
+        assertEquals("0 W", s.loadPower[0]);
+        assertEquals("680 W", s.loadPower[1]);
+        assertEquals("0 W", s.loadPower[2]);
+        assertEquals("24 W", s.loadPower[3]); // 349.5 * 2.7 - 680 - 240 = 23.65 W -> 24 W (no longer ~700 W in Other)
         assertTrue(s.showSoh);       // the SOH comes over CAN
         assertFalse(s.showLvSoc);    // its 12 V sensor sends 0 %
         assertEquals(319, s.combinedRangeKm, 0);
 
-        // the Galaxy E5's loads card keeps its four rows
+        // the Galaxy E5 keeps its four rows and original provenance labels
         VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
         SchematicData e5 = new SchematicData(live());
         assertTrue(e5.loadShown[1] && e5.loadShown[2]);
+        List<DataSheet.Row> e5Rows = DataSheet.rows(live(), false);
+        assertEquals("HvCabinThermPwrCns", find(e5Rows, "Cabin climate").source);
+        assertEquals("HvBattThermPwrCns", find(e5Rows, "Battery thermal").source);
+    }
+
+    @Test public void starship7SubscribesAndDecodesAcEgyDistbnAndThmEgyDistbnWithoutDeadLegacySignals() {
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.STARSHIP_7);
+        EvccApiChannel.setModeForTest(EvccApiChannel.Mode.EVCC, EvccApiChannel.State.CONNECTED);
+        List<PropertySelector> selectors = EvccApiChannel.buildSelectors(Collections.emptyList());
+        assertTrue(selectors.contains(PropertySelector.byName("AcEgyDistbn")));
+        assertTrue(selectors.contains(PropertySelector.byName("ThmEgyDistbn")));
+        assertFalse(selectors.contains(PropertySelector.byName("HvCabinThermPwrCns")));
+        assertFalse(selectors.contains(PropertySelector.byName("HvBattThermPwrCns")));
+
+        long now = System.currentTimeMillis();
+        EvccApiChannel.acceptRecord(evccRecord("AcEgyDistbn", Source.APVP, 680L, now), now);
+        EvccApiChannel.acceptRecord(evccRecord("ThmEgyDistbn", Source.APVP, 0L, now), now);
+        EvccApiChannel.acceptRecord(evccRecord("HvCabinThermPwrCns", Source.APVP, 0L, now), now);
+        assertEquals(680.0, EvccApiChannel.scalar(VehicleBatteryReader.cabinThermalKey(), 0, VehicleBatteryReader.thermalMaxW()), 0);
+        assertEquals(0.0, EvccApiChannel.scalar(VehicleBatteryReader.batteryThermalKey(), 0, VehicleBatteryReader.thermalMaxW()), 0);
+
+        List<EvccApiChannel.PropertyRow> propRows = EvccApiChannel.statusSnapshot().properties;
+        EvccApiChannel.PropertyRow cabinRow = propRows.stream().filter(r -> "Cabin climate".equals(r.label)).findFirst().orElse(null);
+        EvccApiChannel.PropertyRow battRow = propRows.stream().filter(r -> "Battery thermal".equals(r.label)).findFirst().orElse(null);
+        assertNotNull(cabinRow);
+        assertNotNull(battRow);
+        assertEquals("680 W", cabinRow.valueText);
+        assertTrue(cabinRow.sourceDetail.contains("AcEgyDistbn"));
+        assertEquals("0 W", battRow.valueText);
+        assertTrue(battRow.sourceDetail.contains("ThmEgyDistbn"));
+
+        // Raw 1023 = 20460 W sentinel is rejected and clears the cached value (even on descriptor-only callbacks).
+        EvccApiChannel.acceptRecord(evccRecord(null, "AcEgyDistbn", Source.APVP, 20460L, now), now + 1);
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.cabinThermalKey(), 0, VehicleBatteryReader.thermalMaxW()));
+
+        // Native APVP resolves AcEgyDistbn / ThmEgyDistbn by name from the car's table and skips HvCabinThermPwrCns.
+        Map<String, Integer> table = new HashMap<>();
+        table.put("AcEgyDistbn", 306184778);
+        table.put("ThmEgyDistbn", 306184896);
+        table.put("HvCabinThermPwrCns", 306184675);
+        table.put("HvBattThermPwrCns", 306184674);
+        ApvpBatteryStream.Plan plan = ApvpBatteryStream.plan(table);
+        String req = new String(ApvpBatteryStream.subscription(plan), StandardCharsets.ISO_8859_1);
+        assertTrue(req.contains("AcEgyDistbn"));
+        assertTrue(req.contains("ThmEgyDistbn"));
+        assertFalse(req.contains("HvCabinThermPwrCns"));
+        assertFalse(req.contains("HvBattThermPwrCns"));
+        List<double[]> got = new ArrayList<>();
+        ApvpBatteryStream.decodeSignal(apvpIntSignal(306184778, "AcEgyDistbn", 620), plan, apvpListener(got), null);
+        assertEquals(1, got.size());
+        assertEquals(VehicleBatteryReader.CABIN_EGY_DISTBN_W, (int) got.get(0)[0]);
+        assertEquals(620.0, got.get(0)[1], 0);
+
+        // Galaxy E5 never subscribes or reads AcEgyDistbn / ThmEgyDistbn.
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        List<PropertySelector> e5Selectors = EvccApiChannel.buildSelectors(Collections.emptyList());
+        assertFalse(e5Selectors.contains(PropertySelector.byName("AcEgyDistbn")));
+        assertFalse(e5Selectors.contains(PropertySelector.byName("ThmEgyDistbn")));
+        assertTrue(e5Selectors.contains(PropertySelector.byName("HvCabinThermPwrCns")));
+        assertNull(EvccApiChannel.reading(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 0, 20440));
+        String e5Req = new String(ApvpBatteryStream.subscription(ApvpBatteryStream.plan(table)), StandardCharsets.ISO_8859_1);
+        assertFalse(e5Req.contains("AcEgyDistbn"));
+        assertTrue(e5Req.contains("HvCabinThermPwrCns"));
+    }
+
+    private static PropertyRecord evccRecord(String name, String source, long val, long now) {
+        return evccRecord(PropertySelector.byName(name), name, source, val, now);
+    }
+
+    private static PropertyRecord evccRecord(PropertySelector sel, String name, String source, long val, long now) {
+        PropertyDescriptor desc = new PropertyDescriptor(source, 0L, "", Collections.emptyList(), "", name,
+                null, "", "", 0, "", "INT32", "R", "", Collections.emptyList(), null, 1L);
+        Value value = new Value(ValueType.LONG, null, val, null, null, null, String.valueOf(val), true, Status.AVAILABLE, now);
+        return new PropertyRecord("", sel, source, desc, value, Status.OK, "", Collections.emptyList());
+    }
+
+    private static byte[] apvpIntSignal(int id, String name, int value) {
+        ByteArrayOutputStream ident = new ByteArrayOutputStream();
+        varint(ident, 8); varint(ident, id); field(ident, 2, name.getBytes(StandardCharsets.UTF_8));
+        ByteArrayOutputStream zigzag = new ByteArrayOutputStream();
+        varint(zigzag, ((long) value << 1) ^ (value >> 31));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        field(out, 1, ident.toByteArray());
+        field(out, 3, zigzag.toByteArray());
+        return out.toByteArray();
+    }
+
+    private static void varint(ByteArrayOutputStream out, long value) {
+        do { int b = (int) (value & 127); value >>>= 7; out.write(b | (value != 0 ? 128 : 0)); } while (value != 0);
+    }
+
+    private static void field(ByteArrayOutputStream out, int tag, byte[] value) {
+        varint(out, tag * 8 + 2); varint(out, value.length); out.write(value, 0, value.length);
+    }
+
+    private static ApvpBatteryStream.Listener apvpListener(List<double[]> got) {
+        return new ApvpBatteryStream.Listener() {
+            @Override public void scalar(int id, double value) { got.add(new double[]{id, value}); }
+            @Override public void cells(int[] payload) { }
+            @Override public void cellTemps(int[] payload) { }
+            @Override public void cellTemp(int sensor, int tempC) { }
+            @Override public void connected(boolean connected) { }
+        };
     }
 
     @Test public void theAuthorizationPromptIsForAuthorizationProblemsOnly() {

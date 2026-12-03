@@ -7,7 +7,7 @@ import com.catfish.battery.NativeCanSignals.Entry;
 
 /** Audited FS12-A1 native definitions. These are separate from the E245 decoder.
  * On the approved IHU040G product / IHU039G device firmware each retained definition agrees across AC, E2, E4, E7, 91 and B0
- * wherever present. Missing E2-only thermal/motor fields are deliberately not decoded.
+ * wherever present (including AcEgyDistbn / ThmEgyDistbn in bus1 0x171). Missing E2-only motor fields are deliberately not decoded.
  * See docs/findings/2026-12-02-l6-native-can.md. This is not a model-to-pack-capacity lookup.
  */
 final class L6CanSignals {
@@ -37,6 +37,8 @@ final class L6CanSignals {
         add(out, new Entry(VehicleBatteryReader.DCDC_HI_A, 2, 0x14B, "IDcDcActHiSide", 23, 13, false, 0.1, -410.0, "A", 0, 50));
         add(out, new Entry(VehicleBatteryReader.DCDC_LO_A, 2, 0x149, "IDcDcActLoSideIDcDcActLoSide", 39, 12, false, 0.1, 0.0, "A", 0, 300));
         add(out, new Entry(VehicleBatteryReader.DCDC_W, 1, 0x171, "HvConvPwrAct", 73, 10, false, 20.0, 0.0, "W", 0, 10000));
+        add(out, new Entry(VehicleBatteryReader.CABIN_EGY_DISTBN_W, 1, 0x171, "AcEgyDistbn", 7, 10, false, 20.0, 0.0, "W", 0, 20440));
+        add(out, new Entry(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, 1, 0x171, "ThmEgyDistbn", 217, 10, false, 20.0, 0.0, "W", 0, 20440));
         add(out, new Entry(VehicleBatteryReader.ISG_CURRENT_A, 1, 0x35, "IsgIDc", 247, 14, false, 0.1, -818.8, "A", -1000, 1000));
         add(out, new Entry(VehicleBatteryReader.ISG_VOLTAGE_V, 2, 0x156, "IsgUDc", 2, 11, false, 0.25, 0.0, "Volt", 0, 1000));
         add(out, new Entry(VehicleBatteryReader.DC_CHARGE_STATE, 2, 0x288, "DCChrgSt", 39, 4, false, 1.0, 0.0, "", 0, 13));

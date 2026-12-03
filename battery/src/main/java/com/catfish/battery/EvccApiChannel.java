@@ -214,6 +214,15 @@ final class EvccApiChannel {
      */
     private static final List<Binding> HYBRID_BINDINGS = buildHybridBindings();
     private static final Map<Integer, Binding> HYBRID_BY_KEY = index(HYBRID_BINDINGS);
+    /**
+     * Energy-distribution cabin / battery thermal loads ({@code AcEgyDistbn} / {@code ThmEgyDistbn}) on hybrids where
+     * {@code HvCabinThermPwrCns} / {@code HvBattThermPwrCns} stay 0 W or are absent. Subscribed only when
+     * {@link VehicleProfile#usesEnergyDistributionThermalLoads()} is true.
+     */
+    private static final List<Binding> ENERGY_DISTBN_THERMAL_BINDINGS = Collections.unmodifiableList(Arrays.asList(
+            bind(VehicleBatteryReader.CABIN_EGY_DISTBN_W, names("AcEgyDistbn"), Collections.emptyList()),
+            bind(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, names("ThmEgyDistbn"), Collections.emptyList())));
+    private static final Map<Integer, Binding> ENERGY_DISTBN_BY_KEY = index(ENERGY_DISTBN_THERMAL_BINDINGS);
     private static final List<Binding> CAPI_HYBRID_BINDINGS = buildCapiHybridBindings(true);
     private static final Map<Integer, Binding> CAPI_HYBRID_BY_KEY = index(CAPI_HYBRID_BINDINGS);
     private static final List<Binding> P145_HYBRID_BINDINGS = buildCapiHybridBindings(false);
@@ -401,6 +410,7 @@ final class EvccApiChannel {
             List<PropertySelector> selectors = new ArrayList<>();
             if (!CapiHybridSignals.supported(b.key) || b.key == CarSignals.PERF_VEHICLE_SPEED
                     || b.key == CarSignals.TYPE_CHARGING_ENDURANCE_MILEAGE
+                    || b.key == VehicleBatteryReader.CABIN_THERM_W || b.key == VehicleBatteryReader.BATT_THERM_W
                     || (!adaptApi && b.key == 306185808)) continue; // P145 has no DischrgPwrExceedFlt
             if (b.key == CarSignals.TYPE_EV_BATTERY_PERCENTAGE) {
                 if (adaptApi) selectors.add(scopedName("TYPE_EV_BATTERY_PERCENTAGE", Source.ADAPT_API, 0));
@@ -437,6 +447,11 @@ final class EvccApiChannel {
         addCapiApvpCan(hold, "PrpsnHvBattUsgOfChrgTarSOC", adaptApi);
         out.add(bind(CapiHybridSignals.HOLD_SOC, hold, Collections.emptyList()));
         {
+            List<PropertySelector> cabin = new ArrayList<>(), battTherm = new ArrayList<>();
+            addCapiApvpCan(cabin, "AcEgyDistbn", adaptApi);
+            addCapiApvpCan(battTherm, "ThmEgyDistbn", adaptApi);
+            out.add(bind(VehicleBatteryReader.CABIN_EGY_DISTBN_W, cabin, Collections.emptyList()));
+            out.add(bind(VehicleBatteryReader.BATT_THM_EGY_DISTBN_W, battTherm, Collections.emptyList()));
             List<PropertySelector> climate = new ArrayList<>(), batteryClimate = new ArrayList<>();
             addCapiCan(climate, "ClimaPwrCns", adaptApi);
             addCapiCan(batteryClimate, "HvBattClimaPwr", adaptApi);
@@ -564,6 +579,7 @@ final class EvccApiChannel {
         // the hybrid bindings too (1.9.6 left them out: their values arrived and were dropped for want of a key)
         List<Binding> all = new ArrayList<>(BINDINGS);
         all.addAll(HYBRID_BINDINGS);
+        all.addAll(ENERGY_DISTBN_THERMAL_BINDINGS);
         for (Binding b : all) {
             for (PropertySelector s : b.canSelectors) indexSelector(s, b.key);
             for (PropertySelector s : b.selectors) indexSelector(s, b.key);
@@ -575,7 +591,9 @@ final class EvccApiChannel {
     private static Binding bindingFor(int key) {
         if (VehicleProfile.readsCapiHybridTelemetry()) return capiHybridBinding(key);
         Binding b = BINDING_BY_KEY.get(key);
-        return b != null ? b : HYBRID_BY_KEY.get(key);
+        if (b != null) return b;
+        b = HYBRID_BY_KEY.get(key);
+        return b != null ? b : ENERGY_DISTBN_BY_KEY.get(key);
     }
 
     private static void indexSelector(PropertySelector s, int key) {
@@ -786,6 +804,7 @@ final class EvccApiChannel {
         }
         Binding b = BINDING_BY_KEY.get(key);
         if (b == null && VehicleProfile.readsE245HybridTelemetry()) b = HYBRID_BY_KEY.get(key);
+        if (b == null && VehicleProfile.usesEnergyDistributionThermalLoads()) b = ENERGY_DISTBN_BY_KEY.get(key);
         if (b == null) return null;
         Reading hit = findReading(b.canSelectors, lo, hi);
         if (hit != null) return hit;
@@ -1187,8 +1206,15 @@ final class EvccApiChannel {
         boolean includeGeely = states.isEmpty() || anySourceActive(states, Source.GEELY_CAPI, Source.GEELY_AIDL);
         List<PropertySelector> out = new ArrayList<>();
         Set<PropertySelector> seen = new HashSet<>();
-        List<Binding> bindings = new ArrayList<>(BINDINGS);
+        List<Binding> bindings = new ArrayList<>();
+        boolean egyDistbn = VehicleProfile.usesEnergyDistributionThermalLoads();
+        for (Binding b : BINDINGS) {
+            if (egyDistbn && (b.key == VehicleBatteryReader.CABIN_THERM_W
+                    || b.key == VehicleBatteryReader.BATT_THERM_W)) continue;
+            bindings.add(b);
+        }
         if (VehicleProfile.readsE245HybridTelemetry()) bindings.addAll(HYBRID_BINDINGS);
+        if (egyDistbn) bindings.addAll(ENERGY_DISTBN_THERMAL_BINDINGS);
         for (Binding b : bindings) {
             if (includeCan) {
                 for (PropertySelector s : b.canSelectors) if (seen.add(s)) out.add(s);
@@ -1575,6 +1601,8 @@ final class EvccApiChannel {
             }
         }
         if (key == null) return;
+        if ((key == VehicleBatteryReader.CABIN_EGY_DISTBN_W || key == VehicleBatteryReader.BATT_THM_EGY_DISTBN_W)
+                && !VehicleProfile.usesEnergyDistributionThermalLoads()) return;
 
         String resolvedSrc = !rec.resolvedSource.isEmpty() ? rec.resolvedSource
                 : (rec.descriptor == null ? "" : rec.descriptor.source);
@@ -1621,8 +1649,14 @@ final class EvccApiChannel {
 
         double num = EvccApiProtocol.parseDouble(rec.value);
         if (VehicleProfile.readsCapiHybridTelemetry()) num = CapiHybridSignals.canonicalValue(key, resolvedSrc, num);
-        if (!Double.isFinite(num) || (VehicleProfile.readsCapiHybridTelemetry() && !CapiHybridSignals.valid(key, num))) {
-            if (sel != null) BY_SELECTOR.remove(sel);
+        boolean invalidEnergyDistbn = (key == VehicleBatteryReader.CABIN_EGY_DISTBN_W
+                || key == VehicleBatteryReader.BATT_THM_EGY_DISTBN_W)
+                && (!Double.isFinite(num) || num < 0 || num > 20440 || num != Math.rint(num));
+        if (!Double.isFinite(num) || invalidEnergyDistbn
+                || (VehicleProfile.readsCapiHybridTelemetry() && !CapiHybridSignals.valid(key, num))) {
+            Binding owner = sel == null ? bindingFor(key) : null;
+            PropertySelector slot = sel != null ? sel : (owner != null && !owner.selectors.isEmpty() ? owner.selectors.get(0) : null);
+            if (slot != null) BY_SELECTOR.remove(slot);
             DIAG_BY_KEY.put(key, new PropDiag(Status.UNSUPPORTED, resolvedSrc, propName,
                     Double.isFinite(num) ? "Invalid signal value" : "Non-numeric value"));
             return;
@@ -1988,8 +2022,12 @@ final class EvccApiChannel {
         out.add(scalarRow("DC-DC and 12 V", "12 V voltage", r, VehicleBatteryReader.LV_BATTERY_V, 6, 20, "APVP VehBattUSysU", v -> UiFormat.fixed(v, 1, " V"), evcc));
         out.add(scalarRow("Loads", VehicleProfile.hasCombustionEngine() ? "Generator current" : "Motor current",
                 r, VehicleBatteryReader.ISG_CURRENT_A, -1000, 1000, "APVP IsgIDc", v -> UiFormat.fixed(v, 1, " A"), evcc));
-        out.add(scalarRow("Loads", "Cabin climate", r, VehicleBatteryReader.CABIN_THERM_W, 0, 40000, "APVP HvCabinThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
-        out.add(scalarRow("Loads", "Battery thermal", r, VehicleBatteryReader.BATT_THERM_W, 0, 40000, "APVP HvBattThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
+        boolean egyDistbn = VehicleProfile.usesEnergyDistributionThermalLoads();
+        double thermalMax = VehicleBatteryReader.thermalMaxW();
+        out.add(scalarRow("Loads", "Cabin climate", r, VehicleBatteryReader.cabinThermalKey(), 0, thermalMax,
+                egyDistbn ? "APVP AcEgyDistbn" : "APVP HvCabinThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
+        out.add(scalarRow("Loads", "Battery thermal", r, VehicleBatteryReader.batteryThermalKey(), 0, thermalMax,
+                egyDistbn ? "APVP ThmEgyDistbn" : "APVP HvBattThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
         if (VehicleProfile.readsCapiHybridTelemetry()) {
             out.add(scalarRow("Loads", "Climate power signal", r, CapiHybridSignals.CLIMATE_POWER_W, 0, 2046,
                     "CAN ClimaPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
