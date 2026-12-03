@@ -38,6 +38,9 @@ final class StatusPage extends FrameLayout {
             + "the car is parked, and shown in the HV PACK block.";
 
     private final StatusStyle s;
+    private final boolean compact;
+    private android.widget.ScrollView contentScroll;
+    private FrameLayout compactBody;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final SharedPreferences prefs;
@@ -50,7 +53,7 @@ final class StatusPage extends FrameLayout {
     private final TextView legendCells, legendSensors;
     private final View cellsSwatches, sensorsSwatches;
     private final View packWrap, legend, schematicPanel;
-    private View capLegend;
+    private View capLegend, compactCellFacts, compactTempFacts, compactCapacityFacts;
     private final PackSchematicView schematic;
     private final FlowOverlayView flow;
     private final CellsView cells;
@@ -62,13 +65,19 @@ final class StatusPage extends FrameLayout {
     StatusPage(Context context) {
         super(context);
         s = new StatusStyle(context);
+        compact = ResponsiveUi.compact(context);
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
 
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(s.card());
         card.setPadding(s.px(28), s.px(24), s.px(28), s.px(24));
-        addView(card, match());
+        if (compact) {
+            contentScroll = new android.widget.ScrollView(context);
+            contentScroll.setFillViewport(false);
+            contentScroll.addView(card, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            addView(contentScroll, match());
+        } else addView(card, match());
 
         // The schematic and cells share the facts below; no collection badges crowd the drawing.
         FrameLayout body = new FrameLayout(context);
@@ -109,7 +118,11 @@ final class StatusPage extends FrameLayout {
         cells = new CellsView(context);
         body.addView(wrap, match());
         body.addView(cells, match());
-        card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, compact ? s.px(470) : 0, compact ? 0 : 1));
+        if (compact) {
+            compactBody = body;
+            body.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> adjustCompactBody());
+        }
         card.addView(leg, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(14), 0, 0));
         packWrap = wrap;
@@ -121,6 +134,8 @@ final class StatusPage extends FrameLayout {
         facts.setBaselineAligned(false);
         LinearLayout cellGroup = group(context), tempGroup = group(context), capGroup = group(context);
         tempGroup.setTag("pack_temperature_facts");
+        compactCellFacts = cellGroup;
+        compactTempFacts = tempGroup;
         // every cell has a note line, so the six on the left line up with the four energy figures
         cellMaxNote = note(context, UiFormat.MISSING);
         cellMinNote = note(context, UiFormat.MISSING);
@@ -147,6 +162,7 @@ final class StatusPage extends FrameLayout {
         capacityBattery = new CapacityBattery(context, s.accent, usedColor(), lossColor(), s.night ? 0x8C9AA7BD : s.muted,
                 s.px(37), s.px(28));
         FrameLayout capBox = new FrameLayout(context);
+        compactCapacityFacts = capBox;
         capBox.addView(capGroup, match());
         capBox.addView(capacityBattery, match());
         View.OnLayoutChangeListener align = (v, l, t, r, b, ol, ot, or, ob) -> main.post(this::alignCapacityBattery);
@@ -158,8 +174,33 @@ final class StatusPage extends FrameLayout {
         card.addView(facts, margins(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT), 0, s.px(18), 0, 0));
 
+        if (compact) {
+            ResponsiveUi.stack(leg, s.px(12));
+            ResponsiveUi.stack(facts, s.px(14));
+        }
         showCells("cells".equals(prefs.getString(PREF_VIEW, "schematic")), false);
         draw(new JSONObject());
+    }
+
+    private void adjustCompactBody() {
+        if (compactBody == null || compactBody.getWidth() <= 0) return;
+        int height = cellsShown ? cells.contentHeight(compactBody.getWidth())
+                : schematic.preferredHeight(compactBody.getWidth());
+        ViewGroup.LayoutParams lp = compactBody.getLayoutParams();
+        if (lp.height != height) { lp.height = height; compactBody.setLayoutParams(lp); }
+    }
+
+    android.os.Bundle saveUiState() {
+        android.os.Bundle out = new android.os.Bundle();
+        out.putInt("scroll", contentScroll == null ? 0 : contentScroll.getScrollY());
+        out.putInt("card", schematic.cardPage());
+        return out;
+    }
+
+    void restoreUiState(android.os.Bundle state) {
+        if (state == null) return;
+        schematic.restoreCardPage(state.getInt("card"));
+        if (contentScroll != null) contentScroll.post(() -> contentScroll.scrollTo(0, state.getInt("scroll")));
     }
 
     /** Called about once a second while visible with BatteryDataHub.dataJson(). */
@@ -257,13 +298,26 @@ final class StatusPage extends FrameLayout {
             capLegend.setVisibility(usable || remaining ? View.VISIBLE : View.INVISIBLE);
         }
 
-        if (cellsShown) cells.setModel(CellsModel.from(data));
+        if (compact && !VehicleProfile.showsPackSchematic()) {
+            // The portrait schematic already presents the available summary values, without empty placeholders.
+            shown(compactCellFacts, cellsShown && !UiFormat.MISSING.equals(x.cellMax));
+            shown(compactTempFacts, cellsShown && !UiFormat.MISSING.equals(x.tempMax));
+            shown(compactCapacityFacts, !UiFormat.MISSING.equals(x.nominal) || !UiFormat.MISSING.equals(x.usable) || !UiFormat.MISSING.equals(x.remaining));
+            shown((View) capNominal.getParent(), !UiFormat.MISSING.equals(x.nominal));
+            shown(capLegend, false);
+        }
+
+        if (cellsShown) {
+            cells.setModel(CellsModel.from(data));
+            if (compact) adjustCompactBody();
+        }
         else {
             long now = System.currentTimeMillis();
             if (now - historyAt > 30_000) loadHistory(now); // the sparkline's points: the log, read every 30 s
             schematic.setTrend(history == null ? null : SocTrend.of(history, data, now, TimeZone.getDefault()));
             schematic.setData(data);
             flow.setData(data);
+            if (compact) adjustCompactBody();
         }
     }
 
@@ -272,7 +326,7 @@ final class StatusPage extends FrameLayout {
      * schematic) and keeps the remaining cell's text clear of it. With the Cells view up it keeps the last place.
      */
     private void alignCapacityBattery() {
-        if (schematic.getWidth() > 0 && schematic.isShown()) {
+        if (!compact && schematic.getWidth() > 0 && schematic.isShown()) {
             android.graphics.RectF glyph = schematic.lvGlyphBounds();
             int[] a = new int[2], b = new int[2];
             schematic.getLocationInWindow(a);
@@ -302,7 +356,6 @@ final class StatusPage extends FrameLayout {
     boolean cellsShown() { return cellsShown; }
 
     private void showCells(boolean on, boolean save) {
-        if (!VehicleProfile.showsCellsView()) on = false;
         cellsShown = on;
         schematicPanel.setVisibility(on ? View.GONE : View.VISIBLE);
         cells.setVisibility(on ? View.VISIBLE : View.GONE);
@@ -312,6 +365,7 @@ final class StatusPage extends FrameLayout {
         schematic.setRunning(run);
         if (save) prefs.edit().putString(PREF_VIEW, on ? "cells" : "schematic").apply();
         if (lastData != null) draw(lastData);
+        if (compact) post(this::adjustCompactBody);
     }
 
     private void loadHistory(long now) {

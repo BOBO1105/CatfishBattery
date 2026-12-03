@@ -28,6 +28,7 @@ final class BatteryDataHub {
         I18n.init(app);
         VehicleProfile.init(app);
         startChannels(app);
+        if (VehicleProfile.usesEvccOnlySignals()) return;
         VehicleBatteryReader owner = reader;
         // Static CarPropertyManager reads can wait for the car service. The activity never waits for this probe.
         new Thread(() -> {
@@ -45,6 +46,7 @@ final class BatteryDataHub {
     // Each existing package retains its original data when updated. A different protocol gets its own open sessions.
     static String historyFolder(VehicleProfile.Route route, String packageName) {
         boolean originalDx11 = "com.catfish.battery.lynk08".equals(packageName);
+        if (route == VehicleProfile.Route.BOSCH_EVCC) return "battery-history-" + VehicleProfile.model().name().toLowerCase(java.util.Locale.ROOT);
         if (route == VehicleProfile.Route.UNMATCHED) return "battery-history-unmatched";
         if ((route == VehicleProfile.Route.DX11) == originalDx11) return "battery-history";
         return route == VehicleProfile.Route.DX11 ? "battery-history-dx11" : "battery-history-e245";
@@ -53,8 +55,8 @@ final class BatteryDataHub {
     private static void startChannels(Context app) {
         EvccApiChannel.init(app);
         reader = new VehicleBatteryReader(app);
-        CarSignals.carCurrentGear = SohRecorder.carCurrentGear(app);
-        CarSignals.carGear = SohRecorder.carGear(app);
+        CarSignals.carCurrentGear = VehicleProfile.usesEvccOnlySignals() ? null : SohRecorder.carCurrentGear(app);
+        CarSignals.carGear = VehicleProfile.usesEvccOnlySignals() ? null : SohRecorder.carGear(app);
         // the gRPC stream never pushes RANGE_REMAINING: read it through CarPropertyManager every 20 s
         if (VehicleProfile.usesE245Protocols()) reader.setRangeProbe(SohRecorder.carRange(app));
         File dir = historyDir(app);

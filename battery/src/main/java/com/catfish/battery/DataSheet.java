@@ -115,7 +115,7 @@ final class DataSheet {
         row("Model", "车型", v == null ? "" : v.optString("modelName"), modelSource,
                 "Detected from the head unit or vehicle model, or selected in Settings", "根据车机和车辆上报的型号识别，也可在设置中指定");
         String ch = d.optString("dataChannel", "evcc");
-        row("Data channel", "数据通道", "native".equals(ch) ? t("Built-in channels", "自有通道") : t("EVCC Open API (auto fallback)", "EVCC 开放 API（自动回退）"),
+        row("Data channel", "数据通道", "native".equals(ch) ? t("Built-in channels", "自有通道") : VehicleProfile.usesEvccOnlySignals() ? "EVCC Open API" : t("EVCC Open API (auto fallback)", "EVCC 开放 API（自动回退）"),
                 t("Settings", "设置"), "Switchable in Settings > Data connection", "可在 设置 › 数据连接 中切换");
         double gear = sigV(sig, "GEAR");
         row("Gear", "挡位", Double.isFinite(gear) ? gearName((int) gear) : "", src(sig, "GEAR"), "VehicleGear: P = 4, R = 2, N = 1, D = 8", "车辆挡位枚举：P=4，R=2，N=1，D=8");
@@ -130,6 +130,10 @@ final class DataSheet {
             row("Odometer", "总里程", f(odoVal, 1, " km"), odoSource,
                     "0.1 km from EVCC CAN when available; else the car's whole km, the tenth from the speed integrated since the counter last stepped",
                     "EVCC CAN 可用时精度 0.1 km；否则取车辆的整公里读数，十分位由上次进位后的车速积分得出");
+        } else if (VehicleProfile.usesBoschSignals()) {
+            row("Odometer", "总里程", f(odoVal, fineOdo ? 1 : 0, " km"), odoSource,
+                    "Distance reported in km by the vehicle; no additional scaling or integration",
+                    "车辆直接上报的累计公里数，不额外缩放或积分");
         } else {
             row("Odometer", "总里程", f(odoVal, fineOdo ? 1 : 0, " km"), odoSource,
                     VehicleProfile.supportsCanOdometerOverride()

@@ -137,7 +137,7 @@ public final class VehicleBatteryReader {
         } catch (Exception e) {
             Log.w(TAG, "Initial vehicle stream attachment unavailable", e);
         }
-        apvp = new ApvpBatteryStream(new ApvpBatteryStream.Listener() {
+        apvp = VehicleProfile.usesEvccOnlySignals() ? null : new ApvpBatteryStream(new ApvpBatteryStream.Listener() {
             @Override public void scalar(int id, double value) { acceptScalar(true,id,0,value); }
             @Override public void cells(int[] payload) { acceptCellArray(payload); }
             @Override public void cellTemps(int[] payload) { acceptCellTempArray(payload); }
@@ -224,10 +224,11 @@ public final class VehicleBatteryReader {
     }
 
     public synchronized Snapshot read() {
+        if (VehicleProfile.usesBoschSignals()) return readBoschSnapshot();
         if (cells.isEmpty()) beginAnalysis();
         try {
             ensureClient();
-            boolean vhalConnected = observer.isConnected();
+            boolean vhalConnected = observer != null && observer.isConnected();
             boolean nativeCanConnected = NativeCanFallback.lastUpdatedMs() > 0;
             boolean evccMode = EvccApiChannel.useEvcc();
             boolean evccConnected = evccMode && EvccApiChannel.isConnected();
@@ -354,7 +355,7 @@ public final class VehicleBatteryReader {
     }
 
     private synchronized void ensureClient() {
-        if (observer != null) return;
+        if (observer != null || VehicleProfile.usesEvccOnlySignals()) return;
         observer = VhalStream.shared();
         observer.addListener(listener);
         Log.i(TAG, "Read-only battery observer attached");
@@ -638,7 +639,7 @@ public final class VehicleBatteryReader {
             Double ev = EvccApiChannel.scalar(id, low, high);
             if (ev != null) return ev;
         }
-        return reading(floats, integers, id, low, high);
+        return VehicleProfile.usesEvccOnlySignals() ? null : reading(floats, integers, id, low, high);
     }
 
     private synchronized Double readApvpScalar(int id, double low, double high) {
@@ -647,6 +648,7 @@ public final class VehicleBatteryReader {
             Double ev = EvccApiChannel.scalar(id, low, high);
             if (ev != null) return ev;
         }
+        if (VehicleProfile.usesEvccOnlySignals()) return null;
         Double nativeApvp = apvpConnected ? value(observedScalars, id, low, high) : null;
         return nativeApvp != null ? nativeApvp : NativeCanFallback.scalar(id, low, high);
     }
@@ -842,6 +844,7 @@ public final class VehicleBatteryReader {
 
     /** Native-only reading (ignores EVCC), for Settings fallback diagnostics. */
     synchronized Double nativeScalar(int id, double low, double high) {
+        if (VehicleProfile.usesEvccOnlySignals()) return null;
         if (dx11 != null) return dx11Number(id, low, high, false);
         if (isApvpScalar(id)) {
             Double nativeApvp = apvpConnected ? value(observedScalars, id, low, high) : null;
@@ -851,6 +854,7 @@ public final class VehicleBatteryReader {
     }
 
     synchronized String nativeScalarSource(int key, double low, double high) {
+        if (VehicleProfile.usesEvccOnlySignals()) return "";
         if (apvpValue(key, low, high) != null) return "APVP";
         if (!isApvpScalar(key) && (value(observedScalars, key, low, high) != null
                 || value(VhalStream.floats(), key, low, high) != null || value(VhalStream.ints(), key, low, high) != null)
@@ -1050,11 +1054,53 @@ public final class VehicleBatteryReader {
 
     public void close() {
         if (nativeCan != null) nativeCan.close();
-        apvp.close();
+        if (apvp != null) apvp.close();
         synchronized (this) {
             if (rangeExecutor != null) rangeExecutor.shutdownNow();
             if (observer != null) { observer.removeListener(listener); observer = null; }
         }
+    }
+
+    /** EVCC-only profile: no fallback to another platform's caches or raw frame layout. */
+    private Snapshot readBoschSnapshot() {
+        if (!EvccApiChannel.isConnected()) return unavailableSnapshot();
+        EvccApiChannel.Reading display = EvccApiChannel.reading(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100);
+        EvccApiChannel.Reading rangeReading = EvccApiChannel.reading(EV_RANGE_KM, 0, 1500);
+        Double range = rangeReading == null ? null : Double.valueOf(rangeReading.value);
+        Double voltage = EvccApiChannel.scalar(BATT_VOLTAGE_V, 1, 1000);
+        Double current = EvccApiChannel.scalar(BATT_CURRENT_A, -1000, 1000);
+        Double connector = EvccApiChannel.scalar(BoschBatterySignals.CONNECTOR_STATE, 0, 4);
+        Double charge = EvccApiChannel.scalar(BoschBatterySignals.CHARGE_STATE, 1, 9);
+        String flow = boschFlowJson(connector, charge);
+        Snapshot snapshot = new Snapshot(true, display == null ? null : Double.valueOf(display.value),
+                display == null ? "" : display.displaySource(), range, range == null ? -1 : 0,
+                rangeReading == null ? "" : rangeReading.displaySource(), null, "",
+                null, voltage, current, VehicleProfile.hasVerifiedCurrentDirection() ? powerKw(voltage, current) : null,
+                null, null, Collections.emptyList(), false, 0, 0, 0, 0,
+                null, null, null, EvccApiChannel.scalar(LV_BATTERY_V, 6, 20), null, Collections.emptyList(),
+                null, null, null, null, null, null, null, null, null, null, null, null, null, flow);
+        org.json.JSONObject sources = new org.json.JSONObject();
+        try {
+            if (display != null) sources.put("socCar", display.displaySource());
+            if (rangeReading != null) sources.put("rangeKm", rangeReading.displaySource());
+            org.json.JSONObject hybrid = new org.json.JSONObject();
+            EvccApiChannel.Reading fuel = EvccApiChannel.reading(FUEL_RANGE_KM, 0, 2000);
+            if (fuel != null) { hybrid.put("fuelRangeKm", fuel.value); sources.put("fuelRangeKm", fuel.displaySource()); }
+            snapshot.hybridJson = hybrid.toString();
+            snapshot.telemetrySources = sources.toString();
+        } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+        return snapshot;
+    }
+
+    /** Display-ready semantics stay in the adapter layer; unknown state remains JSON null. */
+    static String boschFlowJson(Double connector, Double charge) {
+        String kind = BoschBatterySignals.chargingKind(charge, connector);
+        String connectorLabel = connector == null ? null : BoschBatterySignals.connectorLabel(connector);
+        String chargeLabel = charge == null ? null : BoschBatterySignals.chargeStateLabel(charge);
+        return "{\"reportedChargingKind\":" + (kind == null ? "null" : org.json.JSONObject.quote(kind))
+                + ",\"connectorState\":" + Snapshot.number(connector) + ",\"chargeState\":" + Snapshot.number(charge)
+                + ",\"connectorLabel\":" + (connectorLabel == null ? "null" : org.json.JSONObject.quote(connectorLabel))
+                + ",\"chargeStateLabel\":" + (chargeLabel == null ? "null" : org.json.JSONObject.quote(chargeLabel)) + "}";
     }
 
     private synchronized Snapshot unavailableSnapshot() {

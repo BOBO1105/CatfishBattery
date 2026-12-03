@@ -44,6 +44,7 @@ final class FlowOverlayView extends View {
     };
 
     private UiPalette palette;
+    private final boolean compact;
     private boolean allowMotion;
     private boolean running, reverseHv, v2l;
     private int routes;
@@ -54,7 +55,7 @@ final class FlowOverlayView extends View {
         super.onSizeChanged(w, h, oldw, oldh);
         SchematicGeometry.Fit fit = SchematicGeometry.fit(w, h);
         for (int route = 0; route < ROUTE_COUNT; route++) {
-            float[] p = FlowGeometry.points(route, fit);
+            float[] p = compact ? PortraitSchematicLayout.route(route) : FlowGeometry.points(route, fit);
             paths[route] = p;
             lengths[route] = FlowGeometry.length(p);
             wires[route].rewind();
@@ -70,6 +71,7 @@ final class FlowOverlayView extends View {
     FlowOverlayView(Context context) {
         super(context);
         palette = UiPalette.of(context);
+        compact = ResponsiveUi.compact(context);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
 
         halo.setStyle(Paint.Style.FILL);
@@ -210,7 +212,7 @@ final class FlowOverlayView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         if (!running || routes == 0) return;
-        float scale = FlowGeometry.scale(getWidth(), getHeight());
+        float scale = compact ? PortraitSchematicLayout.scale(getWidth()) : FlowGeometry.scale(getWidth(), getHeight());
         if (scale <= 0) return;
 
         boolean moving = animator.isStarted();
@@ -226,7 +228,7 @@ final class FlowOverlayView extends View {
         float breath = moving ? 0.5f + 0.5f * (float) Math.sin(breathPhase * Math.PI * 2.0) : 0.7f;
 
         canvas.save();
-        canvas.translate(FlowGeometry.originX(getWidth(), scale), FlowGeometry.originY(getHeight(), scale));
+        if (!compact) canvas.translate(FlowGeometry.originX(getWidth(), scale), FlowGeometry.originY(getHeight(), scale));
         canvas.scale(scale, scale);
 
         boolean charging = !v2l && (routes & (1 << FlowGeometry.CHARGER)) != 0;

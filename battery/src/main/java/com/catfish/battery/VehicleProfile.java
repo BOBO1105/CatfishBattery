@@ -30,6 +30,8 @@ final class VehicleProfile {
         LYNK_08("领克 08", "Lynk & Co 08", "DX11"),
         // 2026 Lynk & Co 08 EM-P (DX11-A1, GEEA 3.0): an E245-family data car, not the 2023 DX11's protocol
         LYNK_08_2026("领克 08（26 款）", "Lynk & Co 08 (2026)", "DX11-A1"),
+        G733("G733", "G733", "G733"),
+        G636("G636", "G636", "G636"),
         GENERIC("--", "--", "");
 
         final String zh, en, code;
@@ -81,6 +83,9 @@ final class VehicleProfile {
     static Identification identify(String buildModel, String buildProduct, String vhalInfoModel) {
         String m = norm(buildModel), info = norm(vhalInfoModel);
         VehiclePlatform platform = VehiclePlatform.of(buildProduct);
+        // Bosch/QNX head units share PRODUCT=ecarx with unrelated vehicles: exact MODEL only.
+        if (m.equals("g733")) return new Identification(Model.G733, "Build.MODEL");
+        if (m.equals("g636")) return new Identification(Model.G636, "Build.MODEL");
         // the 2026 Lynk 08 checked on a car (2026-12-02: Build.MODEL DX11-A1, PRODUCT DHU065L, INFO_MODEL 999722 as on the
         // Galaxy E5): before the guard that keeps other DX11 builds off the 2023 protocol
         if (m.equals(LYNK_08_2026_BUILD)) return new Identification(Model.LYNK_08_2026, "Build.MODEL");
@@ -206,6 +211,7 @@ final class VehicleProfile {
     // app as a generic vehicle; its old E245-derived SOC window is not evidence about this pack.
     private static String packKey(String key) {
         if (usesE245Protocols()) return key;
+        if (usesBoschSignals()) return model().name().toLowerCase(Locale.ROOT) + "." + key;
         return (usesLynk08Signals() ? "lynk08." : "unmatched.") + key;
     }
 
@@ -393,7 +399,7 @@ final class VehicleProfile {
         return usesE245Protocols() && (model() == Model.STARSHIP_7 || model() == Model.LYNK_08_2026);
     }
 
-    enum Route { E245, DX11, UNMATCHED }
+    enum Route { E245, DX11, BOSCH_EVCC, UNMATCHED }
 
     static Route routeFor(Model detected, Model selected) {
         return routeFor(detected, selected, familyNameOnly);
@@ -401,6 +407,10 @@ final class VehicleProfile {
 
     static Route routeFor(Model detected, Model selected, boolean familyOnly) {
         if (otherDx11Generation || (familyOnly && selected == null)) return Route.UNMATCHED;
+        boolean boschDetected = detected == Model.G733 || detected == Model.G636;
+        boolean boschSelected = selected == Model.G733 || selected == Model.G636;
+        if (boschDetected) return selected == null || selected == detected ? Route.BOSCH_EVCC : Route.UNMATCHED;
+        if (boschSelected) return detected == Model.GENERIC ? Route.BOSCH_EVCC : Route.UNMATCHED;
         if ((detected == Model.GALAXY_L6_EMI || detected == Model.STARSHIP_7_2025)
                 && selected != null && selected != detected)
             return Route.UNMATCHED;
@@ -411,6 +421,9 @@ final class VehicleProfile {
     }
 
     static Route route() { return routeFor(model, manualModel); }
+    static boolean usesBoschSignals() { return route() == Route.BOSCH_EVCC; }
+    /** No audited native fallback exists for these head units, including a mismatched manual profile. */
+    static boolean usesEvccOnlySignals() { return usesBoschSignals() || model == Model.G733 || model == Model.G636; }
     static boolean usesLynk08Signals() { return route() == Route.DX11; }
     static boolean usesE245Protocols() { return route() == Route.E245; }
     static boolean supportsCanOdometerOverride() { return usesLynk08Signals(); }
@@ -447,13 +460,13 @@ final class VehicleProfile {
      * amps, Ah only), its VHAL or a CAN feed (no canspi broker on the head unit; checked on the car, 2026-12-02). The
      * pages leave these out (no SOH figure, no Cells view, no Health page).
      */
-    static boolean bmsDetailNotReported() { return usesLynk08Signals(); }
+    static boolean bmsDetailNotReported() { return usesLynk08Signals() || usesBoschSignals(); }
 
     /**
      * The pages leave out what the car does not give instead of showing "--" (owner, 2026-12-02, on the Lynk 08: what
      * cannot be had is not shown at all). A value that comes later (a charge, a fit, a measurement) appears then.
      */
-    static boolean hidesUnavailableReadings() { return usesLynk08Signals() || geea3Hybrid() || readsCapiHybridTelemetry(); }
+    static boolean hidesUnavailableReadings() { return usesBoschSignals() || usesLynk08Signals() || geea3Hybrid() || readsCapiHybridTelemetry(); }
 
     /** The Cells view (cell voltages and sensor temperatures) has something to show on this car. */
     static boolean showsCellsView() { return !bmsDetailNotReported(); }
@@ -468,7 +481,7 @@ final class VehicleProfile {
     }
 
     /** A plug-in hybrid: the engine can drive the wheels or charge the pack, so driving use counts electric km only. */
-    static boolean hasCombustionEngine() { return usesLynk08Signals() || geea3Hybrid() || readsCapiHybridTelemetry(); }
+    static boolean hasCombustionEngine() { return usesBoschSignals() || usesLynk08Signals() || geea3Hybrid() || readsCapiHybridTelemetry(); }
 
     /**
      * VHAL RANGE_REMAINING is the combined electric + fuel range (Starship 7: 319 = 198 electric + 121 fuel,

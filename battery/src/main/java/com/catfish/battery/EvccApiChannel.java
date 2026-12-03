@@ -63,6 +63,8 @@ final class EvccApiChannel {
     private static final long BIND_TIMEOUT_MS = 15_000L;
     private static final long RANGE_MODE_POLL_S = 60L;
     private static final long READ_FALLBACK_POLL_S = 10L;
+    // ON_CHANGE is quiet while parked. Re-read only the eight Bosch fields before the six-second UI stale limit.
+    private static final long BOSCH_READ_REFRESH_S = 3L;
 
     /** Dedicated internal keys for CAN-only BMS signals (outside APVP / VHAL id ranges). */
     static final int CAN_ENERGY_LEFT = 0x7F010001;
@@ -766,6 +768,17 @@ final class EvccApiChannel {
     /** The first live EVCC reading for {@code key} inside [lo, hi], or null when EVCC is off or lacks it. */
     static Reading reading(int key, double lo, double hi) {
         if (mode != Mode.EVCC) return null;
+        if (VehicleProfile.usesBoschSignals()) {
+            if (state != State.CONNECTED) return null;
+            for (BoschBatterySignals.Signal signal : BoschBatterySignals.SIGNALS) {
+                if (signal.key != key) continue;
+                SourceState ss = SOURCE_STATES.get(signal.source);
+                if (ss == null || !Status.AVAILABLE.equals(ss.state)) continue;
+                Reading value = BY_SELECTOR.get(scopedName(signal.name, signal.source, signal.area));
+                if (value != null && value.value >= lo && value.value <= hi) return value;
+            }
+            return null;
+        }
         if (VehicleProfile.usesLynk08Signals()) {
             if (key == CAN_ODOMETER) {
                 Lynk08CanOdometer target = canOdometer;
@@ -1056,10 +1069,12 @@ final class EvccApiChannel {
             }
             if (hasListen) {
                 subscribeBatch(myEpoch, opened, selectors);
-                scheduleRangeModeRefresh(myEpoch);
+                if (VehicleProfile.usesBoschSignals()) scheduleBoschReadRefresh(myEpoch);
+                else scheduleRangeModeRefresh(myEpoch);
             } else {
                 pollReadBatch(myEpoch, opened, selectors);
-                scheduleReadFallbackPoll(myEpoch);
+                if (VehicleProfile.usesBoschSignals()) scheduleBoschReadRefresh(myEpoch);
+                else scheduleReadFallbackPoll(myEpoch);
             }
             if (hasDir) refreshSourceStates(myEpoch, opened);
         } catch (SecurityException e) {
@@ -1081,24 +1096,50 @@ final class EvccApiChannel {
         }
     }
 
-    private static void refreshSourceStates(long myEpoch, SessionProxy session) {
+    private static boolean refreshSourceStates(long myEpoch, SessionProxy session) {
         try {
             List<SourceState> refreshed = session.querySourceStates();
             boolean retryModel;
+            List<PropertySelector> boschUpdated = null;
             synchronized (LOCK) {
-                if (epoch != myEpoch || session != activeSession || !started || mode != Mode.EVCC) return;
+                if (epoch != myEpoch || session != activeSession || !started || mode != Mode.EVCC) return false;
+                if (VehicleProfile.usesBoschSignals()) {
+                    // RPC snapshots and queued callbacks can arrive in a different order. Keep the
+                    // newest generation for this session, including when a source temporarily disappears.
+                    Map<String, SourceState> current = new LinkedHashMap<>();
+                    for (SourceState candidate : refreshed) {
+                        SourceState old = SOURCE_STATES.get(candidate.source);
+                        current.put(candidate.source, olderSourceGeneration(old, candidate) ? old : candidate);
+                    }
+                    for (SourceState old : SOURCE_STATES.values()) {
+                        if (!current.containsKey(old.source)) current.put(old.source,
+                                new SourceState(old.source, Status.UNAVAILABLE, old.message, old.sourceGeneration, old.updatedAt));
+                    }
+                    refreshed = new ArrayList<>(current.values());
+                    for (SourceState old : SOURCE_STATES.values()) {
+                        SourceState next = null;
+                        for (SourceState candidate : refreshed) if (old.source.equals(candidate.source)) { next = candidate; break; }
+                        if (next == null || !Status.AVAILABLE.equals(next.state) || next.sourceGeneration != old.sourceGeneration)
+                            invalidateSourceValues(old.source);
+                    }
+                    List<PropertySelector> updated = buildSelectors(refreshed);
+                    if (!updated.equals(activeSelectors)) { activeSelectors = updated; boschUpdated = updated; }
+                }
                 SourceState previous = SOURCE_STATES.get(Source.VHAL);
                 SOURCE_STATES.clear();
                 for (SourceState ss : refreshed) SOURCE_STATES.put(ss.source, ss);
                 retryModel = modelSourceChanged(previous, SOURCE_STATES.get(Source.VHAL));
             }
             if (retryModel) readInfoModel(myEpoch, session);
+            if (boschUpdated != null && !readPollFallback) subscribeBatch(myEpoch, session, boschUpdated);
             notifyListeners();
-        } catch (RemoteException ignored) { }
+            return true;
+        } catch (RemoteException ignored) { return false; }
     }
 
     /** The model is a static string, read independently of the numeric battery profile on this worker. */
     private static void readInfoModel(long myEpoch, SessionProxy session) {
+        if (VehicleProfile.usesEvccOnlySignals()) return;
         synchronized (LOCK) {
             if (epoch != myEpoch || session != activeSession || sessionInfo == null
                     || !sessionInfo.has(Permission.PROPERTY_READ) || state != State.CONNECTED) return;
@@ -1167,6 +1208,18 @@ final class EvccApiChannel {
     }
 
     static List<PropertySelector> buildSelectors(List<SourceState> states) {
+        if (VehicleProfile.usesBoschSignals()) {
+            List<PropertySelector> selectors = new ArrayList<>();
+            for (BoschBatterySignals.Signal signal : BoschBatterySignals.SIGNALS) {
+                for (SourceState ss : states) {
+                    if (signal.source.equals(ss.source) && (Status.AVAILABLE.equals(ss.state) || Status.PENDING.equals(ss.state))) {
+                        selectors.add(scopedName(signal.name, signal.source, signal.area));
+                        break;
+                    }
+                }
+            }
+            return Collections.unmodifiableList(selectors);
+        }
         if (VehicleProfile.usesLynk08Signals()) {
             // Keeping both scoped sources subscribed lets a currently-off source come back online.
             List<PropertySelector> selectors = new ArrayList<>(DX11_KEYS.keySet());
@@ -1235,16 +1288,16 @@ final class EvccApiChannel {
     }
 
     private static void pollReadBatch(long myEpoch, SessionProxy session, List<PropertySelector> selectors) {
+        pollReadBatch(myEpoch, session, selectors, false);
+    }
+
+    private static void pollReadBatch(long myEpoch, SessionProxy session, List<PropertySelector> selectors, boolean forceRefresh) {
         try {
-            long now = System.currentTimeMillis();
             for (int i = 0; i < selectors.size(); i += EvccApiProtocol.MAX_BATCH_SIZE) {
                 synchronized (LOCK) { if (epoch != myEpoch) return; }
                 List<PropertySelector> chunk = selectors.subList(i, Math.min(selectors.size(), i + EvccApiProtocol.MAX_BATCH_SIZE));
-                List<PropertyRecord> records = session.readProperties(chunk, false);
-                synchronized (LOCK) {
-                    if (epoch != myEpoch || activeSession != session) return;
-                }
-                for (PropertyRecord r : records) acceptRecord(r, now);
+                List<PropertyRecord> records = session.readProperties(chunk, forceRefresh);
+                acceptReadBatch(myEpoch, session, chunk, records, System.currentTimeMillis(), forceRefresh);
             }
             notifyListeners();
         } catch (RemoteException e) {
@@ -1253,6 +1306,47 @@ final class EvccApiChannel {
                 if (epoch == myEpoch && started && mode == Mode.EVCC) scheduleReconnectLocked("Batch read failed");
             }
             notifyListeners();
+        }
+    }
+
+    /** A completed forced read is a new receipt, not a claim about the ECU's sampling time. */
+    static void acceptReadBatch(long requestEpoch, SessionProxy owner, List<PropertySelector> requested,
+                               List<PropertyRecord> records, long receivedAt, boolean forced) {
+        synchronized (LOCK) {
+            if (requestEpoch != epoch || owner != activeSession || mode != Mode.EVCC || state != State.CONNECTED) return;
+            if (forced && VehicleProfile.usesBoschSignals()) {
+                // Missing/error/invalid entries must not keep a previous value alive after a failed refresh.
+                for (PropertySelector selector : requested) BY_SELECTOR.remove(selector);
+            }
+            if (records != null) for (PropertyRecord record : records) acceptRecord(record, receivedAt);
+        }
+    }
+
+    private static void scheduleBoschReadRefresh(long myEpoch) {
+        synchronized (LOCK) {
+            cancelTask(pollTask);
+            if (epoch != myEpoch || worker == null || worker.isShutdown() || !VehicleProfile.usesBoschSignals()) return;
+            // Same single worker as callbacks, with a delay after completion: slow reads cannot overlap or accumulate.
+            pollTask = worker.scheduleWithFixedDelay(() -> {
+                SessionProxy session;
+                synchronized (LOCK) {
+                    if (epoch != myEpoch || !started || mode != Mode.EVCC || activeSession == null) return;
+                    session = activeSession;
+                }
+                if (!refreshSourceStates(myEpoch, session)) {
+                    synchronized (LOCK) {
+                        if (epoch == myEpoch && activeSession == session && started && mode == Mode.EVCC)
+                            scheduleReconnectLocked("Source state query failed");
+                    }
+                    return;
+                }
+                List<PropertySelector> selectors;
+                synchronized (LOCK) {
+                    if (epoch != myEpoch || activeSession != session) return;
+                    selectors = activeSelectors;
+                }
+                pollReadBatch(myEpoch, session, selectors, true);
+            }, BOSCH_READ_REFRESH_S, BOSCH_READ_REFRESH_S, TimeUnit.SECONDS);
         }
     }
 
@@ -1404,10 +1498,11 @@ final class EvccApiChannel {
         boolean retryModel;
         synchronized (LOCK) {
             if (myEpoch > 0 && epoch != myEpoch) return;
+            if (VehicleProfile.usesBoschSignals() && olderSourceGeneration(SOURCE_STATES.get(ss.source), ss)) return;
             prev = SOURCE_STATES.put(ss.source, ss);
             retryModel = Source.VHAL.equals(ss.source) && modelSourceChanged(prev, ss);
         }
-        boolean scopedReset = (VehicleProfile.usesLynk08Signals() || VehicleProfile.readsCapiHybridTelemetry()) && prev != null
+        boolean scopedReset = (VehicleProfile.usesBoschSignals() || VehicleProfile.usesLynk08Signals() || VehicleProfile.readsCapiHybridTelemetry()) && prev != null
                 && (!Status.AVAILABLE.equals(ss.state) || prev.sourceGeneration != ss.sourceGeneration);
         if (Status.UNAVAILABLE.equals(ss.state) || scopedReset) invalidateSourceValues(ss.source);
         if (Status.AVAILABLE.equals(ss.state)) {
@@ -1432,6 +1527,11 @@ final class EvccApiChannel {
             }
         }
         notifyListeners();
+    }
+
+    /** Generations are monotonic within one session; disconnect clears the comparison baseline. */
+    private static boolean olderSourceGeneration(SourceState previous, SourceState incoming) {
+        return previous != null && incoming.sourceGeneration < previous.sourceGeneration;
     }
 
     /** Clears all cached EVCC readings that originated from {@code source}, triggering instant native fallback. */
@@ -1550,6 +1650,7 @@ final class EvccApiChannel {
 
     static void acceptRecord(PropertyRecord rec, long now) {
         if (rec == null) return;
+        if (VehicleProfile.usesBoschSignals()) { acceptBoschRecord(rec, now); return; }
         if (VehicleProfile.usesLynk08Signals()) {
             acceptDx11Record(rec, now);
             return;
@@ -1664,8 +1765,44 @@ final class EvccApiChannel {
         }
     }
 
-    /** Only match DX11 global VHAL IDs or firmware-resolved APVP names. An AUTO record from
-     * another subscription must never seed this model's cache, even when its numeric ID matches. */
+    /** Bosch uses only verified semantic selectors, never platform numeric IDs or opaque packets. */
+    private static void acceptBoschRecord(PropertyRecord rec, long now) {
+        PropertyDescriptor d = rec.descriptor;
+        PropertySelector requested = rec.requestedSelector;
+        BoschBatterySignals.Signal signal = requested == null
+                ? (d == null ? null : BoschBatterySignals.match(d.source, d.name, d.areaId))
+                : requested.id != null ? null : BoschBatterySignals.match(requested.source, requested.name,
+                        requested.areaId == null ? -1 : requested.areaId);
+        if (signal == null) return;
+        PropertySelector selector = scopedName(signal.name, signal.source, signal.area);
+        SourceState current = SOURCE_STATES.get(signal.source);
+        // Source status is authoritative. An old callback cannot revive a disabled or replaced source.
+        if (current == null || !(Status.AVAILABLE.equals(current.state) || Status.PENDING.equals(current.state))
+                || (d != null && current.sourceGeneration > 0 && d.sourceGeneration != current.sourceGeneration)) return;
+        if (!EvccApiProtocol.isUsable(rec)) {
+            BY_SELECTOR.remove(selector);
+            DIAG_BY_KEY.put(signal.key, new PropDiag(rec.status, signal.source, signal.name, rec.message));
+            return;
+        }
+        if (d == null || d.areaId != signal.area || !signal.source.equals(d.source) || !signal.name.equals(d.name)
+                || (!rec.resolvedSource.isEmpty() && !signal.source.equals(rec.resolvedSource))) return;
+        // Only scalar numeric descriptors: never parse an opaque PA packet or formatted arbitrary text as a number.
+        String type = d.dataType.toUpperCase(Locale.ROOT);
+        boolean numeric = type.equals("INT32") || type.equals("INT64") || type.equals("FLOAT") || type.equals("DOUBLE")
+                || (type.equals("ENUM") && (signal.key == CarSignals.CURRENT_GEAR
+                || signal.key == BoschBatterySignals.CONNECTOR_STATE || signal.key == BoschBatterySignals.CHARGE_STATE));
+        double value = numeric ? signal.canonical(dx11Number(rec.value, d.dataType)) : Double.NaN;
+        if (!Double.isFinite(value)) {
+            BY_SELECTOR.remove(selector);
+            DIAG_BY_KEY.put(signal.key, new PropDiag(Status.UNSUPPORTED, signal.source, signal.name, "Invalid signal value"));
+            return;
+        }
+        noteSourceLive(d.source, d.sourceGeneration, now);
+        BY_SELECTOR.put(selector, new Reading(value, d.source, d.name, now));
+        DIAG_BY_KEY.put(signal.key, new PropDiag(Status.AVAILABLE, d.source, d.name, ""));
+        lastDataAtMs = now;
+    }
+
     private static void acceptDx11Record(PropertyRecord rec, long now) {
         PropertyDescriptor d = rec.descriptor;
         PropertySelector selector = rec.requestedSelector;
@@ -1897,6 +2034,24 @@ final class EvccApiChannel {
     private static List<PropertyRow> buildPropertyRows(VehicleBatteryReader r, PackEnergy.Reading bms, long now) {
         List<PropertyRow> out = new ArrayList<>();
         boolean evcc = mode == Mode.EVCC;
+        if (VehicleProfile.usesBoschSignals()) {
+            out.add(signalRow("Charge level", "Car SOC", CarSignals.Q.SOC_DISPLAY, CarSignals.TYPE_EV_BATTERY_PERCENTAGE,
+                    v -> UiFormat.fixed(v, 0, " %"), evcc));
+            out.add(signalRow("Vehicle", "Gear", CarSignals.Q.GEAR, CarSignals.CURRENT_GEAR, v -> gearText((int) v), evcc));
+            out.add(signalRow("Vehicle", "Speed", CarSignals.Q.SPEED, CarSignals.PERF_VEHICLE_SPEED,
+                    v -> UiFormat.fixed(v, 1, " km/h"), evcc));
+            out.add(scalarRow("Charging", "Charging connector", r, BoschBatterySignals.CONNECTOR_STATE, 0, 4, "",
+                    v -> I18n.t(BoschBatterySignals.connectorLabel(v)), evcc));
+            out.add(scalarRow("Charging", "Charge state", r, BoschBatterySignals.CHARGE_STATE, 1, 9, "",
+                    v -> I18n.t(BoschBatterySignals.chargeStateLabel(v)), evcc));
+            out.add(signalRow("Vehicle", "Odometer", CarSignals.Q.ODOMETER, CarSignals.PERF_ODOMETER,
+                    v -> UiFormat.fixed(v, 1, " km"), evcc));
+            out.add(scalarRow("Range", "Electric range", r, VehicleBatteryReader.EV_RANGE_KM, 0, 1500, "",
+                    v -> UiFormat.fixed(v, 0, " km"), evcc));
+            out.add(scalarRow("Hybrid", "Fuel range", r, VehicleBatteryReader.FUEL_RANGE_KM, 0, 2000, "",
+                    v -> UiFormat.fixed(v, 0, " km"), evcc));
+            return out;
+        }
         // Vehicle
         out.add(signalRow("Vehicle", "Gear", CarSignals.Q.GEAR, CarSignals.CURRENT_GEAR, v -> gearText((int) Math.round(v)), evcc));
         out.add(signalRow("Vehicle", "Speed", CarSignals.Q.SPEED, CarSignals.PERF_VEHICLE_SPEED, v -> UiFormat.fixed(v, 1, " km/h"), evcc));
@@ -2182,6 +2337,8 @@ final class EvccApiChannel {
             clearDataCaches();
         }
     }
+
+    static long epochForTest() { synchronized (LOCK) { return epoch; } }
 
     static void setModeForTest(Mode m, State s) {
         synchronized (LOCK) {

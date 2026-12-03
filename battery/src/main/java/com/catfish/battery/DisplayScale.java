@@ -14,7 +14,8 @@ import android.view.WindowMetrics;
  * Normalizes the activity's virtual density to the 2560 x 1344 dp design canvas (2560 x 1600 at 160 dpi with the car's
  * 96 px status bar and 160 px climate dock). On head units that ship the same physical screen at a higher DPI (such as
  * DX11-A1 at 256 dpi / 1.6x) this uses the same app scale as E245; on smaller or differently
- * proportioned displays it scales uniformly by the tighter axis to fit tabs, cards, dialogs and the 3D pack.
+ * proportioned landscape displays it scales uniformly by the tighter axis. Portrait windows retain system density
+ * and use reflowed native pages, instead of squeezing a landscape design into their width.
  */
 final class DisplayScale {
     /** Reference usable app window in dp (1 dp = 1 px on the 2560 x 1600 @ 160 dpi baseline cars). */
@@ -89,7 +90,7 @@ final class DisplayScale {
             boundsW = w;
             boundsH = h;
         }
-        return new Snapshot(boundsW, boundsH, w, h, safeSysDpi, targetDensityDpi(w, h));
+        return new Snapshot(boundsW, boundsH, w, h, safeSysDpi, WindowLayoutProfile.densityDpi(w, h, safeSysDpi));
     }
 
     /** Measures the current window's usable pixel bounds from {@code base} (safe to call in attachBaseContext). */
@@ -152,7 +153,8 @@ final class DisplayScale {
         cachedInsets = new int[] { boundsW, boundsH, insetL, insetT, insetR, insetB };
         Snapshot refined = resolve(boundsW, boundsH, insetL, insetT, insetR, insetB,
                 boundsW, boundsH, current.systemDpi);
-        return Math.abs(refined.targetDpi - current.targetDpi) >= RECREATE_DPI_THRESHOLD;
+        return WindowLayoutProfile.compact(refined.usableW, refined.usableH) != WindowLayoutProfile.compact(current.usableW, current.usableH)
+                || Math.abs(refined.targetDpi - current.targetDpi) >= RECREATE_DPI_THRESHOLD;
     }
 
     static void clearCacheForTest() { cachedInsets = null; }
