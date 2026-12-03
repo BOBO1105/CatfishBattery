@@ -63,7 +63,7 @@ final class EvccApiChannel {
     private static final long BIND_TIMEOUT_MS = 15_000L;
     private static final long RANGE_MODE_POLL_S = 60L;
     private static final long READ_FALLBACK_POLL_S = 10L;
-    // ON_CHANGE is quiet while parked. Re-read only the eight Bosch fields before the six-second UI stale limit.
+    // ON_CHANGE is quiet while parked. Re-read only the Bosch whitelist before the six-second UI stale limit.
     private static final long BOSCH_READ_REFRESH_S = 3L;
 
     /** Dedicated internal keys for CAN-only BMS signals (outside APVP / VHAL id ranges). */
@@ -112,18 +112,28 @@ final class EvccApiChannel {
         final String source;      // e.g. "APVP", "VHAL", "CAN", "GEELY_CAPI"
         final String propName;    // descriptor name or selector name
         final long updatedAtMs;
+        final double rawValue;
+        final String conversion;
 
         Reading(double value, String source, String propName, long updatedAtMs) {
+            this(value, source, propName, updatedAtMs, Double.NaN, "");
+        }
+
+        Reading(double value, String source, String propName, long updatedAtMs, double rawValue, String conversion) {
             this.value = value;
             this.source = source == null ? "" : source;
             this.propName = propName == null ? "" : propName;
             this.updatedAtMs = updatedAtMs;
+            this.rawValue = rawValue;
+            this.conversion = conversion == null ? "" : conversion;
         }
 
         String displaySource() {
             StringBuilder b = new StringBuilder("EVCC");
             if (!source.isEmpty()) b.append(" · ").append(source);
             if (!propName.isEmpty()) b.append(' ').append(propName);
+            if (Double.isFinite(rawValue) && !conversion.isEmpty())
+                b.append(" · ").append(String.format(Locale.ROOT, "%.0f", rawValue)).append(' ').append(conversion);
             return b.toString();
         }
     }
@@ -1385,8 +1395,21 @@ final class EvccApiChannel {
                 // Missing/error/invalid entries must not keep a previous value alive after a failed refresh.
                 for (PropertySelector selector : requested) BY_SELECTOR.remove(selector);
             }
-            if (records != null) for (PropertyRecord record : records) acceptRecord(record, receivedAt);
+            if (records != null && VehicleProfile.usesBoschSignals()) {
+                // A server may return a batch in another order. Apply connector/state first, since their
+                // transitions invalidate old work readings, then retain the freshly read work pair.
+                for (PropertyRecord record : records) if (!isBoschWorkRecord(record)) acceptRecord(record, receivedAt);
+                for (PropertyRecord record : records) if (isBoschWorkRecord(record)) acceptRecord(record, receivedAt);
+            } else if (records != null) for (PropertyRecord record : records) acceptRecord(record, receivedAt);
         }
+    }
+
+    private static boolean isBoschWorkRecord(PropertyRecord record) {
+        if (record == null) return false;
+        PropertySelector requested = record.requestedSelector;
+        PropertyDescriptor descriptor = record.descriptor;
+        String name = requested != null ? requested.name : descriptor == null ? "" : descriptor.name;
+        return "CHARGE_FUNC_CHARGING_WORK_VOLTAGE".equals(name) || "CHARGE_FUNC_CHARGING_WORK_CURRENT".equals(name);
     }
 
     private static void scheduleBoschReadRefresh(long myEpoch) {
@@ -1846,7 +1869,7 @@ final class EvccApiChannel {
         }
     }
 
-    /** Bosch uses only verified semantic selectors, never platform numeric IDs or opaque packets. */
+    /** Bosch uses exact source/name selectors; the adapter alone converts accepted scalar raw codes. */
     private static void acceptBoschRecord(PropertyRecord rec, long now) {
         PropertyDescriptor d = rec.descriptor;
         PropertySelector requested = rec.requestedSelector;
@@ -1862,6 +1885,8 @@ final class EvccApiChannel {
                 || (d != null && current.sourceGeneration > 0 && d.sourceGeneration != current.sourceGeneration)) return;
         if (!EvccApiProtocol.isUsable(rec)) {
             BY_SELECTOR.remove(selector);
+            if (signal.key == BoschBatterySignals.CONNECTOR_STATE || signal.key == BoschBatterySignals.CHARGE_STATE)
+                clearBoschChargingWork();
             DIAG_BY_KEY.put(signal.key, new PropDiag(rec.status, signal.source, signal.name, rec.message));
             return;
         }
@@ -1872,16 +1897,43 @@ final class EvccApiChannel {
         boolean numeric = type.equals("INT32") || type.equals("INT64") || type.equals("FLOAT") || type.equals("DOUBLE")
                 || (type.equals("ENUM") && (signal.key == CarSignals.CURRENT_GEAR
                 || signal.key == BoschBatterySignals.CONNECTOR_STATE || signal.key == BoschBatterySignals.CHARGE_STATE));
-        double value = numeric ? signal.canonical(dx11Number(rec.value, d.dataType)) : Double.NaN;
+        // Scalar measurements and raw codes may be LONG or DOUBLE, never booleans, labels or PA packets.
+        boolean scalarNumber = EvccApiProtocol.ValueType.LONG.equals(rec.value.type)
+                || EvccApiProtocol.ValueType.DOUBLE.equals(rec.value.type);
+        double raw = numeric && scalarNumber ? dx11Number(rec.value, d.dataType) : Double.NaN;
+        double value = signal.canonical(raw);
         if (!Double.isFinite(value)) {
             BY_SELECTOR.remove(selector);
+            if (signal.key == BoschBatterySignals.CONNECTOR_STATE || signal.key == BoschBatterySignals.CHARGE_STATE)
+                clearBoschChargingWork();
             DIAG_BY_KEY.put(signal.key, new PropDiag(Status.UNSUPPORTED, signal.source, signal.name, "Invalid signal value"));
             return;
         }
         noteSourceLive(d.source, d.sourceGeneration, now);
-        BY_SELECTOR.put(selector, new Reading(value, d.source, d.name, now));
+        if (signal.key == BoschBatterySignals.CONNECTOR_STATE || signal.key == BoschBatterySignals.CHARGE_STATE) {
+            Reading previous = BY_SELECTOR.get(selector);
+            if (previous == null || previous.value != value) clearBoschChargingWork();
+        }
+        BY_SELECTOR.put(selector, new Reading(value, d.source, d.name, now,
+                signal.rawElectrical() ? raw : Double.NaN, signal.conversion()));
         DIAG_BY_KEY.put(signal.key, new PropDiag(Status.AVAILABLE, d.source, d.name, ""));
         lastDataAtMs = now;
+    }
+
+    private static void clearBoschChargingWork() {
+        for (BoschBatterySignals.Signal candidate : BoschBatterySignals.SIGNALS) {
+            if (candidate.key == BoschBatterySignals.CHARGING_WORK_V || candidate.key == BoschBatterySignals.CHARGING_WORK_A) {
+                BY_SELECTOR.remove(scopedName(candidate.name, candidate.source, candidate.area));
+                DIAG_BY_KEY.put(candidate.key, new PropDiag(Status.UNAVAILABLE, candidate.source, candidate.name, ""));
+            }
+        }
+    }
+
+    static BoschBatterySignals.ChargingWork boschChargingWork() {
+        if (!VehicleProfile.usesBoschSignals()) return null;
+        return BoschBatterySignals.chargingWork(scalar(BoschBatterySignals.CONNECTOR_STATE, 0, 4),
+                scalar(BoschBatterySignals.CHARGE_STATE, 1, 9), scalar(BoschBatterySignals.CHARGING_WORK_V, 50, 1000),
+                scalar(BoschBatterySignals.CHARGING_WORK_A, -1000, 1000));
     }
 
     private static void acceptDx11Record(PropertyRecord rec, long now) {
@@ -2218,6 +2270,11 @@ final class EvccApiChannel {
         if (VehicleProfile.usesBoschSignals()) {
             out.add(signalRow("Charge level", "Car SOC", CarSignals.Q.SOC_DISPLAY, CarSignals.TYPE_EV_BATTERY_PERCENTAGE,
                     v -> UiFormat.fixed(v, 0, " %"), evcc));
+            out.add(scalarRow("Battery pack", "Pack voltage", r, VehicleBatteryReader.BATT_VOLTAGE_V,
+                    0, BoschBatterySignals.PACK_VOLTAGE_MAX, "", v -> UiFormat.fixed(v, 2, " V"), evcc));
+            out.add(scalarRow("Battery pack", "Pack current", r, VehicleBatteryReader.BATT_CURRENT_A,
+                    -BoschBatterySignals.PACK_CURRENT_LIMIT, BoschBatterySignals.PACK_CURRENT_LIMIT, "",
+                    v -> UiFormat.fixed(v, 1, " A"), evcc));
             out.add(signalRow("Vehicle", "Gear", CarSignals.Q.GEAR, CarSignals.CURRENT_GEAR, v -> gearText((int) v), evcc));
             out.add(signalRow("Vehicle", "Speed", CarSignals.Q.SPEED, CarSignals.PERF_VEHICLE_SPEED,
                     v -> UiFormat.fixed(v, 1, " km/h"), evcc));
@@ -2225,6 +2282,13 @@ final class EvccApiChannel {
                     v -> I18n.t(BoschBatterySignals.connectorLabel(v)), evcc));
             out.add(scalarRow("Charging", "Charge state", r, BoschBatterySignals.CHARGE_STATE, 1, 9, "",
                     v -> I18n.t(BoschBatterySignals.chargeStateLabel(v)), evcc));
+            BoschBatterySignals.ChargingWork work = boschChargingWork();
+            out.add(work == null ? unavailableRow("Charging", "Charging work voltage", BoschBatterySignals.CHARGING_WORK_V, evcc)
+                    : scalarRow("Charging", "Charging work voltage", r, BoschBatterySignals.CHARGING_WORK_V,
+                            50, 1000, "", v -> UiFormat.fixed(v, 2, " V"), evcc));
+            out.add(work == null ? unavailableRow("Charging", "Charging work current", BoschBatterySignals.CHARGING_WORK_A, evcc)
+                    : scalarRow("Charging", "Charging work current", r, BoschBatterySignals.CHARGING_WORK_A,
+                            -1000, 1000, "", v -> UiFormat.fixed(v, 1, " A"), evcc));
             out.add(signalRow("Vehicle", "Odometer", CarSignals.Q.ODOMETER, CarSignals.PERF_ODOMETER,
                     v -> UiFormat.fixed(v, 1, " km"), evcc));
             out.add(scalarRow("Range", "Electric range", r, VehicleBatteryReader.EV_RANGE_KM, 0, 1500, "",

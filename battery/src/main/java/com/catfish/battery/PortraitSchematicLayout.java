@@ -61,6 +61,16 @@ final class PortraitSchematicLayout {
         return new Box(x,y,x+350,y+50);
     }
 
+    /** The basic pack's electrical readings occupy the existing header, leaving the pack and bottom cards intact. */
+    Box electrical(int index) {
+        return switch(index) {
+            case 0 -> new Box(266,12,380,65);
+            case 1 -> new Box(392,12,508,65);
+            case 2 -> new Box(266,72,508,113);
+            default -> throw new IllegalArgumentException("Unknown electrical reading " + index);
+        };
+    }
+
     Box sensor(int index) {
         float gap=5,width=(724-gap*(sensorColumns-1))/sensorColumns;
         float x=18+(index%sensorColumns)*(width+gap),y=sensorTop+18+(index/sensorColumns)*42;
@@ -87,7 +97,10 @@ final class PortraitSchematicLayout {
             bounds.add(new float[]{18,cardsTop,368,cardsTop+118});
             bounds.add(loads.coordinates());bounds.add(converter.coordinates());bounds.add(lowVoltage.coordinates());
             for(int i=0;i<sensors;i++) bounds.add(sensor(i).coordinates());
-        } else for(int i=0;i<metrics;i++) bounds.add(metric(i).coordinates());
+        } else {
+            for(int i=0;i<3;i++) bounds.add(electrical(i).coordinates());
+            for(int i=0;i<metrics;i++) bounds.add(metric(i).coordinates());
+        }
         return bounds.toArray(new float[0][]);
     }
 }

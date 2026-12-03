@@ -472,6 +472,9 @@ final class VehicleProfile {
     /** Whether to draw the 3D pack schematic and live energy-flow overlay. */
     static boolean showsPackSchematic() { return usesE245Protocols() || usesLynk08Signals() || usesE22hCapiSignals(); }
 
+    /** Audited pack V/I without verified internals or current direction: show an external shell and neutral readings. */
+    static boolean showsBasicPackElectricalReadings() { return usesBoschSignals(); }
+
     /** EX5/E245-specific pack defaults (118 cells, 12 named temperature sensor positions, per-cell view layout). */
     static boolean hasEx5PackDrawing() { return usesE245Protocols(); }
 

@@ -23,6 +23,25 @@ public class PortraitSchematicLayoutTest {
         }
     }
 
+    @Test public void electricalReadingsShareTheHeaderWithoutDisplacingThePackOrBottomCards() {
+        for(int height:new int[]{1300,1460}) {
+            var layout=PortraitSchematicLayout.fit(1320,height,false,0,8);
+            assertInside(layout,0,8);
+            for(int i=0;i<3;i++) {
+                var reading=layout.electrical(i);
+                assertTrue("Clear of SOC",reading.left>=260);
+                assertTrue("Clear of SOC trend",reading.right<=508);
+                assertTrue("Clear of 3D shell",reading.bottom<layout.pack.y(40));
+                assertTrue("Readable values",23*layout.scale>=36);
+                for(int j=i+1;j<3;j++) {
+                    var other=layout.electrical(j);
+                    assertTrue("Readings do not overlap",reading.right<=other.left || other.right<=reading.left
+                            || reading.bottom<=other.top || other.bottom<=reading.top);
+                }
+            }
+        }
+    }
+
     @Test public void widthAndHeightChooseCameraWithoutDistortingGeometry() {
         var tall=PortraitSchematicLayout.fit(1320,1460,true,14,0);
         var shorter=PortraitSchematicLayout.fit(1320,1200,true,14,0);

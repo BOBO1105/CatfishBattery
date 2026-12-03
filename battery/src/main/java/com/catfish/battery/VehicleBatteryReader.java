@@ -1135,6 +1135,7 @@ public final class VehicleBatteryReader {
      * is connected or either is missing. Cheap (no snapshot, no I/O): BatteryLogger reads it every second.
      */
     synchronized Double packPowerKw() {
+        if (VehicleProfile.usesBoschSignals()) return null; // Directional integration is not yet verified for this route.
         boolean evccLive = EvccApiChannel.useEvcc() && EvccApiChannel.isConnected();
         if (!apvpConnected && !evccLive) return null;
         return powerKw(readApvpScalar(BATT_VOLTAGE_V, 0d, 1000d), readApvpScalar(BATT_CURRENT_A, -1000d, 1000d));
@@ -1191,22 +1192,41 @@ public final class VehicleBatteryReader {
         EvccApiChannel.Reading display = EvccApiChannel.reading(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100);
         EvccApiChannel.Reading rangeReading = EvccApiChannel.reading(EV_RANGE_KM, 0, 1500);
         Double range = rangeReading == null ? null : Double.valueOf(rangeReading.value);
-        Double voltage = EvccApiChannel.scalar(BATT_VOLTAGE_V, 1, 1000);
-        Double current = EvccApiChannel.scalar(BATT_CURRENT_A, -1000, 1000);
+        EvccApiChannel.Reading voltageReading = EvccApiChannel.reading(BATT_VOLTAGE_V, 0, BoschBatterySignals.PACK_VOLTAGE_MAX);
+        EvccApiChannel.Reading currentReading = EvccApiChannel.reading(BATT_CURRENT_A,
+                -BoschBatterySignals.PACK_CURRENT_LIMIT, BoschBatterySignals.PACK_CURRENT_LIMIT);
+        Double voltage = voltageReading == null ? null : Double.valueOf(voltageReading.value);
+        Double current = currentReading == null ? null : Double.valueOf(currentReading.value);
         Double connector = EvccApiChannel.scalar(BoschBatterySignals.CONNECTOR_STATE, 0, 4);
         Double charge = EvccApiChannel.scalar(BoschBatterySignals.CHARGE_STATE, 1, 9);
-        String flow = boschFlowJson(connector, charge);
+        BoschBatterySignals.ChargingWork work = EvccApiChannel.boschChargingWork();
+        String flow = boschFlowJson(connector, charge, work);
         Snapshot snapshot = new Snapshot(true, display == null ? null : Double.valueOf(display.value),
                 display == null ? "" : display.displaySource(), range, range == null ? -1 : 0,
                 rangeReading == null ? "" : rangeReading.displaySource(), null, "",
-                null, voltage, current, VehicleProfile.hasVerifiedCurrentDirection() ? powerKw(voltage, current) : null,
+                null, voltage, current, BoschBatterySignals.powerMagnitudeKw(voltage, current),
                 null, null, Collections.emptyList(), false, 0, 0, 0, 0,
                 null, null, null, EvccApiChannel.scalar(LV_BATTERY_V, 6, 20), null, Collections.emptyList(),
-                null, null, null, null, null, null, null, null, null, null, null, null, null, flow);
+                null, null, null, null, work != null && "dc".equals(work.kind) ? Double.valueOf(work.powerKw) : null,
+                null, null, null, null, null, null, null, null, flow);
         org.json.JSONObject sources = new org.json.JSONObject();
         try {
             if (display != null) sources.put("socCar", display.displaySource());
             if (rangeReading != null) sources.put("rangeKm", rangeReading.displaySource());
+            if (voltageReading != null) sources.put("battVoltageV", voltageReading.displaySource());
+            if (currentReading != null) sources.put("battCurrentA", currentReading.displaySource());
+            if (work != null) {
+                EvccApiChannel.Reading workV = EvccApiChannel.reading(BoschBatterySignals.CHARGING_WORK_V, 50, 1000);
+                EvccApiChannel.Reading workA = EvccApiChannel.reading(BoschBatterySignals.CHARGING_WORK_A, -1000, 1000);
+                if (workV != null) sources.put("chargingWorkV", workV.displaySource());
+                if (workA != null) sources.put("chargingWorkA", workA.displaySource());
+                if ("ac".equals(work.kind)) {
+                    if (workV != null) sources.put("obcV", workV.displaySource());
+                    if (workA != null) sources.put("obcA", workA.displaySource());
+                } else if (workV != null && workA != null) {
+                    sources.put("dcChargeKw", workV.displaySource() + " × " + workA.displaySource());
+                }
+            }
             org.json.JSONObject hybrid = new org.json.JSONObject();
             EvccApiChannel.Reading fuel = EvccApiChannel.reading(FUEL_RANGE_KM, 0, 2000);
             if (fuel != null) { hybrid.put("fuelRangeKm", fuel.value); sources.put("fuelRangeKm", fuel.displaySource()); }
@@ -1218,13 +1238,20 @@ public final class VehicleBatteryReader {
 
     /** Display-ready semantics stay in the adapter layer; unknown state remains JSON null. */
     static String boschFlowJson(Double connector, Double charge) {
+        return boschFlowJson(connector, charge, null);
+    }
+
+    static String boschFlowJson(Double connector, Double charge, BoschBatterySignals.ChargingWork work) {
         String kind = BoschBatterySignals.chargingKind(charge, connector);
         String connectorLabel = connector == null ? null : BoschBatterySignals.connectorLabel(connector);
         String chargeLabel = charge == null ? null : BoschBatterySignals.chargeStateLabel(charge);
+        String workJson = work == null ? "" : ",\"chargingWorkV\":" + work.voltage + ",\"chargingWorkA\":" + work.current
+                + ",\"chargingWorkKw\":" + work.powerKw
+                + ("ac".equals(work.kind) ? ",\"obcV\":" + work.voltage + ",\"obcA\":" + work.current : "");
         return "{\"reportedChargingKind\":" + (kind == null ? "null" : org.json.JSONObject.quote(kind))
                 + ",\"connectorState\":" + Snapshot.number(connector) + ",\"chargeState\":" + Snapshot.number(charge)
                 + ",\"connectorLabel\":" + (connectorLabel == null ? "null" : org.json.JSONObject.quote(connectorLabel))
-                + ",\"chargeStateLabel\":" + (chargeLabel == null ? "null" : org.json.JSONObject.quote(chargeLabel)) + "}";
+                + ",\"chargeStateLabel\":" + (chargeLabel == null ? "null" : org.json.JSONObject.quote(chargeLabel)) + workJson + "}";
     }
 
     private synchronized Snapshot unavailableSnapshot() {

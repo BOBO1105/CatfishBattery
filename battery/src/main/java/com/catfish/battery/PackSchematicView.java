@@ -388,8 +388,12 @@ final class PackSchematicView extends View {
         label(canvas,data.soc,24,97,58,ink(),palette.night ? LIGHT : BOLD,Paint.Align.LEFT);
         if (data.showSoh && !UiFormat.MISSING.equals(data.soh))
             label(canvas,"SOH " + data.soh,240,31,14,muted(),NORMAL,Paint.Align.RIGHT);
-        if (!UiFormat.MISSING.equals(data.packKwText)) {
-            label(canvas,I18n.t("Pack power"),280,34,15,muted(),NORMAL,Paint.Align.LEFT);
+        if (VehicleProfile.showsBasicPackElectricalReadings()) {
+            drawElectricalReading(canvas,portraitLayout.electrical(0),I18n.t("Pack voltage"),data.packVoltage,12,24);
+            drawElectricalReading(canvas,portraitLayout.electrical(1),I18n.t("Pack current"),data.packCurrent,12,24);
+            drawElectricalReading(canvas,portraitLayout.electrical(2),data.packPowerTitle,data.packPower,11.5f,23);
+        } else if (!UiFormat.MISSING.equals(data.packKwText)) {
+            label(canvas,data.packPowerTitle,280,34,15,muted(),NORMAL,Paint.Align.LEFT);
             label(canvas,data.packPower,280,74,24,data.powerIn ? palette.good : ink(),BOLD,Paint.Align.LEFT);
             label(canvas,data.packVA,280,101,13,muted(),NORMAL,Paint.Align.LEFT);
         }
@@ -409,18 +413,7 @@ final class PackSchematicView extends View {
             drawSelection(canvas,now);
             drawTooltip(canvas);
         } else {
-            // An illustrative external shell only. No cell/module/sensor counts or internal topology are implied.
-            canvas.save();
-            canvas.translate(floor.x(),floor.y()+12);
-            canvas.rotate(-29);
-            paint.setShader(floorGlow);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setAlpha(palette.night ? 255 : 100);
-            canvas.drawOval(-232,-24,232,24,paint);
-            paint.setShader(null);
-            canvas.restore();
-            illustrativeShell.draw(canvas,tone(0xff1b2e3e,0xffb4c8d8),tone(0xff31485c,0xffe2edf3),tone(0xff91acc1,0xff7c99ad),1.2f);
-            stroke(canvas,illustrativeShell.top,tone(0xff7b9cb7,0xfff6fbff),1.5f);
+            drawIllustrativeShell(canvas);
         }
         canvas.restore();
         label(canvas,I18n.t(verified ? "Illustrative pack layout" : "Battery pack illustration"),380,portraitLayout.captionY,15,muted(),NORMAL,Paint.Align.CENTER);
@@ -468,6 +461,29 @@ final class PackSchematicView extends View {
         }
         canvas.restore();
         if (verified && (motion.moving() || motion.hovering() || pager.moving() || pager.dragging() || shouldAnimateAmbient())) postInvalidateOnAnimation();
+    }
+
+    private void drawElectricalReading(Canvas canvas,PortraitSchematicLayout.Box box,String title,String value,float labelSize,float valueSize) {
+        float width=box.right-box.left;
+        labelSize=Math.min(labelSize,width/Math.max(1,measure(title,labelSize,NORMAL))*labelSize);
+        valueSize=Math.min(valueSize,width/Math.max(1,measure(value,valueSize,BOLD))*valueSize);
+        label(canvas,title,box.left,box.top+labelSize,labelSize,muted(),NORMAL,Paint.Align.LEFT);
+        label(canvas,value,box.left,box.bottom-5,valueSize,ink(),BOLD,Paint.Align.LEFT);
+    }
+
+    /** Only an external illustration: no internal topology, cell count, temperature or flow direction is implied. */
+    private void drawIllustrativeShell(Canvas canvas) {
+        canvas.save();
+        canvas.translate(floor.x(),floor.y()+12);
+        canvas.rotate(-29);
+        paint.setShader(floorGlow);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setAlpha(palette.night ? 255 : 100);
+        canvas.drawOval(-232,-24,232,24,paint);
+        paint.setShader(null);
+        canvas.restore();
+        illustrativeShell.draw(canvas,tone(0xff1b2e3e,0xffb4c8d8),tone(0xff31485c,0xffe2edf3),tone(0xff91acc1,0xff7c99ad),1.2f);
+        stroke(canvas,illustrativeShell.top,tone(0xff7b9cb7,0xfff6fbff),1.5f);
     }
 
     private void drawPortraitLoads(Canvas c,PortraitSchematicLayout.Box b,int active) {
@@ -579,8 +595,20 @@ final class PackSchematicView extends View {
             }
             drawSelection(canvas,now);
             drawTooltip(canvas);
+        } else if (VehicleProfile.showsBasicPackElectricalReadings()) {
+            drawIllustrativeShell(canvas);
+            // Reuse the otherwise empty sensor-legend space; verified landscape packs retain their old layout.
+            float x=HERO_L+16-sideOutset;
+            String[] titles={I18n.t("Pack voltage"),I18n.t("Pack current"),data.packPowerTitle};
+            String[] values={data.packVoltage,data.packCurrent,data.packPower};
+            for(int i=0;i<3;i++) {
+                float top=156+i*82;
+                drawElectricalReading(canvas,new PortraitSchematicLayout.Box(x,top,x+218,top+63),titles[i],values[i],15,29);
+            }
+            label(canvas,I18n.t("Battery pack illustration"),x+109,420,15,muted(),NORMAL,Paint.Align.CENTER);
+            label(canvas,I18n.t("Internal data not reported"),x+109,440,13,muted(),NORMAL,Paint.Align.CENTER);
         } else {
-            // A generic battery outline, with no claim about module boundaries, terminals or sensor positions.
+            // Retain the original unsupported-profile placeholder outside the audited basic electrical route.
             round(canvas,210,169,690,270,17,palette.surface,muted());
             label(canvas,I18n.t("Internal pack layout unverified"),450,226,20,ink(),NORMAL,Paint.Align.CENTER);
         }
@@ -1031,7 +1059,8 @@ final class PackSchematicView extends View {
             if (data.sohReading) spinner(canvas,sep+24,HERO_T+70,11);
             else label(canvas,data.soh,sep+12,HERO_T+82,22,ink(),BOLD,Paint.Align.LEFT);
         }
-        label(canvas,data.powerLine,hx,HERO_B-13,15,data.powerIn ? palette.good : tone(NIGHT_ACCENT,ink()),BOLD,Paint.Align.LEFT);
+        if (!VehicleProfile.showsBasicPackElectricalReadings())
+            label(canvas,data.powerLine,hx,HERO_B-13,15,data.powerIn ? palette.good : tone(NIGHT_ACCENT,ink()),BOLD,Paint.Align.LEFT);
         round(canvas,SPARK_L-12,HERO_T+14,SPARK_L-11,HERO_B-14,0,tone(0x214cc9f0,palette.line),0);
         drawTrend(canvas,flowColor);
         canvas.restore();
@@ -1159,7 +1188,7 @@ final class PackSchematicView extends View {
             c.translate(dx,0);
             node(c,SWIPE_L,SWIPE_T,SWIPE_R,SWIPE_B);
             boolean hybridPage3 = i == 2 && data.highCell == 0 && data.hotSensor == 0 && data.coolSensor == 0 && data.hasHybridEnv;
-            title(c,I18n.t(hybridPage3 ? "Trip & env" : PAGES[i]),SWIPE_L+16,SWIPE_T+27);
+            title(c,i == 1 ? data.packPowerTitle : I18n.t(hybridPage3 ? "Trip & env" : PAGES[i]),SWIPE_L+16,SWIPE_T+27);
             if (i == 0) drawRangePage(c);
             else if (i == 1) drawPowerPage(c);
             else drawExtremesPage(c);

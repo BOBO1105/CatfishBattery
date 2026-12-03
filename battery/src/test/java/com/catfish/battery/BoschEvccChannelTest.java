@@ -24,27 +24,205 @@ public class BoschEvccChannelTest {
         EvccApiChannel.handleSourceState(0, new SourceState(Source.ADAPT_API, state, "", generation, 1000));
     }
     private static PropertyRecord record(String name, double number, String type, boolean initialized, long generation) {
-        PropertySelector selector = new PropertySelector(null, name, Source.ADAPT_API, 0, null);
-        PropertyDescriptor descriptor = new PropertyDescriptor(Source.ADAPT_API, 123, "", Collections.emptyList(), "", name,
+        return record(Source.ADAPT_API, name, number, type, initialized, generation);
+    }
+    private static PropertyRecord record(String source, String name, double number, String type, boolean initialized, long generation) {
+        PropertySelector selector = new PropertySelector(null, name, source, 0, null);
+        PropertyDescriptor descriptor = new PropertyDescriptor(source, 123, "", Collections.emptyList(), "", name,
                 null, "", "", 0, "", type, "R", "", Collections.emptyList(), null, generation);
         Value value = new Value(ValueType.DOUBLE, null, null, number, null, null, "", initialized, Status.AVAILABLE, 1000);
-        return new PropertyRecord("", selector, Source.ADAPT_API, descriptor, value, Status.AVAILABLE, "", Collections.emptyList());
+        return new PropertyRecord("", selector, source, descriptor, value, Status.AVAILABLE, "", Collections.emptyList());
     }
     private static void accept(String name, double number) {
         EvccApiChannel.acceptRecord(record(name, number, "FLOAT", true, 1), 2000);
     }
     private static final String SOC = "SETTING_FUNC_HV_BATT_EGY_SOC";
+    private static final String PACK_U = "CLUSTER_CHARGE_HVBATTUDC", PACK_I = "CLUSTER_CHARGE_HVBATTIDC1";
+    private static final String WORK_U = "CHARGE_FUNC_CHARGING_WORK_VOLTAGE", WORK_I = "CHARGE_FUNC_CHARGING_WORK_CURRENT";
+    private static final String CONNECTOR = "CHARGE_FUNC_CHARGING_PLUG_STATE", CHARGE = "CHARGE_FUNC_HV_BATT_CHRG";
+
+    private static void electricalSource(String state, long generation) {
+        EvccApiChannel.handleSourceState(0, new SourceState(Source.CAPI, state, "", generation, 1000));
+    }
+
+    private static void electrical(String name, double raw, long generation) {
+        EvccApiChannel.acceptRecord(record(Source.CAPI, name, raw, "FLOAT", true, generation), 2000);
+    }
 
     @Test public void subscribesOnlyEnabledSourcesAndACompactNameWhitelist() {
         assertTrue(EvccApiChannel.buildSelectors(Collections.emptyList()).isEmpty());
-        assertTrue(EvccApiChannel.buildSelectors(Collections.singletonList(new SourceState(Source.CAPI, Status.AVAILABLE, "", 1, 0))).isEmpty());
+        List<PropertySelector> electrical = EvccApiChannel.buildSelectors(Collections.singletonList(new SourceState(Source.CAPI, Status.AVAILABLE, "", 1, 0)));
+        assertEquals(2, electrical.size());
+        for (PropertySelector s : electrical) {
+            assertNull(s.id); assertEquals(Source.CAPI, s.source); assertEquals(Integer.valueOf(0), s.areaId);
+            assertTrue(PACK_U.equals(s.name) || PACK_I.equals(s.name));
+        }
         List<PropertySelector> list = EvccApiChannel.buildSelectors(Collections.singletonList(new SourceState(Source.ADAPT_API, Status.AVAILABLE, "", 1, 0)));
-        assertEquals(BoschBatterySignals.SIGNALS.size(), list.size());
+        assertEquals(10, list.size());
+        assertEquals(BoschBatterySignals.SIGNALS.size(), list.size() + electrical.size());
         assertTrue(list.size() < 16);
         for (PropertySelector s : list) {
             assertNull(s.id); assertEquals(Source.ADAPT_API, s.source); assertEquals(Integer.valueOf(0), s.areaId);
             assertFalse(s.name.isEmpty());
         }
+    }
+
+    @Test public void convertsElectricalReadingsOnceAndReportsExactSourceAndRawInput() throws Exception {
+        for (VehicleProfile.Model model : new VehicleProfile.Model[]{VehicleProfile.Model.G733, VehicleProfile.Model.G636}) {
+            VehicleProfile.setDetectedModel(model);
+            electricalSource(Status.AVAILABLE, 1);
+            electrical(PACK_U, 1313, 1);
+            electrical(PACK_I, 16374, 1);
+            EvccApiChannel.Reading u = EvccApiChannel.reading(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 511);
+            EvccApiChannel.Reading i = EvccApiChannel.reading(VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000);
+            assertNotNull(u); assertNotNull(i);
+            assertEquals(328.25, u.value, 0); assertEquals(-.6, i.value, 1e-12);
+            assertEquals(1313, u.rawValue, 0); assertEquals(16374, i.rawValue, 0);
+            assertEquals(Source.CAPI, u.source); assertEquals(PACK_U, u.propName);
+            assertTrue(u.displaySource().contains("1313 × 0.25 V"));
+            assertTrue(i.displaySource().contains("16374 × 0.1 − 1638 A"));
+            VehicleBatteryReader reader = new VehicleBatteryReader(null);
+            try {
+                VehicleBatteryReader.Snapshot snapshot = reader.read();
+                assertEquals(328.25, snapshot.battVoltageV, 0);
+                assertEquals(-.6, snapshot.battCurrentA, 1e-12);
+                assertEquals(.19695, snapshot.battPowerKw, 1e-12);
+                assertNull(reader.packPowerKw()); // The magnitude must never become the directional integration source.
+                assertNull(snapshot.energyWh); assertNull(snapshot.hvBattCap); assertNull(snapshot.battTempAvgC);
+                assertTrue(snapshot.cells.isEmpty());
+                assertFalse(VehicleProfile.hasVerifiedCurrentDirection());
+                assertTrue(new org.json.JSONObject(snapshot.flowJson).isNull("reportedChargingKind"));
+            } finally { reader.close(); }
+        }
+    }
+
+    @Test public void electricalTransportRejectsLabelsPacketsAndBooleansEvenWithNumericDescriptor() {
+        electricalSource(Status.AVAILABLE, 1);
+        PropertyRecord original = record(Source.CAPI, PACK_I, 16380, "FLOAT", true, 1);
+        Value[] invalid = {
+                new Value(ValueType.STRING, "16380", null, null, null, null, "", true, Status.AVAILABLE, 1000),
+                new Value(ValueType.BOOLEAN, null, null, null, true, null, "", true, Status.AVAILABLE, 1000),
+                new Value(ValueType.BYTES_BASE64, "AQAAAA==", null, null, null, null, "", true, Status.AVAILABLE, 1000)
+        };
+        for (Value value : invalid) {
+            electrical(PACK_I, 16380, 1);
+            assertEquals(0, EvccApiChannel.scalar(VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000), 0);
+            EvccApiChannel.acceptRecord(new PropertyRecord("", original.requestedSelector, Source.CAPI,
+                    original.descriptor, value, Status.AVAILABLE, "", Collections.emptyList()), 3000);
+            assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000));
+        }
+        electrical(PACK_U, 1312, 1);
+        electrical(PACK_U, 1312.5, 1);
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 511));
+    }
+
+    @Test public void electricalValuesCannotUseWrongSourceAreaOrUninitializedDefault() {
+        electricalSource(Status.AVAILABLE, 1);
+        EvccApiChannel.acceptRecord(record(Source.ADAPT_API, PACK_U, 1312, "INT32", true, 1), 2000);
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 511));
+        PropertyRecord good = record(Source.CAPI, PACK_U, 1312, "INT32", true, 1);
+        PropertyDescriptor wrongArea = new PropertyDescriptor(Source.CAPI, 123, "", Collections.emptyList(), "", PACK_U,
+                null, "", "", 1, "", "INT32", "R", "", Collections.emptyList(), null, 1);
+        EvccApiChannel.acceptRecord(new PropertyRecord("", good.requestedSelector, Source.CAPI, wrongArea,
+                good.value, Status.AVAILABLE, "", Collections.emptyList()), 2000);
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 511));
+        electrical(PACK_U, 1312, 1);
+        EvccApiChannel.acceptRecord(record(Source.CAPI, PACK_U, 0, "INT32", false, 1), 3000);
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 511));
+        electrical(PACK_U, 0, 1);
+        assertEquals(0, EvccApiChannel.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 511), 0);
+    }
+
+    @Test public void capiDisconnectAndMissingRefreshClearElectricalValuesWithoutClearingSoc() {
+        accept(SOC, 43);
+        electricalSource(Status.AVAILABLE, 1);
+        electrical(PACK_U, 1312, 1); electrical(PACK_I, 16386, 1);
+        electricalSource(Status.UNAVAILABLE, 1);
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 511));
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000));
+        assertEquals(43, CarSignals.value(CarSignals.Q.SOC_DISPLAY), 0);
+        electricalSource(Status.AVAILABLE, 2);
+        electrical(PACK_I, 16387, 1); // Late callback from the previous source generation.
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000));
+        electrical(PACK_I, 16380, 2);
+        assertEquals(0, EvccApiChannel.scalar(VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000), 0);
+        PropertyRecord refreshed = record(Source.CAPI, PACK_I, 16380, "FLOAT", true, 2);
+        EvccApiChannel.acceptReadBatch(EvccApiChannel.epochForTest(), null, List.of(refreshed.requestedSelector),
+                Collections.emptyList(), 4000, true);
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000));
+        assertEquals(43, CarSignals.value(CarSignals.Q.SOC_DISPLAY), 0);
+    }
+
+    @Test public void chargingWorkIsStateGatedAndCannotReplacePackReadings() throws Exception {
+        accept(WORK_U, 0); accept(WORK_I, -200);
+        assertNull(EvccApiChannel.boschChargingWork());
+        accept(CONNECTOR, 605225490); accept(CHARGE, 609223425);
+        accept(WORK_U, 230); accept(WORK_I, -16);
+        assertEquals(3.68, EvccApiChannel.boschChargingWork().powerKw, 1e-12);
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_VOLTAGE_V, 0, 511));
+        assertNull(EvccApiChannel.scalar(VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000));
+        VehicleBatteryReader reader = new VehicleBatteryReader(null);
+        try {
+            VehicleBatteryReader.Snapshot ac = reader.read();
+            org.json.JSONObject flow = new org.json.JSONObject(ac.flowJson);
+            assertEquals(230, flow.getDouble("obcV"), 0);
+            assertEquals(-16, flow.getDouble("obcA"), 0);
+            assertNull(ac.dcChargeKw);
+            assertNull(ac.battVoltageV); assertNull(ac.battCurrentA); assertNull(ac.battPowerKw);
+            accept(CONNECTOR, 605225491); accept(CHARGE, 609223426);
+            assertNull(EvccApiChannel.boschChargingWork()); // Never carry AC values across a connector change.
+            accept(WORK_U, 400); accept(WORK_I, -100);
+            VehicleBatteryReader.Snapshot dc = reader.read();
+            assertEquals(40, dc.dcChargeKw, 0);
+            flow = new org.json.JSONObject(dc.flowJson);
+            assertFalse(flow.has("obcV")); assertFalse(flow.has("obcA"));
+            assertEquals(-100, flow.getDouble("chargingWorkA"), 0);
+            assertNull(reader.packPowerKw());
+            electricalSource(Status.AVAILABLE, 1);
+            electrical(PACK_U, 1312, 1); electrical(PACK_I, 16386, 1);
+            EvccApiChannel.acceptRecord(record(Source.CAPI, WORK_U, 500, "FLOAT", true, 1), 3000);
+            assertEquals(400, EvccApiChannel.boschChargingWork().voltage, 0);
+            source(Status.UNAVAILABLE, 1);
+            assertNull(EvccApiChannel.boschChargingWork());
+            assertEquals(328, reader.read().battVoltageV, 0); // Independent source loss only clears its own data.
+        } finally { reader.close(); }
+    }
+
+    @Test public void unplugMissingRefreshAndInvalidChargeStateDiscardChargingWork() {
+        accept(CONNECTOR, 605225490); accept(CHARGE, 609223425);
+        accept(WORK_U, 230); accept(WORK_I, 16);
+        assertNotNull(EvccApiChannel.boschChargingWork());
+        accept(CONNECTOR, 605225489);
+        assertNull(EvccApiChannel.boschChargingWork());
+        accept(CONNECTOR, 605225490);
+        assertNull(EvccApiChannel.boschChargingWork()); // A new plug event must receive new work values.
+        accept(WORK_U, 230); accept(WORK_I, 16);
+        assertNotNull(EvccApiChannel.boschChargingWork());
+        PropertySelector current = record(WORK_I, 16, "FLOAT", true, 1).requestedSelector;
+        EvccApiChannel.acceptReadBatch(EvccApiChannel.epochForTest(), null, List.of(current), Collections.emptyList(), 4000, true);
+        assertNull(EvccApiChannel.boschChargingWork());
+        accept(WORK_I, 16);
+        assertNotNull(EvccApiChannel.boschChargingWork());
+        accept(CHARGE, 609223424); // OEM DEFAULT is not proof of active charging.
+        assertNull(EvccApiChannel.boschChargingWork());
+        accept(CHARGE, 609223425);
+        assertNull(EvccApiChannel.boschChargingWork());
+    }
+
+    @Test public void forcedBatchAppliesStateBeforeWorkRegardlessOfResponseOrder() {
+        PropertyRecord voltage = record(WORK_U, 400, "FLOAT", true, 1);
+        PropertyRecord current = record(WORK_I, -100, "FLOAT", true, 1);
+        PropertyRecord charge = record(CHARGE, 609223426, "INT32", true, 1);
+        PropertyRecord connector = record(CONNECTOR, 605225491, "INT32", true, 1);
+        List<PropertySelector> requested = List.of(connector.requestedSelector, charge.requestedSelector,
+                voltage.requestedSelector, current.requestedSelector);
+        EvccApiChannel.acceptReadBatch(EvccApiChannel.epochForTest(), null, requested,
+                List.of(voltage, current, charge, connector), 4000, true);
+        assertEquals(40, EvccApiChannel.boschChargingWork().powerKw, 0);
+        assertEquals(4000, EvccApiChannel.lastUpdatedMs());
+        EvccApiChannel.acceptReadBatch(EvccApiChannel.epochForTest(), null, requested,
+                List.of(voltage, current, connector), 5000, true);
+        assertNull(EvccApiChannel.boschChargingWork()); // Missing state cannot reuse the previous batch's state.
     }
 
     @Test public void normalizesOnlyVerifiedFieldsAndNeverFallsThroughToE245() {

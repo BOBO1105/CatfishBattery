@@ -114,9 +114,9 @@ public class VehicleRouteIsolationTest {
                 new SourceState(Source.CAPI, Status.AVAILABLE, "", 1, 1000));
         select(VehicleProfile.Model.G733);
         List<PropertySelector> bosch = EvccApiChannel.buildSelectors(sources);
-        assertEquals(8, bosch.size());
+        assertEquals(BoschBatterySignals.SIGNALS.size(), bosch.size());
         for (PropertySelector selector : bosch) {
-            assertEquals(Source.ADAPT_API, selector.source);
+            assertTrue(Source.ADAPT_API.equals(selector.source) || Source.CAPI.equals(selector.source));
             assertEquals(Integer.valueOf(0), selector.areaId);
             assertNull(selector.id);
         }

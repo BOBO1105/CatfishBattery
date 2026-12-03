@@ -4,9 +4,11 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
-/** Read-only G733/G636 semantic bindings. Raw cluster encodings are deliberately not physical readings. */
+/** Read-only G733/G636 semantic bindings; raw cluster encodings are converted only here. */
 final class BoschBatterySignals {
     static final int CONNECTOR_STATE = 0x7F020001, CHARGE_STATE = 0x7F020002;
+    static final int CHARGING_WORK_V = 0x7F020003, CHARGING_WORK_A = 0x7F020004;
+    static final double PACK_VOLTAGE_MAX = 511, PACK_CURRENT_LIMIT = 1000;
     static final class Signal {
         final int key;
         final String source, name;
@@ -26,13 +28,27 @@ final class BoschBatterySignals {
             if (key == CarSignals.CURRENT_GEAR) return gear(raw);
             if (key == CONNECTOR_STATE) return connector(raw);
             if (key == CHARGE_STATE) return chargeState(raw);
+            if (key == VehicleBatteryReader.BATT_VOLTAGE_V) return packVoltage(raw);
+            if (key == VehicleBatteryReader.BATT_CURRENT_A) return packCurrent(raw);
             return Double.isFinite(raw) && raw >= low && raw <= high && (!whole || raw == Math.rint(raw))
                     ? raw : Double.NaN;
+        }
+
+        boolean rawElectrical() {
+            return key == VehicleBatteryReader.BATT_VOLTAGE_V || key == VehicleBatteryReader.BATT_CURRENT_A;
+        }
+
+        String conversion() {
+            if (key == VehicleBatteryReader.BATT_VOLTAGE_V) return "× 0.25 V";
+            if (key == VehicleBatteryReader.BATT_CURRENT_A) return "× 0.1 − 1638 A";
+            return "";
         }
     }
 
     // This is the current displayed energy SOC, distinct from HYBRID_FUNC_BATTERY_SOC (hold target).
-    // Neither the CAPI cluster values nor the Sig/Mgr raw values are used without verified conversion/status.
+    // QNX's 11/15-bit unsigned raw fields agree with the shared DBC and this car's OEM SDK formula.
+    // G636 shares the binding, but still needs vehicle acceptance. Neither PA defaults nor AIDL Sig aliases
+    // are fallback measurements; current direction and reserved-code meanings are not inferred from this formula.
     static final List<Signal> SIGNALS = Collections.unmodifiableList(Arrays.asList(
             new Signal(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, EvccApiProtocol.Source.ADAPT_API,
                     "SETTING_FUNC_HV_BATT_EGY_SOC", 0, 100, true),
@@ -49,8 +65,62 @@ final class BoschBatterySignals {
             new Signal(VehicleBatteryReader.EV_RANGE_KM, EvccApiProtocol.Source.ADAPT_API,
                     "SENSOR_TYPE_ENDURANCE_MILEAGE_EV", 0, 1500, false),
             new Signal(VehicleBatteryReader.FUEL_RANGE_KM, EvccApiProtocol.Source.ADAPT_API,
-                    "SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL", 0, 2000, false)
+                    "SENSOR_TYPE_ENDURANCE_MILEAGE_FUEL", 0, 2000, false),
+            new Signal(VehicleBatteryReader.BATT_VOLTAGE_V, EvccApiProtocol.Source.CAPI,
+                    "CLUSTER_CHARGE_HVBATTUDC", 0, PACK_VOLTAGE_MAX, true),
+            new Signal(VehicleBatteryReader.BATT_CURRENT_A, EvccApiProtocol.Source.CAPI,
+                    "CLUSTER_CHARGE_HVBATTIDC1", -PACK_CURRENT_LIMIT, PACK_CURRENT_LIMIT, true),
+            new Signal(CHARGING_WORK_V, EvccApiProtocol.Source.ADAPT_API,
+                    "CHARGE_FUNC_CHARGING_WORK_VOLTAGE", 50, 1000, false),
+            new Signal(CHARGING_WORK_A, EvccApiProtocol.Source.ADAPT_API,
+                    "CHARGE_FUNC_CHARGING_WORK_CURRENT", -1000, 1000, false)
     ));
+
+    static double packVoltage(double raw) {
+        // Shared DBC maximum is 511 V. Values above it are rejected conservatively; their OEM meaning is unknown.
+        if (!rawInteger(raw, 0x7ff)) return Double.NaN;
+        double value = raw * .25;
+        return value <= PACK_VOLTAGE_MAX ? value : Double.NaN;
+    }
+
+    static double packCurrent(double raw) {
+        if (!rawInteger(raw, 0x7fff)) return Double.NaN;
+        // Algebraically raw * .1 - 1638; subtraction before division keeps the exact zero code 16380 at zero.
+        double value = (raw - 16380d) / 10d;
+        // Retain the existing consumer's physical guard, not a claimed OEM reserved-code table.
+        return Math.abs(value) <= PACK_CURRENT_LIMIT ? value : Double.NaN;
+    }
+
+    private static boolean rawInteger(double raw, int max) {
+        return Double.isFinite(raw) && raw >= 0 && raw <= max && raw == Math.rint(raw);
+    }
+
+    /** Power magnitude for display only. Its sign must not feed flow direction or energy integration. */
+    static Double powerMagnitudeKw(Double voltage, Double current) {
+        if (voltage == null || current == null || !Double.isFinite(voltage) || !Double.isFinite(current)
+                || voltage < 0 || voltage > PACK_VOLTAGE_MAX || Math.abs(current) > PACK_CURRENT_LIMIT) return null;
+        return Math.abs(voltage * current) / 1000d;
+    }
+
+    static final class ChargingWork {
+        final String kind;
+        final double voltage, current, powerKw;
+        ChargingWork(String kind, double voltage, double current) {
+            this.kind = kind; this.voltage = voltage; this.current = current;
+            this.powerKw = Math.abs(voltage * current) / 1000d;
+        }
+    }
+
+    /** OEM work values describe the active charger side, never the battery's net power/current. */
+    static ChargingWork chargingWork(Double connector, Double charge, Double voltage, Double current) {
+        String kind = chargingKind(charge, connector);
+        if (!("ac".equals(kind) || "dc".equals(kind)) || voltage == null || current == null
+                || charge == null || charge != Math.rint(charge)
+                || !Double.isFinite(voltage) || !Double.isFinite(current) || voltage < 50 || voltage > 1000
+                || (current != 0 && Math.abs(current) < 1e-30)
+                || Math.abs(current) > 1000 || Math.abs(voltage * current) > 400_000) return null;
+        return new ChargingWork(kind, voltage, current);
+    }
 
     static Signal match(String source, String name, int area) {
         for (Signal signal : SIGNALS) {

@@ -41,12 +41,47 @@ public class BoschBatterySignalsTest {
             assertTrue(Double.isNaN(BoschBatterySignals.gear(invalid)));
     }
 
-    @Test public void refusesRawElectricalAndTargetSocNames() {
-        assertNull(BoschBatterySignals.match(EvccApiProtocol.Source.CAPI, "CLUSTER_CHARGE_HVBATTUDC", 0));
-        assertNull(BoschBatterySignals.match(EvccApiProtocol.Source.CAPI, "CLUSTER_CHARGE_HVBATTIDC1", 0));
+    @Test public void electricalBindingsRemainExactAndRejectUnconvertedAliases() {
+        assertNotNull(BoschBatterySignals.match(EvccApiProtocol.Source.CAPI, "CLUSTER_CHARGE_HVBATTUDC", 0));
+        assertNotNull(BoschBatterySignals.match(EvccApiProtocol.Source.CAPI, "CLUSTER_CHARGE_HVBATTIDC1", 0));
+        assertNull(BoschBatterySignals.match(EvccApiProtocol.Source.CAPI, "CLUSTER_CHARGE_HVBATTIDC1", 1));
+        assertNull(BoschBatterySignals.match(EvccApiProtocol.Source.AUTO, "CLUSTER_CHARGE_HVBATTIDC1", 0));
         assertNull(BoschBatterySignals.match(EvccApiProtocol.Source.VEHICLE_AIDL, "HvBattIDc1", 0));
+        assertNull(BoschBatterySignals.match(EvccApiProtocol.Source.VEHICLE_AIDL, "pavehcharghvbattidc1", 0));
         assertNull(BoschBatterySignals.match(EvccApiProtocol.Source.ADAPT_API, "HYBRID_FUNC_BATTERY_SOC", 0));
         assertNull(BoschBatterySignals.match(EvccApiProtocol.Source.ADAPT_API, "SENSOR_TYPE_FUEL_LEVEL", 0));
+    }
+
+    @Test public void decodesSharedRawElectricalContractAndPreservesZeroAndResolution() {
+        assertEquals(328, BoschBatterySignals.packVoltage(1312), 0);
+        assertEquals(328.25, BoschBatterySignals.packVoltage(1313), 0);
+        assertEquals(0, BoschBatterySignals.packVoltage(0), 0);
+        assertEquals(511, BoschBatterySignals.packVoltage(2044), 0);
+        assertEquals(.6, BoschBatterySignals.packCurrent(16386), 1e-12);
+        assertEquals(-.1, BoschBatterySignals.packCurrent(16379), 1e-12);
+        assertEquals(0, BoschBatterySignals.packCurrent(16380), 0);
+        assertEquals(-1000, BoschBatterySignals.packCurrent(6380), 0);
+        assertEquals(1000, BoschBatterySignals.packCurrent(26380), 0);
+        for (double bad : new double[]{-1, .5, 2045, 2046, 2047, 2048, Float.MIN_VALUE,
+                Double.MIN_VALUE, Double.NaN, Double.POSITIVE_INFINITY})
+            assertTrue("voltage raw " + bad, Double.isNaN(BoschBatterySignals.packVoltage(bad)));
+        for (double bad : new double[]{-1, 0, 6379, 26381, 32767, 32768, 16380.1, Float.MIN_VALUE,
+                Double.MIN_VALUE, Double.NaN, Double.NEGATIVE_INFINITY})
+            assertTrue("current raw " + bad, Double.isNaN(BoschBatterySignals.packCurrent(bad)));
+    }
+
+    @Test public void powerIsOnlyAnUnsignedMagnitudeAndMissingInputsStayUnknown() {
+        assertEquals(.1968, BoschBatterySignals.powerMagnitudeKw(328d, .6d), 1e-12);
+        assertEquals(.1968, BoschBatterySignals.powerMagnitudeKw(328d, -.6d), 1e-12);
+        assertEquals(0, BoschBatterySignals.powerMagnitudeKw(328d, 0d), 0);
+        assertNull(BoschBatterySignals.powerMagnitudeKw(null, .6d));
+        assertNull(BoschBatterySignals.powerMagnitudeKw(328d, null));
+        assertNull(BoschBatterySignals.powerMagnitudeKw(Double.NaN, 1d));
+        assertNull(BoschBatterySignals.powerMagnitudeKw(512d, 1d));
+        assertNull(BoschBatterySignals.powerMagnitudeKw(328d, 1001d));
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.G733);
+        assertFalse(VehicleProfile.hasVerifiedCurrentDirection());
+        assertNull(BoschBatterySignals.chargingKind(null, null));
     }
 
     @Test public void connectorDoesNotProveChargingAndUnknownEnumsRemainUnknown() {
@@ -67,6 +102,32 @@ public class BoschBatterySignalsTest {
         assertNull(BoschBatterySignals.chargingKind(1d, 0d));
         assertEquals("", BoschBatterySignals.chargingKind(6d, 1d));
         assertNull(BoschBatterySignals.chargingKind(8d, 1d));
+    }
+
+    @Test public void chargingWorkRequiresValidStateAndKeepsChargerCurrentSeparate() throws Exception {
+        BoschBatterySignals.ChargingWork ac = BoschBatterySignals.chargingWork(1d, 1d, 230d, -16d);
+        assertNotNull(ac);
+        assertEquals("ac", ac.kind);
+        assertEquals(-16, ac.current, 0);
+        assertEquals(3.68, ac.powerKw, 1e-12);
+        org.json.JSONObject acFlow = new org.json.JSONObject(VehicleBatteryReader.boschFlowJson(1d, 1d, ac));
+        assertEquals(-16, acFlow.getDouble("obcA"), 0);
+        assertEquals(3.68, acFlow.getDouble("chargingWorkKw"), 1e-12);
+        BoschBatterySignals.ChargingWork dc = BoschBatterySignals.chargingWork(2d, 2d, 400d, -100d);
+        org.json.JSONObject dcFlow = new org.json.JSONObject(VehicleBatteryReader.boschFlowJson(2d, 2d, dc));
+        assertEquals(40, dcFlow.getDouble("chargingWorkKw"), 0);
+        assertFalse(dcFlow.has("obcV"));
+        assertFalse(dcFlow.has("obcA"));
+        assertEquals(0, BoschBatterySignals.chargingWork(1d, 1d, 230d, 0d).powerKw, 0);
+        for (Double connector : new Double[]{null, 0d, 3d, 4d})
+            assertNull(BoschBatterySignals.chargingWork(connector, 1d, 230d, 16d));
+        for (Double charge : new Double[]{null, 0d, 1.5d, 6d, 7d, 8d, 9d, Double.NaN})
+            assertNull(BoschBatterySignals.chargingWork(1d, charge, 230d, 16d));
+        for (Double voltage : new Double[]{null, 0d, 49d, 1001d, Double.NaN})
+            assertNull(BoschBatterySignals.chargingWork(1d, 1d, voltage, -200d));
+        for (Double current : new Double[]{null, 1001d, -1001d, (double) Float.MIN_VALUE, Double.MIN_VALUE, Double.NaN})
+            assertNull(BoschBatterySignals.chargingWork(1d, 1d, 230d, current));
+        assertNull(BoschBatterySignals.chargingWork(2d, 2d, 1000d, 401d));
     }
 
     @Test public void missingValueSentinelsNeverBecomePhysicalZero() {

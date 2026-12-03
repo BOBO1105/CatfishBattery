@@ -33,9 +33,10 @@ android {
         applicationId "com.catfish.battery"
         minSdk 28
         targetSdk 33
-        testInstrumentationRunner "com.catfish.battery.UiSmokeInstrumentation"
-        versionCode 39
-        versionName "1.9.12"
+        testInstrumentationRunner providers.gradleProperty("battery.testRunner")
+                .getOrElse("com.catfish.battery.UiSmokeInstrumentation")
+        versionCode 40
+        versionName "1.9.13"
         // shown in Settings > About
         buildConfigField "long", "BUILD_TIME", "${System.currentTimeMillis()}L"
         buildConfigField "String", "GIT_COMMIT", "\"${providers.exec { commandLine 'git', 'rev-parse', '--short', 'HEAD' }.standardOutput.asText.get().trim()}\""
