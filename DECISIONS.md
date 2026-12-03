@@ -1,5 +1,11 @@
 # Decisions
 
+## 2026-12-03 · 1.9.13 / 40：混动热管理负载拆分、银河星愿 E22H 适配与启动校准修复
+
+- 按用户要求将当前 `main` 正式发布为 `1.9.13`（`versionCode 40`，包名 `com.catfish.battery`，`minSdk 28`，沿用正式签名 `9ba0cfc4…e7d2`；沿用当前版本号避免与已装测试包回退），并推送标签 `v1.9.13` 触发 GitHub Actions 自动构建签名、发布 GitHub Releases 与上传上线 EVCC 应用商店。
+- 本版整合 `v1.9.11` 以来主线已验证变更：混动热管理负载拆分（`AcEgyDistbn` / `ThmEgyDistbn`，覆盖 26 款星舰 7 `P145-A1-E04`、25 款星舰 7 裸 `P145` 与银河 L6 EM-i `FS12-A1`，保留 `ClimaPwrCns` / `HvBattClimaPwr` 作为数据页独立对照信号）、银河星愿（`E22H`）纯电只读 EVCC CAPI 适配与错选车型隔离保护、启动窗口实测尺寸缓存与防循环重建修复，以及 `battery/tools/store-upload.py` 历史版本达上限时自动清理最旧可删版本。G733/G636 与竖屏适配保留在独立分支 `codex/g733-battery-complete`，不纳入本正式版。
+- 发布前本地验证：`:battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease` 全部通过（479 项 JVM 单元测试 0 失败，`ReadOnlyPolicyTest` / `I18nStringsTest` 通过，`lintRelease` 0 错误、12 项既有警告），`test_store_upload.py` 4 项 Python 单测通过。各项实车与 VM 验证边界分别见下方对应记录；实际发布与 EVCC 商店上线结果以 CI 流水线为准。
+
 ## 2026-12-03 · 混动热管理负载拆分（`AcEgyDistbn` / `ThmEgyDistbn`）
 
 - 实车排查 `P145-A1-E04`（26 款银河星舰 7 EM-i，开风暖 PTC 时「负载」仅显示电机 `0 W` 与其他 `1.5 kW`）发现：原厂 `libvhal-property.so` 将 `TRIP_ED_CLIMATE_ENERGY_FLOW` / `TRIP_ED_BATTERY_ENERGY_FLOW` 分别绑定到 APVP 的 **`AcEgyDistbn`** 与 **`ThmEgyDistbn`**，而非固定为 `0 W` 的 `HvCabinThermPwrCns` / `HvBattThermPwrCns`；实车 15 s 只读 `canspi` 采样中 `AcEgyDistbn` 与 `FrntAirPtcHVPwrActl` 逐秒相等，且每秒满足 `HvAuxActPwr == HvConvPwrAct + AcEgyDistbn`。
@@ -8,7 +14,7 @@
 - 26 款领克 08 EM-P（`DX11-A1`）的 `26R1*` DBC 虽然同样包含一致的 `bus1 0x171 AcEgyDistbn / ThmEgyDistbn` 定义，但当前目标车机离线且尚无带空调开启的实车 APVP/VHAL 样本，保守维持 `thermalPowerNotReported() = true`，待实车验证后再放开。
 - 实车验证（`P145-A1-E04`，`user 11`，`adb install -r` 保留历史/设置/EVCC 授权，数据目录 inode 未变）：示意图负载卡片恢复 4 行，驻车开暖风时实时显示电机 `0 W`、座舱空调 `440 W`、电池热管理 `0 W`、其他 `80 W`（总输出 `760 W`、DC-DC `240 W`），设置 › 数据连接显示 `EVCC · APVP AcEgyDistbn` / `ThmEgyDistbn`，数据页与 `battery-log.csv` 连续记录实时功率，无崩溃；25 款 `P145` 与 `FS12-A1` 为离线实车诊断与 DBC 核验，尚未单独装车复测。
 
-## 2026-12-03 · 启动窗口校准循环重建修复（本地，未发布）
+## 2026-12-03 · 启动窗口校准循环重建修复（纳入 1.9.13）
 
 - 用户视频显示进入单体页后反复闪黑、返回桌面后恢复；用户补充 E02 / Android 9，疑似安装或更新后的第二次打开。视频没有 Activity 日志，不能据此认定现场已确认根因。
 - 源码和失败回归确认两条不收敛路径：Android 9 实测内容占满窗口时，缓存的零边距被当成“尚未测得”，再次套用较小的 DisplayMetrics 回退；API 30+ 报告非零但不完整的边距时，实测校准缓存直接被忽略。每次新 Activity 因而都能再次要求 `recreate()`。
