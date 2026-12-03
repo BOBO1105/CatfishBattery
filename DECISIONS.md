@@ -1,5 +1,12 @@
 # Decisions
 
+## 2026-12-03 · 1.9.11 / 38：修复 3D 示意图 SOC 趋势标题重叠
+
+- 实车反馈 3D 电池包卡片右上角 SOC 趋势图在充电状态下左侧 `SOC · 本次充电` 与右侧 `+XX.X % · X 小时 X 分钟` 重叠。原区域宽度仅 `189` 设计单位（`SPARK_L = 185`..`SPARK_R = 374`），且中文标题沿用 `MONO` 字体进一步拉宽了 `·` 间距。
+- `SocTrend` 拆出独立 `change` 与 `duration` 字段并保留 `delta` 兼容，新增纯 Java 排版器 `SocTrend.HeaderLayout`：驻车 `24 小时` / `1 小时` 维持单行对齐；充电 / 行驶自动将时长折到右侧第二行并同步微调 `plotTop` 与目标 SOC 标签避让；极端超长文案自动堆叠并按可用宽度缩放字号。`PackSchematicView` 同步将 `HERO_R` 由 `390` 微调至 `414`（零边距下仍距 3D 包体 `> 44` 单位），中文标题改为 `NORMAL` 字体。3D 包体几何、温感锚点、能量流路径及只读边界均不变。
+- 本地验证执行 `:battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease :battery:assembleReleaseAndroidTest`（461 项 JVM 测试全部通过，`lintRelease` 0 错误），并在 P145（1920×1080，Android 9）固件虚拟机完成 5 组充电/行程实字体离屏渲染及日/夜间 38 张页面巡检，恢复原日间模式后关闭 P145 虚拟机；未实车验证。
+- 用户授权递增版本至 `1.9.11`（`versionCode 38`，包名 `com.catfish.battery`，`minSdk 28`，正式签名 `9ba0cfc4…e7d2`），提交推送 `main` 与 `v1.9.11` 标签，由 GitHub Actions 自动编译签名发布至 GitHub Releases 与 EVCC 商店，实际结果以 CI 流水线为准。
+
 ## 2026-12-03 · 1.9.10 / 37：统一界面与原生 CAN 回退
 
 - 用户授权在 main 汇总全部工作区修改、从正式 1.9.9 递增 0.0.1 并上线 EVCC 应用商店。数据层先独立提交 `bc2e72c`；本发布整合导航、布局、日夜顶栏、设置图标、P145 原生 CAN 与通用失效保护。发布前将 E245 共享接收范围限定为原先已读的能量、SOH、SOC 窗口、历史包温及里程 9 项，避免对仅识别车型扩大未验证标量覆盖。

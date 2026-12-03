@@ -37,6 +37,11 @@ public final class UiSmokeInstrumentation extends Instrumentation {
             // Refuse physical devices even if someone accidentally invokes this test APK there.
             if (!android.os.Build.HARDWARE.contains("ranchu") && !android.os.Build.HARDWARE.contains("goldfish"))
                 throw new AssertionError("Firmware VM required");
+            if (args != null && "true".equals(args.getString("trendCheck"))) {
+                runTrendRenderCheck(result);
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             getUiAutomation(); // attach before launching; OEM automation setup can change the active window
             Intent start = new Intent(getTargetContext(), BatteryActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             // singleTask and OEM secondary displays can resume an existing Activity instead of creating the one
@@ -255,6 +260,90 @@ public final class UiSmokeInstrumentation extends Instrumentation {
             boolean shown = (boolean) accessibleMethod(content.getClass(), "cellsShown").invoke(content);
             if (shown != cells) throw new AssertionError("Selected tab does not match pack content");
         });
+    }
+
+    private void sendPng(String name, Bitmap bitmap) {
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, encoded);
+        String png = android.util.Base64.encodeToString(encoded.toByteArray(), android.util.Base64.NO_WRAP);
+        for (int offset = 0; offset < png.length(); offset += 48_000) {
+            Bundle chunk = new Bundle();
+            chunk.putString("imageName", name);
+            chunk.putString("imageChunk", png.substring(offset, Math.min(offset + 48_000, png.length())));
+            sendStatus(1, chunk);
+        }
+    }
+
+    /**
+     * Detached offscreen render of PackSchematicView's charging/trip SOC trend header on this VM's real Android fonts.
+     * Never modifies the live activity, saved settings, history or authorization.
+     */
+    private void runTrendRenderCheck(Bundle result) throws Exception {
+        Class<?> i18n = Class.forName("com.catfish.battery.I18n", true, getTargetContext().getClassLoader());
+        Class<?> viewClass = Class.forName("com.catfish.battery.PackSchematicView", true, getTargetContext().getClassLoader());
+        Class<?> trendClass = Class.forName("com.catfish.battery.SocTrend", true, getTargetContext().getClassLoader());
+        Method getZh = accessibleMethod(i18n, "zh");
+        Method setZh = accessibleMethod(i18n, "setZh", boolean.class);
+        Method setNight = accessibleMethod(viewClass, "setNight", boolean.class);
+        Method setTrend = accessibleMethod(viewClass, "setTrend", trendClass);
+        Method trendOf = accessibleMethod(trendClass, "of", JSONObject.class, JSONObject.class, long.class, java.util.TimeZone.class);
+        boolean wasZh = (boolean) getZh.invoke(null);
+        try {
+            long now = 1796261400000L; // 2026-12-03 09:30 +08
+            long min = 60_000L;
+            java.util.TimeZone tz = java.util.TimeZone.getTimeZone("Asia/Shanghai");
+            Object[][] cases = {
+                    {"trend-charge-zh-day", true, false, 65L, 38.6, 49.2, 100.0, true},
+                    {"trend-charge-zh-night", true, true, 65L, 38.6, 49.2, 100.0, true},
+                    {"trend-charge-long-zh-day", true, false, 775L, 12.0, 96.4, 100.0, true},
+                    {"trend-charge-en-day", false, false, 125L, 61.0, 83.0, 100.0, true},
+                    {"trend-trip-zh-day", true, false, 85L, 88.4, 74.2, Double.NaN, false},
+            };
+            for (Object[] c : cases) {
+                String name = (String) c[0];
+                boolean zh = (boolean) c[1], night = (boolean) c[2], charging = (boolean) c[7];
+                long mins = (long) c[3];
+                double socStart = (double) c[4], socEnd = (double) c[5], target = (double) c[6];
+                long start = now - mins * min;
+                JSONArray pts = new JSONArray();
+                for (int k = 0; k <= 10; k++) {
+                    long ts = start + mins * min * k / 10;
+                    double soc = socStart + (socEnd - socStart) * k / 10.0;
+                    pts.put(new JSONArray().put(ts).put(soc).put(0).put(20).put(3));
+                }
+                JSONObject history = new JSONObject().put("points", pts)
+                        .put("live", charging ? new JSONObject().put("start", start) : JSONObject.NULL);
+                JSONObject flow = new JSONObject();
+                if (Double.isFinite(target)) flow.put("targetSoc", target);
+                JSONObject data = new JSONObject().put("streamConnected", true)
+                        .put("gear", charging ? 4 : 8)
+                        .put("leftParkMs", charging ? 0L : start)
+                        .put("flow", flow);
+                Bitmap[] out = new Bitmap[1];
+                onUi(() -> {
+                    setZh.invoke(null, zh);
+                    Object trend = trendOf.invoke(null, history, data, now, tz);
+                    java.lang.reflect.Constructor<?> ctor = viewClass.getDeclaredConstructor(android.content.Context.class);
+                    ctor.setAccessible(true);
+                    View v = (View) ctor.newInstance(getTargetContext());
+                    setNight.invoke(v, night);
+                    setTrend.invoke(v, trend);
+                    int w = 1860, h = 580;
+                    v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+                    v.layout(0, 0, w, h);
+                    Bitmap full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                    v.draw(new android.graphics.Canvas(full));
+                    out[0] = Bitmap.createBitmap(full, 0, 0, 920, 260);
+                    full.recycle();
+                });
+                sendPng(name, out[0]);
+                out[0].recycle();
+            }
+            result.putString("result", "PASS trendCheck 5 renders");
+        } finally {
+            onUi(() -> setZh.invoke(null, wasZh));
+        }
     }
 
     private void collect(View v, JSONArray out) throws Exception {

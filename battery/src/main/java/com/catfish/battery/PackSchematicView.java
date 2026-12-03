@@ -749,7 +749,9 @@ final class PackSchematicView extends View {
 
     // Layout 2026-11-19 (design units, wires in SchematicGeometry.flowPath): HV pack card + SOC graph top-left with the
     // sensor legend under it; swipe card, Loads, and 12 V on the right sharing one left edge; DC-DC under the pack.
-    private static final float HERO_L = -92, HERO_T = 6, HERO_R = 390, HERO_B = 127, RIGHT = 1278;
+    // HERO_R widened slightly (390 -> 414) so the SOC trend header has clean breathing room even in English charging mode
+    // while staying >44 design units clear of the 3D pack's back edge at zero outset.
+    private static final float HERO_L = -92, HERO_T = 6, HERO_R = 414, HERO_B = 127, RIGHT = 1278;
     // right column (2026-12-01, owner: more room for the range card): swipe card 8..128, Loads 148..340 (rows 36
     // apart; still crossing the pack wire at 192 and the inlet wire at 298), DC-DC and 12 V 352..452 around the wires at 392
     private static final float SWIPE_L = 884, SWIPE_T = 8, SWIPE_R = RIGHT, SWIPE_B = 128, DOTS_Y = 136;
@@ -1177,17 +1179,33 @@ final class PackSchematicView extends View {
     /** The SOC sparkline in the HV PACK card; its window follows the car's state (SocTrend). */
     private void drawTrend(Canvas c,int color) {
         SocTrend t = trend;
-        label(c,t == null ? "SOC" : t.label,SPARK_L,HERO_T+25,12,kicker(),MONO,Paint.Align.LEFT);
+        Typeface labelFont = I18n.zh() ? NORMAL : MONO;
+        String labelText = t == null ? "SOC" : t.label;
         if (t == null || t.empty()) {
+            float lSize = SocTrend.HeaderLayout.fitSize(SocTrend.HeaderLayout.LABEL_SIZE,
+                    measure(labelText,SocTrend.HeaderLayout.LABEL_SIZE,labelFont),SPARK_R - SPARK_L);
+            label(c,labelText,SPARK_L,HERO_T+25,lSize,kicker(),labelFont,Paint.Align.LEFT);
             label(c,I18n.t("collecting data"),(SPARK_L+SPARK_R)/2,(SPARK_T+SPARK_B)/2+5,13,muted(),NORMAL,Paint.Align.CENTER);
             return;
         }
-        label(c,t.delta,SPARK_R,HERO_T+25,13,ink(),BOLD,Paint.Align.RIGHT);
+        SocTrend.HeaderLayout header = SocTrend.HeaderLayout.compute(
+                SPARK_L,SPARK_R,HERO_T,SPARK_T,t,
+                measure(labelText,SocTrend.HeaderLayout.LABEL_SIZE,labelFont),
+                measure(t.delta,SocTrend.HeaderLayout.DELTA_SIZE,BOLD),
+                measure(t.change,SocTrend.HeaderLayout.DELTA_SIZE,BOLD),
+                measure(t.duration,SocTrend.HeaderLayout.DURATION_SIZE,NORMAL));
+        label(c,labelText,SPARK_L,header.row1Y,header.labelSize,kicker(),labelFont,Paint.Align.LEFT);
+        if (!header.row1Right.isEmpty())
+            label(c,header.row1Right,SPARK_R,header.row1Y,header.row1RightSize,ink(),BOLD,Paint.Align.RIGHT);
+        if (header.hasRow2)
+            label(c,header.row2Right,SPARK_R,header.row2Y,header.row2RightSize,
+                    header.row2Muted ? muted() : ink(),header.row2Muted ? NORMAL : BOLD,Paint.Align.RIGHT);
+        float plotTop = header.plotTop;
         float span = Math.max(1,t.toMs - t.fromMs), range = (float) Math.max(1e-6,t.hi - t.lo);
         sparkLine.rewind();
         for (int i = 0; i < t.soc.length; i++) {
             float x = SPARK_L + (float) ((t.ts[i] - t.fromMs) / span) * (SPARK_R - SPARK_L);
-            float y = SPARK_B - (float) ((t.soc[i] - t.lo) / range) * (SPARK_B - SPARK_T);
+            float y = SPARK_B - (float) ((t.soc[i] - t.lo) / range) * (SPARK_B - plotTop);
             if (i == 0) sparkLine.moveTo(x,y); else sparkLine.lineTo(x,y);
             if (i == t.soc.length - 1) { sparkEndX = x; sparkEndY = y; }
         }
@@ -1201,12 +1219,14 @@ final class PackSchematicView extends View {
         paint.setAlpha(30);
         c.drawPath(sparkArea,paint);
         if (Double.isFinite(t.target)) {
-            float y = SPARK_B - (float) ((t.target - t.lo) / range) * (SPARK_B - SPARK_T);
+            float y = SPARK_B - (float) ((t.target - t.lo) / range) * (SPARK_B - plotTop);
             paint.setPathEffect(DASH);
             outline(palette.good,1.5f);
             c.drawLine(SPARK_L,y,SPARK_R,y,paint);
             paint.setPathEffect(null);
-            label(c,UiFormat.fixed(t.target,0," %"),SPARK_L,y-4,11,palette.good,NORMAL,Paint.Align.LEFT);
+            String targetText = UiFormat.fixed(t.target,0," %");
+            float ty = header.targetLabelY(y,SPARK_L,measure(targetText,11,NORMAL));
+            label(c,targetText,SPARK_L,ty,11,palette.good,NORMAL,Paint.Align.LEFT);
         }
         stroke(c,sparkLine,color,2.2f);
         if (shouldAnimateAmbient()) {

@@ -101,4 +101,51 @@ public class SocTrendTest {
         SocTrend t = SocTrend.of(new JSONObject().put("points", points), data(4, 0, Double.NaN), NOW, BANGKOK);
         assertEquals(2, t.soc.length);
     }
+
+    @Test public void headerLayoutKeepsParkedSingleLineAndSplitsChargingDuration() throws Exception {
+        // 24h parked: no duration, fits comfortably on one line aligned with the HV pack title
+        SocTrend parked = SocTrend.of(history(ts -> 83, null), data(4, 0, Double.NaN), NOW, BANGKOK);
+        assertEquals("+0.0 %", parked.change);
+        assertEquals("", parked.duration);
+        SocTrend.HeaderLayout single = SocTrend.HeaderLayout.compute(185, 398, 6, 52, parked, 72, 48, 48, 0);
+        assertFalse(single.hasRow2);
+        assertEquals("+0.0 %", single.row1Right);
+        assertEquals(31f, single.row1Y, 0.01f);
+        assertEquals(52f, single.plotTop, 0.01f);
+
+        // Charging ("SOC · 本次充电" + "+10.6 % · 1 小时 5 分钟"): splits duration to row 2 so label and delta never overlap
+        long start = NOW - 65 * MIN;
+        JSONObject live = new JSONObject().put("start", start);
+        SocTrend charging = SocTrend.of(history(ts -> ts <= NOW - 60 * MIN ? 38.6 : 38.6 + (ts - (NOW - 60 * MIN)) / (double) MIN * (10.6 / 60.0), live),
+                data(4, 0, 100), NOW, BANGKOK);
+        assertEquals("+10.6 %", charging.change);
+        assertEquals("1 h 5 min", charging.duration);
+        SocTrend.HeaderLayout split = SocTrend.HeaderLayout.compute(185, 398, 6, 52, charging, 122, 160, 52, 76);
+        assertTrue(split.hasRow2);
+        assertTrue(split.row2Muted);
+        assertEquals("+10.6 %", split.row1Right);
+        assertEquals("1 h 5 min", split.row2Right);
+        assertTrue("row 1 gap", (398 - 52) - (185 + 122) >= SocTrend.HeaderLayout.MIN_GAP);
+        assertTrue("row 2 below row 1", split.row2Y - split.row1Bottom >= 10f);
+        assertTrue("plot below row 2", split.plotTop > split.row2Bottom);
+        // 100 % target at plotTop is on the left while row 2 sits on the right -> stays neatly above dashed line
+        assertEquals(split.plotTop - 4f, split.targetLabelY(split.plotTop, 185, 32), 0.01f);
+    }
+
+    @Test public void headerLayoutStacksAndScalesWhenRow1WouldCollide() throws Exception {
+        long start = NOW - 775 * MIN; // 12 h 55 min
+        JSONObject live = new JSONObject().put("start", start);
+        SocTrend charging = SocTrend.of(history(ts -> ts < start ? 10 : 10 + (ts - start) / (double) MIN * (90.0 / 775.0), live),
+                data(4, 0, 100), NOW, BANGKOK);
+        // Narrow sparkline where even label + change cannot share row 1
+        SocTrend.HeaderLayout stacked = SocTrend.HeaderLayout.compute(185, 320, 6, 52, charging, 110, 175, 58, 92);
+        assertTrue(stacked.hasRow2);
+        assertFalse(stacked.row2Muted);
+        assertEquals("", stacked.row1Right);
+        assertEquals(charging.delta, stacked.row2Right);
+        assertTrue("scaled delta fits inside sparkline", stacked.row2RightSize < SocTrend.HeaderLayout.DELTA_SIZE);
+        assertTrue("scaled delta stays at or above minimum readable size", stacked.row2RightSize >= SocTrend.HeaderLayout.MIN_TEXT_SIZE);
+        // Stacked row 2 reaches across to the left -> target label at plotTop flips cleanly below the dashed line
+        assertEquals(stacked.plotTop + 12f, stacked.targetLabelY(stacked.plotTop, 185, 32), 0.01f);
+    }
 }
