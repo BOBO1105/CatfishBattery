@@ -25,6 +25,41 @@ public class VehicleProfileTest {
 
     @Before @After public void clean() { VehicleProfile.reset(); I18n.setZh(false); }
 
+    @Test public void z20IsAPureEvOnTheDx11SignalPaths() {
+        // Owner diagnostic 2026-11-25: MODEL se1000_e335_slave, PRODUCT se1000_e335_slave_car, Android 11, BEV.
+        VehicleProfile.Identification id = VehicleProfile.identify("se1000_e335_slave", "se1000_e335_slave_car", "SiEngine");
+        assertSame(VehicleProfile.Model.LYNK_Z20, id.model);
+        assertEquals("Build.MODEL", id.source);
+        assertSame(VehicleProfile.Model.LYNK_Z20, VehicleProfile.detectModel("", "se1000_e335_slave_car", null));
+        assertSame(VehicleProfile.Model.LYNK_Z20, VehicleProfile.detectModel("e335", "", null));
+
+        VehicleProfile.applyIdentity(id);
+        assertSame(VehicleProfile.Route.DX11, VehicleProfile.route()); // shared SiEngine VHAL ids
+        assertTrue(VehicleProfile.usesLynk08Signals());
+        assertTrue(VehicleProfile.isZ20());
+        // Pure EV: no engine, no combined fuel+electric range, but real pack capacity and native car-property reads.
+        assertFalse(VehicleProfile.hasCombustionEngine());
+        assertFalse(VehicleProfile.rangeRemainingIsCombined());
+        assertTrue(VehicleProfile.reportsPackCapacity());
+        assertTrue(VehicleProfile.hasNativeCarPropertyReadings());
+        // No BMS detail on this car: no cell voltages, pack temps, SOH (0 hits in the owner's VHAL/APVP tables).
+        assertTrue(VehicleProfile.bmsDetailNotReported());
+        assertFalse(VehicleProfile.showsCellsView());
+        assertFalse(VehicleProfile.showsHealthPage());
+        assertTrue(VehicleProfile.hidesUnavailableReadings());
+        assertTrue(VehicleProfile.lvSocNotReported());
+        assertFalse(VehicleProfile.becmSohReadable());
+        // title() reads the real Build.MODEL on this JVM (not the Z20), so assert the enum's fixed Chinese label.
+        assertEquals("领克 Z20", VehicleProfile.Model.LYNK_Z20.zh);
+    }
+
+    @Test public void z20IsNotConfusedWithOtherLynkModels() {
+        assertSame(VehicleProfile.Model.LYNK_08, VehicleProfile.detectModel("se1000_dx11_slave", "", "SiEngine"));
+        assertSame(VehicleProfile.Model.LYNK_08_2026, VehicleProfile.detectModel("DX11-A1", "DHU065L", "999722"));
+        assertSame(VehicleProfile.Model.LYNK_Z20, VehicleProfile.detectModel("se1000_e335_slave", "", "SiEngine"));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("se1000_e336_slave", "unknown", null));
+    }
+
     @Test public void galaxyE5IsTheE245ModelNotTheOverseasEx5() {
         assertSame(VehicleProfile.Model.GALAXY_E5, VehicleProfile.detectModel("E245", "antora1000_e245", null));
         assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("", "", "999722"));

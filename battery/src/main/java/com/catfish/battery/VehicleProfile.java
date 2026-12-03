@@ -32,6 +32,8 @@ final class VehicleProfile {
         LYNK_08("领克 08", "Lynk & Co 08", "DX11"),
         // 2026 Lynk & Co 08 EM-P (DX11-A1, GEEA 3.0): an E245-family data car, not the 2023 DX11's protocol
         LYNK_08_2026("领克 08（26 款）", "Lynk & Co 08 (2026)", "DX11-A1"),
+        // Lynk & Co Z20 (pure EV, se1000_e335_slave): SiEngine VHAL ids matching DX11, but a BEV with no hybrid signals.
+        LYNK_Z20("领克 Z20", "Lynk & Co Z20", "E335"),
         GENERIC("--", "--", "");
 
         final String zh, en, code;
@@ -101,6 +103,10 @@ final class VehicleProfile {
         // (e.g. "E22H___7", "E22H___5", "E22H___4"). Exclude dash-suffixed variants like "E22H-B1" (aligned with
         // EX2/E245) as well as overseas EX2 (E22) and generic IHU801G builds.
         if (e22hCode(m)) return new Identification(Model.XINGYUAN, "Build.MODEL");
+        // Owner-supplied diagnostic 2026-11-25: Build.MODEL se1000_e335_slave, PRODUCT se1000_e335_slave_car,
+        // Android 11, pure EV. Match the e335 code on either build field, ahead of the generic Geely-name checks.
+        if (isZ20Code(m)) return new Identification(Model.LYNK_Z20, "Build.MODEL");
+        if (platform == VehiclePlatform.LYNK_Z20) return new Identification(Model.LYNK_Z20, "Build.PRODUCT");
         if (oldDx11Code(m)) return new Identification(Model.LYNK_08, "Build.MODEL");
         if (platform == VehiclePlatform.LYNK_08) return new Identification(Model.LYNK_08, "Build.PRODUCT");
         if (m.equals("e245")) return new Identification(Model.GALAXY_E5, "Build.MODEL");
@@ -122,6 +128,11 @@ final class VehicleProfile {
     }
 
     static final String STARSHIP_7_BUILD = "p145-a1-e04", LYNK_08_2026_BUILD = "dx11-a1";
+
+    /** Z20's build model is se1000_e335_slave; accept the bare e335 code too (normalized lower-case). */
+    private static boolean isZ20Code(String model) {
+        return model.equals("e335") || model.equals("se1000_e335_slave");
+    }
 
     private static boolean oldDx11Code(String model) {
         return model.equals("dx11") || model.equals("se1000_dx11_slave");
@@ -419,6 +430,9 @@ final class VehicleProfile {
         // a 2026 Lynk 08 never reads through the 2023 DX11's vendor ids, even when that model is picked by hand
         if (detected == Model.LYNK_08_2026 && selected == Model.LYNK_08) return Route.UNMATCHED;
         Model active = selected == null ? detected : selected;
+        // Z20 shares the DX11 SiEngine VHAL ids (24 of 34 signals verified in the owner's 2026-11-25 diagnostic),
+        // so it reads through the DX11 signal table. It is a BEV: hybrid capabilities are gated off separately.
+        if (active == Model.LYNK_Z20) return Route.DX11;
         if (active == Model.LYNK_08) return Route.DX11;
         if (detected == Model.LYNK_08) return Route.UNMATCHED;
         if (active == Model.XINGYUAN) return Route.E22H;
@@ -433,6 +447,8 @@ final class VehicleProfile {
     static boolean usesE245Protocols() { return route() == Route.E245; }
     /** Whether the built-in localhost VHAL (:40004) / APVP (:40005) gRPC daemons exist on this vehicle route. */
     static boolean hasNativeGrpcStreams() { return usesE245Protocols() || usesLynk08Signals(); }
+    /** The Lynk Z20 is a pure EV that reuses the DX11 SiEngine VHAL ids, not a plug-in hybrid. */
+    static boolean isZ20() { return model() == Model.LYNK_Z20; }
     static boolean supportsCanOdometerOverride() { return usesLynk08Signals(); }
     static boolean hasNativeCarPropertyReadings() { return usesLynk08Signals(); }
     // CAPI hybrids require their independently audited firmware gates as well as the model capability.
@@ -488,8 +504,11 @@ final class VehicleProfile {
         return usesLynk08Signals() || usesE22hCapiSignals() || starship7();
     }
 
-    /** A plug-in hybrid: the engine can drive the wheels or charge the pack, so driving use counts electric km only. */
-    static boolean hasCombustionEngine() { return usesLynk08Signals() || geea3Hybrid() || readsCapiHybridTelemetry(); }
+    /** A plug-in hybrid: the engine can drive the wheels or charge the pack, so driving use counts electric km only.
+     * The Z20 reuses DX11 VHAL ids but is a pure EV, so it must not be counted as a hybrid. */
+    static boolean hasCombustionEngine() {
+        return !isZ20() && (usesLynk08Signals() || geea3Hybrid() || readsCapiHybridTelemetry());
+    }
 
     /**
      * VHAL RANGE_REMAINING is the combined electric + fuel range (Starship 7: 319 = 198 electric + 121 fuel,

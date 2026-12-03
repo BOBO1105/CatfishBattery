@@ -22,6 +22,10 @@ public class VehiclePlatformTest {
         assertEquals(VehiclePlatform.EX5_EMI, VehiclePlatform.of("antora1000_p145_eu")); // 2.2 OTA ro.build.product
         assertEquals(VehiclePlatform.EX2, VehiclePlatform.of("x_e22_car"));
         assertEquals(VehiclePlatform.EX2, VehiclePlatform.of("x_p22_car"));
+        // Z20 (pure EV): ro.build.product / ro.product.name from the owner's 2026-11-25 diagnostic
+        assertEquals(VehiclePlatform.LYNK_Z20, VehiclePlatform.of("se1000_e335_slave_car"));
+        assertEquals(VehiclePlatform.LYNK_Z20, VehiclePlatform.of("se1000_e335_slave"));
+        assertNull(VehiclePlatform.of("se1000_e3350_car")); // code must stand alone
     }
 
     @Test public void codesMustStandAloneNotInsideOtherNumbers() {
@@ -34,6 +38,7 @@ public class VehiclePlatformTest {
 
     @Test public void labelForSettings() {
         assertEquals("Geely EX5 (e245)", VehiclePlatform.label("antora1000_e245_plus_car"));
+        assertEquals("Lynk & Co Z20 (e335)", VehiclePlatform.label("se1000_e335_slave_car"));
         assertEquals("Not a supported Geely (sdk_gcar_x86_64)", VehiclePlatform.label("sdk_gcar_x86_64"));
     }
 }

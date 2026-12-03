@@ -11,9 +11,11 @@ import java.util.regex.Pattern;
  * Do not use ro.product.model or the APVP config folder name: this EX5 (e245) ships its APVP table as p145_j1.
  */
 enum VehiclePlatform {
-    EX5("Geely EX5"), EX5_EMI("Geely EX5 EM-i"), EX2("Geely EX2"), LYNK_08("Lynk & Co 08");
+    EX5("Geely EX5"), EX5_EMI("Geely EX5 EM-i"), EX2("Geely EX2"), LYNK_08("Lynk & Co 08"),
+    // Lynk & Co Z20 (pure EV, se1000_e335_slave). Same SiEngine VHAL signal ids as the DX11 Lynk 08 but a BEV.
+    LYNK_Z20("Lynk & Co Z20");
 
-    private static final Pattern CODE = Pattern.compile("(?<![a-z0-9])(e245|p145|e22|p22|dx11)(?![a-z0-9])");
+    private static final Pattern CODE = Pattern.compile("(?<![a-z0-9])(e245|p145|e22|p22|dx11|e335)(?![a-z0-9])");
     private static final Pattern DX11_VARIANT = Pattern.compile("(?<![a-z0-9])dx11[-_]a[0-9]+(?![a-z0-9])");
     final String title;
 
@@ -31,6 +33,7 @@ enum VehiclePlatform {
             case "e245": return EX5;
             case "p145": return EX5_EMI;
             case "dx11": return LYNK_08;
+            case "e335": return LYNK_Z20;
             default: return EX2;
         }
     }
