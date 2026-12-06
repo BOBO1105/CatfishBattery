@@ -80,13 +80,32 @@ final class CellsView extends View {
         return band == CellsModel.WAIT ? s.muted2 : band == CellsModel.GOOD ? s.text : s.band(band);
     }
 
+    /** Module tile grid {rows, cols}: keep 3 rows for <=36 cells (EX5 30/29 -> 3x10, 134s 34 -> 3x12), wrap denser packs (60 -> 5x12). */
+    static int[] moduleGrid(int count) {
+        if (count <= 36) return new int[] { 3, Math.max(10, (count + 2) / 3) };
+        int rows = Math.max(3, Math.min(6, (count + 11) / 12));
+        return new int[] { rows, (count + rows - 1) / rows };
+    }
+
+    /** Sensor strip grid {rows, cols}: keep 1 row for <=16 sensors (EX5 12 -> 1x12), wrap denser packs (33 -> 2x17). */
+    static int[] sensorGrid(int count) {
+        if (count <= 16) return new int[] { 1, Math.max(1, count) };
+        int rows = count <= 36 ? 2 : 3;
+        return new int[] { rows, (count + rows - 1) / rows };
+    }
+
     @Override protected void onDraw(Canvas c) {
         if (model == null) return;
         now = SystemClock.uptimeMillis();
         motion.step(now);
         float w = getWidth(), h = getHeight();
-        float tileH = s.px(76), headH = s.px(32), gap = s.px(8), rowGap = s.px(18);
-        float sensorTop = h - tileH;
+        int[] sg = sensorGrid(model.sensors.size());
+        int sRows = sg[0], sCols = sg[1];
+        float headH = s.px(32), gap = s.px(8), rowGap = s.px(18);
+        float tileH = sRows == 1 ? s.px(76) : s.px(56);
+        float sGap = sRows == 1 ? gap : s.px(6);
+        float sensorStripH = sRows * tileH + (sRows - 1) * sGap;
+        float sensorTop = h - sensorStripH;
         float infoTop = sensorTop - gap - headH;
         float modsBottom = infoTop - s.px(12);
 
@@ -124,10 +143,10 @@ final class CellsView extends View {
         small.setColor(s.muted2);
         String note = I18n.t("Collected passively as the vehicle cycles its sensors.");
         c.drawText(note, w - small.measureText(note), base, small);
-        int k = Math.max(1, model.sensors.size()); // as many tiles as the pack has sensors (12 on the EX5 / Galaxy E5)
-        float tw = (w - gap * (k - 1)) / k;
+        float tw = (w - sGap * (sCols - 1)) / sCols;
         for (int i = 0; i < model.sensors.size(); i++) {
-            r.set(i * (tw + gap), sensorTop, i * (tw + gap) + tw, h);
+            float sx = (i % sCols) * (tw + sGap), sy = sensorTop + (i / sCols) * (tileH + sGap);
+            r.set(sx, sy, sx + tw, sy + tileH);
             tile(c, model.sensors.get(i), r, true);
         }
         if (motion.moving() || motion.hovering()) postInvalidateOnAnimation();
@@ -136,7 +155,7 @@ final class CellsView extends View {
     private void drawModule(Canvas c, CellsModel.Module m, float x, float y, float w, float h) {
         r.set(x, y, x + w, y + h);
         box(c, r, s.px(20), s.bgDeep, s.line, 1, false);
-        float padX = s.px(18), padY = s.px(16), gap = s.px(8);
+        float padX = s.px(18), padY = s.px(16);
         head.setTextSize(s.px(28));
         head.setColor(s.text);
         float base = y + padY + s.px(26);
@@ -146,8 +165,10 @@ final class CellsView extends View {
         float hx = x + padX + head.measureText(m.name) + s.px(18);
         c.drawText(TextUtils.ellipsize(m.head, small, x + w - padX - hx, TextUtils.TruncateAt.END).toString(), hx, base, small);
         float gy = base + s.px(8) + s.px(10), gw = w - 2 * padX, gh = y + h - padY - gy;
-        int cols = Math.max(10, (m.tiles.size() + 2) / 3); // 30 / 29 cells: 10 x 3; 34: 12 x 3
-        float tw = (gw - gap * (cols - 1)) / cols, th = (gh - gap * 2) / 3;
+        int[] mg = moduleGrid(m.tiles.size());
+        int rows = mg[0], cols = mg[1];
+        float gap = rows >= 5 ? s.px(6) : s.px(8);
+        float tw = (gw - gap * (cols - 1)) / cols, th = (gh - gap * (rows - 1)) / rows;
         for (int pass = 0; pass < 2; pass++) { // raised tiles last, so they sit over their neighbours
             for (int i = 0; i < m.tiles.size(); i++) {
                 CellsModel.Tile t = m.tiles.get(i);
@@ -205,11 +226,16 @@ final class CellsView extends View {
         } else {
             box(c, b, s.px(12), bg, border, 1, band == CellsModel.WAIT);
         }
-        float padX = s.px(10), inner = b.width() - 2 * padX;
+        float padX = Math.min(s.px(10), b.width() * 0.12f), inner = Math.max(0, b.width() - 2 * padX);
         float valueSize = Math.min(s.px(28), b.height() * 0.4f), labelSize = Math.min(s.px(18), b.height() * 0.26f);
         label.setTextSize(labelSize);
         label.setColor(s.muted2);
         value.setTextSize(valueSize);
+        float measured = value.measureText(t.text);
+        if (measured > inner && inner > 0) {
+            valueSize *= inner / measured;
+            value.setTextSize(valueSize);
+        }
         value.setColor(sensor ? valueColor(band) : motion.color(t.cell - 1)); // cells blend toward the new band colour
         float block = labelSize + s.px(4) + valueSize;
         float top = b.centerY() - block / 2;

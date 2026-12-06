@@ -38,7 +38,7 @@ public class PackAdaptsTest {
     }
 
     @Test public void theCellsViewShowsAsManySensorsAsThePackHas() throws Exception {
-        for (int n : new int[] {8, 12, 16}) {
+        for (int n : new int[] {8, 12, 16, 33}) {
             JSONObject data = new JSONObject("{\"streamConnected\":true,\"expectedCellCount\":116,\"expectedCellTempCount\":" + n
                     + ",\"cellTemps\":[{\"sensor\":" + n + ",\"tempC\":20}],\"cells\":[]}");
             CellsModel m = CellsModel.from(data);
@@ -48,5 +48,6 @@ public class PackAdaptsTest {
         }
         assertTrue(new SchematicData(new JSONObject("{\"streamConnected\":true,\"expectedCellTempCount\":12}")).namedSensors);
         assertFalse(new SchematicData(new JSONObject("{\"streamConnected\":true,\"expectedCellTempCount\":8}")).namedSensors);
+        assertFalse(new SchematicData(new JSONObject("{\"streamConnected\":true,\"expectedCellTempCount\":33}")).namedSensors);
     }
 }

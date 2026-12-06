@@ -299,9 +299,12 @@ public final class VehicleBatteryReader {
                 CarSignals.Value electric = dx11Reading(RANGE_KM, 0, 1500, evccMode);
                 range = electric.known() ? electric.v : null;
                 rangeSource = electric.source;
-            } else if (VehicleProfile.rangeRemainingIsCombined()) {
-                // RANGE_REMAINING is electric + fuel here: the electric range, EVCC first, then the VHAL cache
+            } else if (VehicleProfile.prefersElectricEnduranceRange()) {
+                // On hybrids RANGE_REMAINING includes fuel; on E371-A2 RANGE_REMAINING reported ERROR while EV endurance was healthy.
                 EvccApiChannel.Reading evRange = evccMode ? EvccApiChannel.reading(EV_RANGE_KM, 0, 1500) : null;
+                if (evRange == null && evccMode && !VehicleProfile.rangeRemainingIsCombined()) {
+                    evRange = EvccApiChannel.reading(RANGE_KM, 0, 1500);
+                }
                 range = evRange != null ? Double.valueOf(evRange.value) : nativeRangeKm();
                 rangeSource = evRange != null ? evRange.displaySource() : nativeRangeSource();
             } else {
@@ -323,7 +326,7 @@ public final class VehicleBatteryReader {
             long snapCellAt = !evccCells.isEmpty() ? EvccApiChannel.lastCellUpdateAtMs() : lastCellUpdateAtMs;
             List<CellTemp> evccTemps = evccMode ? EvccApiChannel.cellTemps() : Collections.emptyList();
             List<CellTemp> snapTemps = !evccTemps.isEmpty() ? evccTemps : cellTempSnapshot();
-            int reportedRangeStatus = dx11 == null && !VehicleProfile.rangeRemainingIsCombined() ? rangeStatus : range == null ? -1 : 0;
+            int reportedRangeStatus = dx11 == null && !VehicleProfile.prefersElectricEnduranceRange() ? rangeStatus : range == null ? -1 : 0;
             Snapshot result = new Snapshot(true, soc, source, range, reportedRangeStatus, rangeSource, leftWh, leftFrom,
                     readScalar(floats, integers, BATTERY_TEMP, -40d, 120d), battVoltage, battCurrent,
                     powerKw(battVoltage, battCurrent), cellMax, cellMin, snapCells, analyzing,
@@ -351,6 +354,8 @@ public final class VehicleBatteryReader {
             } else if (VehicleProfile.readsE245HybridTelemetry()) {
                 result.hybridJson = e245HybridJson(floats, integers);
                 result.telemetrySources = VehicleProfile.readsCapiHybridTelemetry() ? capiHybridSources() : nativeCanSources();
+            } else if (VehicleProfile.uses800vPackSignals()) {
+                result.telemetrySources = e371Sources();
             }
             return result;
         } catch (Exception e) {
@@ -510,9 +515,20 @@ public final class VehicleBatteryReader {
     }
 
     private static boolean isTrackedScalar(int propertyId) {
+        if (VehicleProfile.uses800vPackSignals()
+                && (propertyId == CarSignals.E371_EV_BATTERY_PERCENTAGE || propertyId == CarSignals.E371_EV_RANGE_KM)) {
+            return true;
+        }
         return propertyId == SOC_PERCENT || propertyId == SOC_DISPLAY || propertyId == SOC_APVP ||
                 propertyId == RANGE_KM || propertyId == ENERGY_WH || propertyId == BATTERY_TEMP ||
                 propertyId == CELL_MAX_V || propertyId == CELL_MIN_V || isApvpScalar(propertyId);
+    }
+
+    private static int nativeVhalId(int id) {
+        if (!VehicleProfile.uses800vPackSignals()) return id;
+        if (id == SOC_PERCENT) return CarSignals.E371_EV_BATTERY_PERCENTAGE;
+        if (id == EV_RANGE_KM) return CarSignals.E371_EV_RANGE_KM;
+        return id;
     }
 
     /** Scalars that arrive on the APVP subscription (dropped together when it disconnects). */
@@ -551,6 +567,8 @@ public final class VehicleBatteryReader {
                         : dx11Number(Lynk08Vhal.CHARGE_TARGET_SOC, 1, 100, evccMode);
                 if (value == null && !VehicleProfile.usesApvpChargeTargetFeedback())
                     value = dx11Number(ApvpBatteryStream.DX11_CHARGE_TARGET_FB, 1, 100, evccMode);
+            } else if (FLOW_IDS[i] == 291504192 && VehicleProfile.usesApvpChargeTargetFeedback()) {
+                value = readApvpScalar(ApvpBatteryStream.DX11_CHARGE_TARGET_FB, 1, 100);
             } else {
                 value = readApvpScalar(FLOW_IDS[i], -1e9, 1e9);
             }
@@ -573,8 +591,8 @@ public final class VehicleBatteryReader {
                     .append(",\"whlMotV\":").append(Snapshot.number(whlV))
                     .append(",\"whlMotA\":").append(Snapshot.number(whlA))
                     .append(",\"whlMotW\":").append(Snapshot.number(whlW));
-        } else if (VehicleProfile.readsE245HybridTelemetry()) {
-            // the traction motor (IEM WhlMotSys); IsgUDc / IsgIDc is the generator on this hybrid
+        } else if (VehicleProfile.readsE245HybridTelemetry() || VehicleProfile.usesWhlMotSingleMotor()) {
+            // Traction motor (IEM WhlMotSys: P3 on hybrids, sole motor on 800 V pure EVs).
             Double whlV = readApvpScalar(ApvpBatteryStream.WHL_MOT_V, 0, 1000);
             Double whlA = readApvpScalar(ApvpBatteryStream.WHL_MOT_A, -1000, 1000);
             Double whlW = whlV != null && whlA != null ? Double.valueOf(whlV * whlA) : null;
@@ -600,7 +618,9 @@ public final class VehicleBatteryReader {
         long now = System.currentTimeMillis();
         for (int i = 0; i < AGE_IDS.length; i++) {
             int ageId = AGE_IDS[i] == CABIN_THERM_W ? cabinThermalKey()
-                    : AGE_IDS[i] == BATT_THERM_W ? batteryThermalKey() : AGE_IDS[i];
+                    : AGE_IDS[i] == BATT_THERM_W ? batteryThermalKey()
+                    : AGE_IDS[i] == ISG_CURRENT_A && VehicleProfile.usesWhlMotSingleMotor() ? ApvpBatteryStream.WHL_MOT_A
+                    : AGE_IDS[i];
             Long at = null;
             if (evccMode) {
                 EvccApiChannel.Reading r = EvccApiChannel.reading(ageId, -1e9, 1e9);
@@ -643,6 +663,18 @@ public final class VehicleBatteryReader {
     }
 
     private synchronized void acceptCellTempArray(int[] raw) {
+        if (VehicleProfile.uses32960CellTelemetry()) {
+            DecodedCellTemps decoded = decodeCellTemps32960(raw);
+            if (decoded.sensorCount > 0) VehicleProfile.observeSensorCount(decoded.sensorCount);
+            for (CellTemp t : decoded.temps) {
+                Integer previous = cellTemps.put(t.sensor, t.tempC);
+                VehicleProfile.observeSensorNumber(t.sensor);
+                if (previous == null)
+                    Log.i(TAG, "Cell temperature sensor " + t.sensor + " = " + t.tempC + " C (32960), total " +
+                            cellTemps.size() + "/" + VehicleProfile.sensorCount());
+            }
+            return;
+        }
         int[] decoded = decodeCellTemp(raw);
         if (decoded == null) return;
         Integer previous = cellTemps.put(decoded[0], decoded[1]);
@@ -658,11 +690,51 @@ public final class VehicleBatteryReader {
      * air, so no pack min/max bound applies; cellTempPair already limits it to -40..120.
      */
     private synchronized void acceptPlainCellTemp(int sensor, int tempC) {
+        if (VehicleProfile.uses32960CellTelemetry()) return; // legacy plain signals carry shifted frame fields on E371-A2
         Integer previous = cellTemps.put(sensor, tempC);
         VehicleProfile.observeSensorNumber(sensor);
         if (previous == null)
             Log.i(TAG, "Cell temperature sensor " + sensor + " = " + tempC + " C (plain signals), total " +
                     cellTemps.size() + "/" + VehicleProfile.sensorCount());
+    }
+
+    static final class DecodedCellTemps {
+        final List<CellTemp> temps = new ArrayList<>();
+        /** From frame 0, else frames - 3 of any valid 32960 record; 0 when unknown. */
+        int sensorCount;
+    }
+
+    /**
+     * PA_HvBattCellTInfo32960_Res: 8-byte GB/T 32960 records
+     * {marker(255|1), packNr>=1, frame, frames, numHi, numLo, tempHi, tempLo}, tempC = rawTemp - 40.
+     * Diagnostic export 2026-12-06 (E371-A2, HvBattCellTNr=33): [255, 1, 12, 36, 0, 10, 0, 60] -> S10 = 20 C,
+     * [255, 1, 11, 36, 0, 9, 0, 62] -> S9 = 22 C (3 header frames, sensor = frame - 2, sensors = frames - 3 = 33).
+     */
+    static DecodedCellTemps decodeCellTemps32960(int[] raw) {
+        DecodedCellTemps out = new DecodedCellTemps();
+        if (raw == null || raw.length < 8) return out;
+        LinkedHashMap<Integer, CellTemp> bySensor = new LinkedHashMap<>();
+        for (int i = 0; i + 7 < raw.length; i += 8) {
+            int marker = byteValue(raw[i]), packNr = byteValue(raw[i + 1]);
+            int frame = byteValue(raw[i + 2]), frames = byteValue(raw[i + 3]);
+            int numHi = byteValue(raw[i + 4]), numLo = byteValue(raw[i + 5]);
+            int tempHi = byteValue(raw[i + 6]), tempLo = byteValue(raw[i + 7]);
+            if ((marker != 255 && marker != 1) || packNr < 1 || frame < 0 || frames < 4 || frame >= frames) continue;
+            if (numHi < 0 || numLo < 0 || tempHi < 0 || tempLo < 0) continue;
+            int sensors = frames - 3;
+            if (sensors < 1 || sensors > VehicleProfile.MAX_SENSORS) continue;
+            int sensor = (numHi << 8) | numLo;
+            if (frame == 0) {
+                if (sensor == sensors) out.sensorCount = sensors;
+                continue;
+            }
+            if (out.sensorCount == 0) out.sensorCount = sensors;
+            if (frame < 3 || sensor != frame - 2 || sensor > sensors) continue;
+            int tempC = ((tempHi << 8) | tempLo) - 40;
+            if (tempC >= -40 && tempC <= 120) bySensor.put(sensor, new CellTemp(sensor, tempC));
+        }
+        out.temps.addAll(bySensor.values());
+        return out;
     }
 
     /** PA_HvBattCellTinfo_Res data[6] = valid, temp+40, sensor 1..HvBattCellTNr, 0, 0, 0; returns {sensor, degC} or null. */
@@ -686,7 +758,9 @@ public final class VehicleBatteryReader {
 
     private synchronized void acceptCellArray(int[] raw) {
         if (!VehicleProfile.usesE245Protocols()) return;
-        DecodedCells struct = decodeCells(raw);
+        DecodedCells struct = VehicleProfile.uses32960CellTelemetry()
+                ? (raw != null && raw.length == 32 ? decodeCells32960(raw) : decodeCells4Header(raw))
+                : decodeCells(raw);
         if (struct.cellCount > 0) VehicleProfile.observeCells(struct.cellCount);
         List<CellSample> decoded = struct.cells;
         cellPayloadCount++;
@@ -764,6 +838,76 @@ public final class VehicleBatteryReader {
         return best;
     }
 
+    /**
+     * 4-header variant of PA_HvBattCellUIInfo_Res (E371-A2 diagnostic export 2026-12-06):
+     * 6-byte records {valid=1, frame, frames, number, high, low}, mV = ((high << 8) | low) >>> 3,
+     * with frames = 244 and number = frame - 3 (cells = frames - 4 = 240; 240 x 3.274 V = 785.76 V).
+     * Kept separate from {@link #decodeCells(int[])} so E245 3-header decoding stays untouched.
+     */
+    static DecodedCells decodeCells4Header(int[] raw) {
+        DecodedCells best = new DecodedCells();
+        if (raw == null || raw.length < 6) return best;
+        int lastOffset = Math.min(5, raw.length - 6);
+        for (int offset = 0; offset <= lastOffset; offset++) {
+            DecodedCells candidate = new DecodedCells();
+            LinkedHashMap<Integer, CellSample> byCell = new LinkedHashMap<>();
+            int records = 0;
+            for (int i = offset; i + 5 < raw.length; i += 6) {
+                int valid = byteValue(raw[i]), frame = byteValue(raw[i + 1]), frames = byteValue(raw[i + 2]);
+                int number = byteValue(raw[i + 3]), high = byteValue(raw[i + 4]), low = byteValue(raw[i + 5]);
+                if (valid != 1 || frame < 0 || frames < 5 || number < 0 || high < 0 || low < 0 || frame >= frames) continue;
+                int cells = frames - 4;
+                if (cells > VehicleProfile.MAX_CELLS) continue;
+                records++;
+                int packed = (high << 8) | low, millivolts = packed >>> 3;
+                if (frame == 0) {
+                    if (number == cells) candidate.cellCount = cells;
+                    continue;
+                }
+                if (candidate.cellCount == 0) candidate.cellCount = cells;
+                if (frame < 4 || number != frame - 3 || number > cells) continue;
+                if (millivolts >= 2000 && millivolts <= 5000)
+                    byCell.put(number, new CellSample(number, frames, frame, millivolts, packed & 7));
+            }
+            candidate.cells.addAll(byCell.values());
+            if (records > 0 && (candidate.cells.size() > best.cells.size() || best.cellCount == 0)) best = candidate;
+        }
+        return best;
+    }
+
+    /**
+     * PA_HvBattCellUIInfo32960_Res (E371-A2 diagnostic export 2026-12-06):
+     * 8-byte GB/T 32960 records {marker(255|1), packNr>=1, frame, frames, numHi, numLo, mvHi, mvLo},
+     * with frames = 244 and number = frame - 3 (cells = frames - 4 = 240); skips zero-padded slots and deduplicates.
+     */
+    static DecodedCells decodeCells32960(int[] raw) {
+        DecodedCells out = new DecodedCells();
+        if (raw == null || raw.length < 8) return out;
+        LinkedHashMap<Integer, CellSample> byCell = new LinkedHashMap<>();
+        for (int i = 0; i + 7 < raw.length; i += 8) {
+            int marker = byteValue(raw[i]), packNr = byteValue(raw[i + 1]);
+            int frame = byteValue(raw[i + 2]), frames = byteValue(raw[i + 3]);
+            int numHi = byteValue(raw[i + 4]), numLo = byteValue(raw[i + 5]);
+            int mvHi = byteValue(raw[i + 6]), mvLo = byteValue(raw[i + 7]);
+            if ((marker != 255 && marker != 1) || packNr < 1 || frame < 0 || frames < 5 || frame >= frames) continue;
+            if (numHi < 0 || numLo < 0 || mvHi < 0 || mvLo < 0) continue;
+            int cells = frames - 4;
+            if (cells > VehicleProfile.MAX_CELLS) continue;
+            int number = (numHi << 8) | numLo;
+            if (frame == 0) {
+                if (number == cells) out.cellCount = cells;
+                continue;
+            }
+            if (out.cellCount == 0) out.cellCount = cells;
+            if (frame < 4 || number != frame - 3 || number > cells) continue;
+            int millivolts = (mvHi << 8) | mvLo;
+            if (millivolts >= 2000 && millivolts <= 5000)
+                byCell.put(number, new CellSample(number, frames, frame, millivolts, 0));
+        }
+        out.cells.addAll(byCell.values());
+        return out;
+    }
+
     private static int byteValue(int value) { return value >= -128 && value <= 255 ? value & 0xff : -1; }
 
     static Double value(Map<Integer, ?> values, int id, double low, double high) {
@@ -795,11 +939,13 @@ public final class VehicleBatteryReader {
 
     private synchronized Double reading(Map<Integer, ?> floats, Map<Integer, ?> integers, int id,
                                         double low, double high) {
-        Double found = value(observedScalars, id, low, high);
+        int resolvedId = nativeVhalId(id);
+        Double found = value(observedScalars, resolvedId, low, high);
+        if (found == null && resolvedId != id) found = value(observedScalars, id, low, high);
         if (VehicleProfile.readsCapiHybridTelemetry())
             return found != null ? found : NativeCanFallback.scalar(id, low, high); // never reuse E245 vendor VHAL IDs
-        if (found == null) found = value(floats, id, low, high);
-        if (found == null) found = value(integers, id, low, high);
+        if (found == null) found = value(floats, resolvedId, low, high);
+        if (found == null) found = value(integers, resolvedId, low, high);
         return found != null ? found : NativeCanFallback.scalar(id, low, high);
     }
 
@@ -1020,8 +1166,10 @@ public final class VehicleBatteryReader {
     synchronized String nativeScalarSource(int key, double low, double high) {
         if (VehicleProfile.usesEvccOnlySignals()) return "";
         if (apvpValue(key, low, high) != null) return "APVP";
-        if (!isApvpScalar(key) && (value(observedScalars, key, low, high) != null
-                || value(VhalStream.floats(), key, low, high) != null || value(VhalStream.ints(), key, low, high) != null)
+        int resolvedKey = nativeVhalId(key);
+        if (!isApvpScalar(key) && (value(observedScalars, resolvedKey, low, high) != null
+                || value(VhalStream.floats(), resolvedKey, low, high) != null
+                || value(VhalStream.ints(), resolvedKey, low, high) != null)
                 && !VehicleProfile.readsCapiHybridTelemetry()) return "VHAL";
         NativeCanSignals.Reading can = NativeCanFallback.reading(key, low, high);
         return can == null ? "" : can.source;
@@ -1135,11 +1283,73 @@ public final class VehicleBatteryReader {
         }
     }
 
+    /** Actual property provenance for 800 V E371-A2 telemetry so DataSheet never shows legacy E245 signal names. */
+    private String e371Sources() throws org.json.JSONException {
+        org.json.JSONObject out = new org.json.JSONObject();
+        EvccApiChannel.Reading evSocCar = EvccApiChannel.useEvcc()
+                ? EvccApiChannel.reading(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100) : null;
+        if (evSocCar != null) out.put("socCar", evSocCar.displaySource());
+        else if (value(VhalStream.floats(), CarSignals.E371_EV_BATTERY_PERCENTAGE, 0, 100) != null)
+            out.put("socCar", "VHAL TYPE_EV_BATTERY_PERCENTAGE");
+        e371Source(out, "hvBattCap", HV_BATT_CAP, 0, 1000000, "APVP HvBattCap");
+        e371Source(out, "battVoltageV", BATT_VOLTAGE_V, 0, 1000, "APVP HvBattUDc800");
+        e371Source(out, "battCurrentA", BATT_CURRENT_A, -1000, 1000, "APVP HvBattDCDispCurrNew");
+        e371Source(out, "cellMaxV", ApvpBatteryStream.CELL_U_MAX, 2, 5, "APVP CellUMax");
+        e371Source(out, "cellMinV", ApvpBatteryStream.CELL_U_MIN, 2, 5, "APVP CellUMin");
+        e371Source(out, "sensors", ApvpBatteryStream.SENSOR_COUNT, 1, VehicleProfile.MAX_SENSORS, "APVP HvBattCellTNr");
+        e371Source(out, "battTempMaxC", HV_TEMP_MAX_C, -40, 120, "APVP HvBattTMax");
+        e371Source(out, "battTempMinC", HV_TEMP_MIN_C, -40, 120, "APVP HvBattTMin");
+        e371Source(out, "battTempAvgC", HV_TEMP_AVG_C, -40, 120, "APVP HvBattTAvg");
+        e371Source(out, "sohPct", EvccApiChannel.CAN_SOH_PCT, 0.1, 100, "");
+        e371Source(out, "roomWh", EvccApiChannel.CAN_ROOM_WH, 0, 163800, "");
+        e371Source(out, "bms", EvccApiChannel.CAN_ENERGY_LEFT, 0, 163800, "");
+        e371Source(out, "socWindow", EvccApiChannel.CAN_SOC_MIN, 0, 20, "");
+        e371Source(out, "lvBatteryV", LV_BATTERY_V, 6, 20, "APVP VehBattUSysU");
+        e371Source(out, "socRaw", SOC_RAW, 0, 100, "APVP BattSocRaw");
+        e371Source(out, "dcdcHiA", DCDC_HI_A, 0, 50, "APVP IDcDcActHiSide");
+        e371Source(out, "dcdcLoA", DCDC_LO_A, 0, 300, "APVP IDcDcActLoSideIDcDcActLoSide");
+        e371Source(out, "dcdcW", DCDC_W, 0, 10000, "APVP HvConvPwrAct");
+        e371Source(out, "dcdcOn", DCDC_ACTIVE, 0, 255, "APVP DcDcActvd");
+        e371Source(out, "dcChargeState", DC_CHARGE_STATE, 0, 255, "APVP DCChrgSt");
+        e371Source(out, "dcChargeKw", DC_CHARGE_KW, 0, 400, "APVP DCChaPwrAct");
+        e371Source(out, "whlMotV", ApvpBatteryStream.WHL_MOT_V, 0, 1000, "APVP WhlMotSysUDc900");
+        e371Source(out, "whlMotA", ApvpBatteryStream.WHL_MOT_A, -1000, 1000, "APVP WhlMotSysIDc900");
+        e371Source(out, "climatePowerW", CapiHybridSignals.CLIMATE_POWER_W, 0, 2046, "");
+        e371Source(out, "batteryClimatePowerW", CapiHybridSignals.BATTERY_CLIMATE_POWER_W, 0, 204600, "");
+        for (int i = 0; i < FLOW_IDS.length; i++) {
+            if (FLOW_IDS[i] == 291504192) {
+                e371Source(out, FLOW_KEYS[i], ApvpBatteryStream.DX11_CHARGE_TARGET_FB, 1, 100, "APVP BookChrgnTarValFb");
+            } else if (FLOW_IDS[i] == 306185663) {
+                e371Source(out, FLOW_KEYS[i], 306185663, 1, VehicleProfile.MAX_CELLS, "");
+            } else {
+                e371Source(out, FLOW_KEYS[i], FLOW_IDS[i], -1e9, 1e9, "APVP");
+            }
+        }
+        if (!EvccApiChannel.cells().isEmpty() || VehicleProfile.seenCells() > 0)
+            out.put("seenCells", "APVP PA_HvBattCellUIInfo_Res");
+        return out.toString();
+    }
+
+    private void e371Source(org.json.JSONObject out, String field, int key, double low, double high, String apvpLabel)
+            throws org.json.JSONException {
+        EvccApiChannel.Reading ev = EvccApiChannel.reading(key, low, high);
+        if (ev != null) out.put(field, ev.displaySource());
+        else if (!apvpLabel.isEmpty() && apvpValue(key, low, high) != null) out.put(field, apvpLabel);
+    }
+
     synchronized Double nativeRangeKm() {
         if (VehicleProfile.usesEvccOnlySignals()) return null;
         if (VehicleProfile.readsCapiHybridTelemetry()) {
             Double ap = apvpValue(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 0, 1500);
             return ap != null ? ap : NativeCanFallback.scalar(EV_RANGE_KM, 0, 1500);
+        }
+        if (VehicleProfile.uses800vPackSignals()) {
+            Double ev = reading(VhalStream.floats(), VhalStream.ints(), EV_RANGE_KM, 0d, 1500d);
+            if (ev != null) return ev;
+            Double ap = apvpValue(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 0, 1500);
+            if (ap != null) return ap;
+            Double v = reading(VhalStream.floats(), VhalStream.ints(), RANGE_KM, 0d, 1500d);
+            return v != null ? v : probedRangeKm;
         }
         if (VehicleProfile.rangeRemainingIsCombined()) return reading(VhalStream.floats(), VhalStream.ints(), EV_RANGE_KM, 0d, 1500d);
         if (dx11 != null) return dx11Number(RANGE_KM, 0, 1500, false);
@@ -1153,6 +1363,14 @@ public final class VehicleBatteryReader {
         if (can != null && apvpValue(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 0, 1500) == null) return can.source;
         if (VehicleProfile.readsCapiHybridTelemetry()) return nativeRangeKm() != null
                 ? "APVP DstEstimdToEmptyForDrvgElecIndcdDstToEmpty" : "";
+        if (VehicleProfile.uses800vPackSignals()) {
+            if (reading(VhalStream.floats(), VhalStream.ints(), EV_RANGE_KM, 0d, 1500d) != null)
+                return "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_EV";
+            if (apvpValue(ApvpBatteryStream.DX11_ELECTRIC_RANGE, 0, 1500) != null)
+                return "APVP DstEstimdToEmptyForDrvgElecPredTyp2";
+            Double v = reading(VhalStream.floats(), VhalStream.ints(), RANGE_KM, 0d, 1500d);
+            return v != null ? "VHAL RANGE_REMAINING" : probedRangeKm != null ? "CarPropertyManager RANGE_REMAINING" : "";
+        }
         if (VehicleProfile.rangeRemainingIsCombined())
             return reading(VhalStream.floats(), VhalStream.ints(), EV_RANGE_KM, 0d, 1500d) != null ? "VHAL SENSOR_TYPE_ENDURANCE_MILEAGE_EV" : "";
         if (dx11 != null) return dx11Reading(RANGE_KM, 0, 1500, false).source;

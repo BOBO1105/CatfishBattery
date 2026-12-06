@@ -141,7 +141,7 @@ public class ApvpSignalConfigTest {
         assertArrayEquals(new int[]{12, 20}, temps.get(5));
         assertArrayEquals(new int[]{1, 24}, temps.get(6));
         assertTrue(scalars.isEmpty());
-        assertNull(ApvpBatteryStream.cellTempPair(new double[]{25, 20})); // HvBattCellTNr may exceed 12, not 24
+        assertNull(ApvpBatteryStream.cellTempPair(new double[]{VehicleProfile.MAX_SENSORS + 1, 20})); // HvBattCellTNr may exceed 12, not MAX_SENSORS
         assertNull(ApvpBatteryStream.cellTempPair(new double[]{2.5, 20}));
     }
 

@@ -56,6 +56,22 @@ final class CarSignals {
     static final int GEAR_SELECTION = 0x11400400, CURRENT_GEAR = 0x11400401, GEAR_PARK = 4;
     static final int PERF_ODOMETER = 0x11600204, PERF_VEHICLE_SPEED = 0x11600207, EV_BATTERY_LEVEL = 0x11600309;
     static final int TYPE_CHARGING_ENDURANCE_MILEAGE = 0x2160730F; // E245 vendor: the full-charge range, as TarSoc1
+    // E371-A2 (Lynk & Co 10 EV) verified VHAL vendor ids (non-overlapping with E245; diagnostic export 2026-12-06).
+    static final int E371_EV_RANGE_KM = 0x21607268;
+    static final int E371_EV_BATTERY_PERCENTAGE = 0x2160728B;
+    static final int E371_CHARGING_ENDURANCE_MILEAGE = 0x2160728C;
+
+    static int nativeEvBatteryPctId() {
+        return VehicleProfile.uses800vPackSignals() ? E371_EV_BATTERY_PERCENTAGE : TYPE_EV_BATTERY_PERCENTAGE;
+    }
+
+    static int nativeChargingEnduranceId() {
+        return VehicleProfile.uses800vPackSignals() ? E371_CHARGING_ENDURANCE_MILEAGE : TYPE_CHARGING_ENDURANCE_MILEAGE;
+    }
+
+    static int nativeEvRangeId() {
+        return VehicleProfile.uses800vPackSignals() ? E371_EV_RANGE_KM : VehicleBatteryReader.EV_RANGE_KM;
+    }
 
     private static final Map<Q, List<Source>> CHAIN = new EnumMap<>(Q.class);
     /** CURRENT_GEAR and GEAR_SELECTION through CarPropertyManager, set by BatteryDataHub (needs a Context). */
@@ -71,8 +87,9 @@ final class CarSignals {
         put(Q.SOC_DISPLAY,
                 new Source("HvBattSoc in the BMS window (CAN 0x293)", () -> VehicleProfile.displaySoc(value(Q.SOC_BMS))),
                 new Source("APVP DispHvBattLvlOfChrg", () -> VehicleProfile.readsCapiHybridTelemetry()
+                        || VehicleProfile.uses800vPackSignals()
                         ? apvp(ApvpBatteryStream.DX11_DISPLAY_SOC, 0, 100) : Double.NaN),
-                new Source("VHAL TYPE_EV_BATTERY_PERCENTAGE", () -> vhalFloat(TYPE_EV_BATTERY_PERCENTAGE, 1)),
+                new Source("VHAL TYPE_EV_BATTERY_PERCENTAGE", () -> vhalFloat(nativeEvBatteryPctId(), 1)),
                 new Source("VHAL DispHvBattLvlOfChrg", () -> vhalFloat(DISP_HV_BATT_LVL, 1)));
         put(Q.ENERGY_LEFT,
                 new Source("CAN 0x286 HvBattEgyAvlDcha1", () -> {
@@ -95,7 +112,8 @@ final class CarSignals {
                 new Source("CarPropertyManager GEAR_SELECTION", () -> carInt(carGear)),
                 new Source("VHAL GEAR_SELECTION", () -> vhalInt(GEAR_SELECTION)));
         put(Q.SPEED,
-                new Source("VHAL PERF_VEHICLE_SPEED (m/s)", () -> Math.abs(vhalFloat(PERF_VEHICLE_SPEED, 3.6))),
+                new Source("VHAL PERF_VEHICLE_SPEED", () -> Math.abs(vhalFloat(PERF_VEHICLE_SPEED,
+                        VehicleProfile.perfVehicleSpeedIsKmh() ? 1.0 : 3.6))),
                 new Source("APVP VehSpdLgtA (m/s)", () -> Math.abs(apvp(ApvpBatteryStream.SPEED_MS, -100, 100) * 3.6)));
         // 0.1 km first (owner, 2026-12-01: a 3-5 km trip measured in whole km was off by up to a third); the car's 1 km
         // values (VHAL, CAN 0x160) only when the CAN frames carrying it are not forwarded in this car state
@@ -107,7 +125,7 @@ final class CarSignals {
         put(Q.RANGE_MODE, new Source("APVP ShowTypOfDTESet", () -> apvp(ApvpBatteryStream.RANGE_MODE, 1, 2)));
         put(Q.FULL_RANGE,
                 new Source("APVP DstEstimdToEmptyForTarSoc1", () -> apvp(ApvpBatteryStream.FULL_RANGE, 1, 2000)),
-                new Source("VHAL TYPE_CHARGING_ENDURANCE_MILEAGE", () -> positive(vhalFloat(TYPE_CHARGING_ENDURANCE_MILEAGE, 1))));
+                new Source("VHAL TYPE_CHARGING_ENDURANCE_MILEAGE", () -> positive(vhalFloat(nativeChargingEnduranceId(), 1))));
     }
 
     private CarSignals() { }
@@ -296,8 +314,9 @@ final class CarSignals {
                 return Value.NONE;
             }
             case SPEED: {
-                EvccApiChannel.Reading s = EvccApiChannel.reading(PERF_VEHICLE_SPEED, -100, 100);
-                if (s != null) return new Value(Math.abs(s.value * 3.6), s.displaySource());
+                boolean kmh = VehicleProfile.perfVehicleSpeedIsKmh();
+                EvccApiChannel.Reading s = EvccApiChannel.reading(PERF_VEHICLE_SPEED, kmh ? -50 : -100, kmh ? 350 : 100);
+                if (s != null) return new Value(Math.abs(kmh ? s.value : s.value * 3.6), s.displaySource());
                 s = EvccApiChannel.reading(ApvpBatteryStream.SPEED_MS, -100, 100);
                 return s != null ? new Value(Math.abs(s.value * 3.6), s.displaySource()) : Value.NONE;
             }

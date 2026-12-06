@@ -171,8 +171,9 @@ final class DataSheet {
                     nmc ? "Cells × capacity × 3.65 V (NMC: a cell was seen above 3.75 V)" : "Cells × capacity × 3.2 V (LFP; no cell above 3.75 V seen)",
                     nmc ? "串数 × 容量 × 3.65 V（三元锂：曾出现高于 3.75 V 的单体）" : "串数 × 容量 × 3.2 V（磷酸铁锂：未出现高于 3.75 V 的单体）");
         }
-        row("Pack voltage", "电池包电压", f(volts, 1, " V"), source("battVoltageV", "HvBattUDc"), "Measured", "实测");
-        row("Pack current", "电池包电流", f(amps, 1, " A"), source("battCurrentA", "HvBattIDc1"), VehicleProfile.hasVerifiedCurrentDirection() ? "Positive = out of the pack" : "Signed current as reported", VehicleProfile.hasVerifiedCurrentDirection() ? "正值为放电" : "保留车机上报的电流正负号");
+        boolean pack800v = VehicleProfile.uses800vPackSignals();
+        row("Pack voltage", "电池包电压", f(volts, 1, " V"), source("battVoltageV", pack800v ? "HvBattUDc800" : "HvBattUDc"), "Measured", "实测");
+        row("Pack current", "电池包电流", f(amps, 1, " A"), source("battCurrentA", pack800v ? "HvBattDCDispCurrNew" : "HvBattIDc1"), VehicleProfile.hasVerifiedCurrentDirection() ? "Positive = out of the pack" : "Signed current as reported", VehicleProfile.hasVerifiedCurrentDirection() ? "正值为放电" : "保留车机上报的电流正负号");
         row("Pack power", "电池包功率", f(volts * amps / 1000, 2, " kW"), "", "Voltage × current", "电压 × 电流");
         double hi = n(d, "cellMaxV"), lo = n(d, "cellMinV");
         row("Highest cell", "最高单体", f(hi * 1000, 0, " mV"), source("cellMaxV", "CellUMax"), "BMS's own maximum", "BMS 上报的最高单体电压");
@@ -215,7 +216,7 @@ final class DataSheet {
                     src(sig, "ENERGY_LEFT"), "The BMS's energy still available; else window × SOC (≈)",
                     "BMS 计算的当前可放出电量；读不到时用 可用总电量 × SOC 估算（≈）");
             row("Room to full", "可充入电量", f(n(bms, "roomWh") / 1000, 2, " kWh"), source("roomWh", "CAN 0x298 HvBattEgyAvlChrg1"), "Energy the pack can still take", "还能充进去的电量");
-            row("Usable energy", "可用总电量", f(usable / 1000, 2, " kWh"), detailed ? src(sig, "USABLE") : "CAN 0x286 + 0x298", "Energy left + room to full: the BMS's whole window today, with ageing and temperature",
+            row("Usable energy", "可用总电量", f(usable / 1000, 2, " kWh"), (detailed || !VehicleProfile.usesE245CanLayout()) ? src(sig, "USABLE") : "CAN 0x286 + 0x298", "Energy left + room to full: the BMS's whole window today, with ageing and temperature",
                     "剩余电量 + 可充入电量：BMS 当前的整个可用窗口，已计入衰减和温度");
             row("Usable vs nominal", "可用 / 标称", f(usable / 10 / nominalKwh, 1, " %"), "",
                     "Usable energy ÷ nominal: ageing (SOH), the BMS's reserve and cold all take a share",
@@ -346,7 +347,8 @@ final class DataSheet {
         double isgV = n(d, "isgVoltageV"), isgA = n(d, "isgCurrentA"), isg = isgV * isgA;
         double whlV = n(flow, "whlMotV"), whlA = n(flow, "whlMotA"), whl = n(flow, "whlMotW");
         double motor = SchematicReadings.motorPower(isg, whl);
-        row("Motor", "电机", f(motor, 0, " W"), sources(singleWhlMot ? "WhlMotSysUdc × WhlMotSysIdc"
+        row("Motor", "电机", f(motor, 0, " W"), sources(singleWhlMot
+                ? (pack800v ? "WhlMotSysUDc900 × WhlMotSysIDc900" : "WhlMotSysUdc × WhlMotSysIdc")
                 : Double.isFinite(whl)
                 ? (elecMot2 ? "IsgUDc × IsgIDc + ElecMot2UDc × ElecMot2IDc" : "IsgUDc × IsgIDc + WhlMotSysUdc × WhlMotSysIdc")
                 : "IsgUDc × IsgIDc",
@@ -417,7 +419,8 @@ final class DataSheet {
         }
         row("Energy of the last charge", "本次 / 上次充入", f(n(flow, "chargeKwh"), 1, " kWh"), source("chargeKwh", "TotSingleChrgEgy"), "Reported by the BMS", "BMS 上报");
         row("Charge time left", "充满剩余时间", f(n(flow, "chargeEtaMin"), 0, " min"), source("chargeEtaMin", "HvBattChrgnTiEstimd"), "Reported; 2047 = not charging", "车辆上报；2047 表示未在充电");
-        row("Charge target", "充电目标 SOC", f(n(flow, "targetSoc"), 0, " %"), source("targetSoc", "PrpsnHvBattUsgOfChrgTarSOC"), "Reported", "车辆上报");
+        row("Charge target", "充电目标 SOC", f(n(flow, "targetSoc"), 0, " %"),
+                source("targetSoc", VehicleProfile.usesApvpChargeTargetFeedback() ? "BookChrgnTarValFb" : "PrpsnHvBattUsgOfChrgTarSOC"), "Reported", "车辆上报");
         row("DC charge power", "直流充电功率", f(n(d, "dcChargeKw"), 1, " kW"), source("dcChargeKw", "DCChaPwrAct"), "Reported", "车辆上报");
         row("AC charger", "交流充电机", join(" · ", f(n(flow, "obcV"), 0, " V"), f(n(flow, "obcA"), 1, " A")), sources("OnBdChrgrUAct / IAct", "obcV", "obcA"), "Reported", "车辆上报");
         if (hy == null && Double.isFinite(n(flow, "e22hAcChargeKw")))

@@ -227,6 +227,14 @@ final class EvccApiChannel {
     private static final Map<Integer, Binding> CAPI_HYBRID_BY_KEY = index(CAPI_HYBRID_BINDINGS);
     private static final List<Binding> P145_HYBRID_BINDINGS = buildCapiHybridBindings(false);
     private static final Map<Integer, Binding> P145_HYBRID_BY_KEY = index(P145_HYBRID_BINDINGS);
+    /**
+     * Source-scoped bindings for 800 V Lynk & Co 10 EV (E371-A2, diagnostic export 2026-12-06):
+     * uses HvBattUDc800, HvBattDCDispCurrNew, WhlMotSysUDc900/IDc900, PA_HvBattCellTInfo32960_Res,
+     * BookChrgnTarValFb, CAN CellUMaxId, and CAN ClimaPwrCns/HvBattClimaPwr while isolating legacy
+     * halved HvBattUDc (393 V), dead HvBattIDc1 (0 A), and shifted plain cell temperatures.
+     */
+    private static final List<Binding> E371_BINDINGS = buildE371Bindings();
+    private static final Map<Integer, Binding> E371_BY_KEY = index(E371_BINDINGS);
 
     private static List<Binding> capiHybridBindings() {
         return VehicleProfile.hasAdaptApiHybridCluster() ? CAPI_HYBRID_BINDINGS : P145_HYBRID_BINDINGS;
@@ -518,6 +526,148 @@ final class EvccApiChannel {
         if (!selectors.contains(s)) selectors.add(s);
     }
 
+    private static List<Binding> buildE371Bindings() {
+        List<Binding> out = new ArrayList<>();
+        // SOC
+        out.add(e371ApvpCan(VehicleBatteryReader.SOC_APVP, "HvBattSoc"));
+        out.add(e371Bind(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, scopedName("TYPE_EV_BATTERY_PERCENTAGE", Source.VHAL, 0)));
+        out.add(e371Bind(CarSignals.DISP_HV_BATT_LVL,
+                scopedName("DispHvBattLvlOfChrg", Source.APVP, 0),
+                scopedName("DispHvBattLvlOfChrg", Source.VHAL, 0),
+                scopedName("DispHvBattLvlOfChrg", Source.CAN, 0)));
+        // Driving: gear, speed (PERF_VEHICLE_SPEED is km/h; VehSpdLgtA is m/s), odometer
+        out.add(e371Bind(CarSignals.CURRENT_GEAR, scopedName("CURRENT_GEAR", Source.VHAL, 0)));
+        out.add(e371Bind(CarSignals.GEAR_SELECTION, scopedName("GEAR_SELECTION", Source.VHAL, 0)));
+        out.add(e371Bind(CarSignals.PERF_VEHICLE_SPEED, scopedName("PERF_VEHICLE_SPEED", Source.VHAL, 0)));
+        out.add(e371Bind(ApvpBatteryStream.SPEED_MS,
+                scopedName("VehSpdLgtA", Source.APVP, 0),
+                scopedName("VehSpdLgtA", Source.VHAL, 0),
+                scopedName("VehSpdLgtA", Source.CAN, 0)));
+        out.add(e371Bind(CarSignals.PERF_ODOMETER, scopedName("PERF_ODOMETER", Source.VHAL, 0)));
+        out.add(e371Bind(CAN_ODOMETER_HIRES,
+                scopedName("BkpOfDstTrvldHiResl", Source.CAN, 0),
+                scopedName("TotDstTrvld", Source.CAN, 0)));
+        out.add(e371Bind(CAN_ODOMETER, scopedName("BkpOfDstTrvld", Source.CAN, 0)));
+        // Range (RANGE_REMAINING had status ERROR in export; prefer SENSOR_TYPE_ENDURANCE_MILEAGE_EV & PredTyp2)
+        out.add(e371Bind(VehicleBatteryReader.EV_RANGE_KM,
+                scopedName("SENSOR_TYPE_ENDURANCE_MILEAGE_EV", Source.VHAL, 0),
+                scopedName("DstEstimdToEmptyForDrvgElecPredTyp2", Source.APVP, 0),
+                scopedName("DstEstimdToEmptyForDrvgElecPredTyp2", Source.VHAL, 0),
+                scopedName("DstEstimdToEmptyForDrvgElecPredTyp2", Source.CAN, 0)));
+        out.add(e371Bind(VehicleBatteryReader.RANGE_KM, scopedName("RANGE_REMAINING", Source.VHAL, 0)));
+        out.add(e371Bind(ApvpBatteryStream.RATED_REMAIN,
+                scopedName("DstEstimdToEmptyForDrvgElecPred", Source.APVP, 0),
+                scopedName("DstEstimdToEmptyForDrvgElecPred", Source.CAN, 0),
+                scopedName("DstEstimdToEmptyForDrvgElec", Source.CAN, 0)));
+        out.add(e371ApvpCan(ApvpBatteryStream.RANGE_MODE, "ShowTypOfDTESet"));
+        out.add(e371ApvpCan(ApvpBatteryStream.FULL_RANGE, "DstEstimdToEmptyForTarSoc1"));
+        out.add(e371Bind(CarSignals.TYPE_CHARGING_ENDURANCE_MILEAGE,
+                scopedName("TYPE_CHARGING_ENDURANCE_MILEAGE", Source.VHAL, 0)));
+        // BMS energy & health (CAN-scoped)
+        out.add(e371Bind(CAN_ENERGY_LEFT, scopedName("HvBattEgyAvlDcha1", Source.CAN, 0)));
+        out.add(e371Bind(CAN_ROOM_WH, scopedName("HvBattEgyAvlChrg1", Source.CAN, 0)));
+        out.add(e371Bind(CAN_SOH_PCT, scopedName("HvBattEgyCdn", Source.CAN, 0)));
+        out.add(e371Bind(CAN_SOC_MIN, scopedName("HvBattSocLimMin", Source.CAN, 0)));
+        out.add(e371Bind(CAN_SOC_MAX, scopedName("HvBattSocLimMax", Source.CAN, 0)));
+        // 800 V pack electrical & 240s / 33T GB/T 32960 telemetry
+        out.add(e371Bind(VehicleBatteryReader.BATT_VOLTAGE_V,
+                scopedName("HvBattUDc800", Source.APVP, 0),
+                scopedName("HvBattUDc800", Source.CAN, 0),
+                scopedName("HvBattUDc32960", Source.CAN, 0)));
+        out.add(e371Bind(VehicleBatteryReader.BATT_CURRENT_A,
+                scopedName("HvBattDCDispCurrNew", Source.APVP, 0),
+                scopedName("HvBattDCDispCurrNew", Source.CAN, 0),
+                scopedName("HvBattIDcNew", Source.CAN, 0),
+                scopedName("HvBattIDc32960", Source.CAN, 0)));
+        out.add(e371ApvpCan(ApvpBatteryStream.CELL_U_MAX, "CellUMax"));
+        out.add(e371ApvpCan(ApvpBatteryStream.CELL_U_MIN, "CellUMin"));
+        out.add(e371Bind(ApvpBatteryStream.CELL_UI_ARRAY,
+                scopedName("PA_HvBattCellUIInfo_Res", Source.APVP, 0),
+                scopedName("PA_HvBattCellUIInfo32960_Res", Source.APVP, 0)));
+        out.add(e371Bind(ApvpBatteryStream.CELL_TEMP_ARRAY,
+                scopedName("PA_HvBattCellTInfo32960_Res", Source.APVP, 0)));
+        out.add(e371ApvpCan(ApvpBatteryStream.SENSOR_COUNT, "HvBattCellTNr"));
+        out.add(e371ApvpCan(VehicleBatteryReader.HV_TEMP_MAX_C, "HvBattTMax"));
+        out.add(e371ApvpCan(VehicleBatteryReader.HV_TEMP_MIN_C, "HvBattTMin"));
+        out.add(e371ApvpCan(VehicleBatteryReader.HV_TEMP_AVG_C, "HvBattTAvg"));
+        out.add(e371ApvpCan(VehicleBatteryReader.HV_BATT_CAP, "HvBattCap"));
+        out.add(e371ApvpCan(VehicleBatteryReader.BATT_CAP_ESTIMD, "BattCpEstimdRaw"));
+        // DC-DC & 12 V
+        out.add(e371Bind(VehicleBatteryReader.LV_BATTERY_V,
+                scopedName("VehBattUSysU", Source.APVP, 0),
+                scopedName("VehBattUSysU", Source.VHAL, 0),
+                scopedName("VehBattUSysU", Source.CAN, 0)));
+        out.add(e371ApvpCan(VehicleBatteryReader.SOC_RAW, "BattSocRaw"));
+        out.add(e371ApvpCan(VehicleBatteryReader.DCDC_ACTIVE, "DcDcActvd"));
+        out.add(e371ApvpCan(VehicleBatteryReader.DCDC_HI_A, "IDcDcActHiSide"));
+        out.add(e371ApvpCan(VehicleBatteryReader.DCDC_LO_A, "IDcDcActLoSideIDcDcActLoSide"));
+        out.add(e371ApvpCan(VehicleBatteryReader.DCDC_W, "HvConvPwrAct"));
+        // 900 V traction motor & diagnostic climate power signals
+        out.add(e371Bind(ApvpBatteryStream.WHL_MOT_V,
+                scopedName("WhlMotSysUDc900", Source.APVP, 0),
+                scopedName("WhlMotSysUDc900", Source.CAN, 0),
+                scopedName("IemGenericNew2RMSUdc", Source.CAN, 0)));
+        out.add(e371Bind(ApvpBatteryStream.WHL_MOT_A,
+                scopedName("WhlMotSysIDc900", Source.APVP, 0),
+                scopedName("WhlMotSysIDc900", Source.CAN, 0),
+                scopedName("IemGenericNew2RMSIdc", Source.CAN, 0)));
+        out.add(e371ApvpCan(VehicleBatteryReader.TOT_DRIVE_PWR, "TotDrvPwrAct"));
+        out.add(e371Bind(CapiHybridSignals.CLIMATE_POWER_W, scopedName("ClimaPwrCns", Source.CAN, 0)));
+        out.add(e371Bind(CapiHybridSignals.BATTERY_CLIMATE_POWER_W, scopedName("HvBattClimaPwr", Source.CAN, 0)));
+        // Charge target feedback & highest cell number (CAN CellUMaxId; APVP HvBattVoltMaxSerlNr is pack index 1)
+        out.add(e371ApvpCan(ApvpBatteryStream.DX11_CHARGE_TARGET_FB, "BookChrgnTarValFb"));
+        out.add(e371Bind(306185663, scopedName("CellUMaxId", Source.CAN, 0)));
+        // Charging & energy-flow signals
+        out.add(e371ApvpCan(VehicleBatteryReader.DC_CHARGE_STATE, "DCChrgSt"));
+        out.add(e371ApvpCan(VehicleBatteryReader.DC_CHARGE_KW, "DCChaPwrAct"));
+        out.add(e371ApvpCan(306185657, "HvSysRlyStsHvSysRlySts"));
+        out.add(e371ApvpCan(306185799, "OnBdChrgrSt"));
+        out.add(e371ApvpCan(308282952, "OnBdChrgrUAct"));
+        out.add(e371ApvpCan(308282950, "OnBdChrgrIAct"));
+        out.add(e371ApvpCan(306185797, "OnBdChrgrHndlSts1"));
+        out.add(e371ApvpCan(306185645, "DCChrgnHndlSts"));
+        out.add(e371ApvpCan(306184632, "ChrgLidAcSts"));
+        out.add(e371ApvpCan(306184633, "ChrgLidDCorAcDcSts"));
+        out.add(e371ApvpCan(308282806, "TotSingleChrgEgy"));
+        out.add(e371ApvpCan(306185647, "HvBattChrgnTiEstimd"));
+        out.add(e371ApvpCan(308282987, "RemnTiOfDrvChrg"));
+        out.add(e371ApvpCan(308282946, "DchaUAct"));
+        out.add(e371ApvpCan(308282944, "DchaIAct"));
+        out.add(e371ApvpCan(306185807, "DischrgPwrExceedWarn"));
+        out.add(e371ApvpCan(306185808, "DischrgPwrExceedFlt"));
+        out.add(e371ApvpCan(306185842, "HvBattFullChrgCaution"));
+        return Collections.unmodifiableList(out);
+    }
+
+    private static Binding e371Bind(int key, PropertySelector... selectors) {
+        return bind(key, Arrays.asList(selectors), Collections.emptyList());
+    }
+
+    private static Binding e371ApvpCan(int key, String name) {
+        return e371Bind(key, scopedName(name, Source.APVP, 0), scopedName(name, Source.CAN, 0));
+    }
+
+    /** Source- and name-scoped match for E371-A2 so legacy HvBattUDc / HvBattIDc1 / plain cell temps never land. */
+    private static PropertySelector e371Selector(PropertyRecord rec) {
+        PropertyDescriptor d = rec.descriptor;
+        PropertySelector requested = rec.requestedSelector;
+        for (Binding b : E371_BINDINGS) for (PropertySelector s : b.selectors) {
+            if (requested != null && !s.equals(requested)) continue;
+            if (!rec.resolvedSource.isEmpty() && !s.source.equals(rec.resolvedSource)) continue;
+            if (d != null) {
+                if (!s.source.equals(d.source) || s.areaId != d.areaId) continue;
+                boolean gearIdMatch = Source.VHAL.equals(s.source) && (
+                        ("CURRENT_GEAR".equals(s.name) && (d.canonicalId & 0xFFFF_FFFFL) == (CarSignals.CURRENT_GEAR & 0xFFFF_FFFFL))
+                        || ("GEAR_SELECTION".equals(s.name) && (d.canonicalId & 0xFFFF_FFFFL) == (CarSignals.GEAR_SELECTION & 0xFFFF_FFFFL)));
+                if (!gearIdMatch && !dx11NameMatches(s, d)) continue;
+            }
+            if (requested == null && d == null) continue;
+            if (staleDx11Source(s.source, d)) continue;
+            return s;
+        }
+        return null;
+    }
+
     private static PropertySelector scopedName(String name, String source, int area) {
         return new PropertySelector(null, name, source, area, null);
     }
@@ -630,6 +780,7 @@ final class EvccApiChannel {
     /** The binding of an internal key, the hybrid ones included. */
     private static Binding bindingFor(int key) {
         if (VehicleProfile.readsCapiHybridTelemetry()) return capiHybridBinding(key);
+        if (VehicleProfile.uses800vPackSignals()) return E371_BY_KEY.get(key);
         Binding b = BINDING_BY_KEY.get(key);
         if (b != null) return b;
         b = HYBRID_BY_KEY.get(key);
@@ -844,6 +995,10 @@ final class EvccApiChannel {
         if (!VehicleProfile.usesE245Protocols()) return null;
         if (VehicleProfile.readsCapiHybridTelemetry()) {
             Binding b = capiHybridBinding(key);
+            return b == null ? null : findReading(b.selectors, lo, hi);
+        }
+        if (VehicleProfile.uses800vPackSignals()) {
+            Binding b = E371_BY_KEY.get(key);
             return b == null ? null : findReading(b.selectors, lo, hi);
         }
         Binding b = BINDING_BY_KEY.get(key);
@@ -1267,6 +1422,12 @@ final class EvccApiChannel {
                 if ((states.isEmpty() || anySourceActive(states, s.source)) && !out.contains(s)) out.add(s);
             return Collections.unmodifiableList(out);
         }
+        if (VehicleProfile.uses800vPackSignals()) {
+            List<PropertySelector> out = new ArrayList<>();
+            for (Binding b : E371_BINDINGS) for (PropertySelector s : b.selectors)
+                if ((states.isEmpty() || anySourceActive(states, s.source)) && !out.contains(s)) out.add(s);
+            return Collections.unmodifiableList(out);
+        }
         boolean includeCan = states.isEmpty() || anySourceActive(states, Source.CAN);
         boolean includeGeely = states.isEmpty() || anySourceActive(states, Source.GEELY_CAPI, Source.GEELY_AIDL);
         List<PropertySelector> out = new ArrayList<>();
@@ -1499,7 +1660,7 @@ final class EvccApiChannel {
             retryModel = Source.VHAL.equals(ss.source) && modelSourceChanged(prev, ss);
         }
         boolean scopedReset = (VehicleProfile.usesLynk08Signals() || VehicleProfile.readsCapiHybridTelemetry()
-                || VehicleProfile.usesE22hCapiSignals()) && prev != null
+                || VehicleProfile.usesE22hCapiSignals() || VehicleProfile.uses800vPackSignals()) && prev != null
                 && (!Status.AVAILABLE.equals(ss.state) || prev.sourceGeneration != ss.sourceGeneration);
         if (Status.UNAVAILABLE.equals(ss.state) || scopedReset) invalidateSourceValues(ss.source);
         if (Status.AVAILABLE.equals(ss.state)) {
@@ -1654,14 +1815,19 @@ final class EvccApiChannel {
         if (!VehicleProfile.usesE245Protocols()) return;
         PropertySelector sel = rec.requestedSelector;
         Integer key = null;
+        boolean scopedE371 = VehicleProfile.uses800vPackSignals();
         if (VehicleProfile.readsCapiHybridTelemetry()) {
             sel = capiHybridSelector(rec);
             if (sel == null) return;
             for (Binding b : capiHybridBindings()) if (b.selectors.contains(sel)) { key = b.key; break; }
+        } else if (scopedE371) {
+            sel = e371Selector(rec);
+            if (sel == null) return;
+            for (Binding b : E371_BINDINGS) if (b.selectors.contains(sel)) { key = b.key; break; }
         } else {
             key = sel == null ? null : SELECTOR_TO_KEY.get(sel);
         }
-        if (key == null && !VehicleProfile.readsCapiHybridTelemetry() && rec.descriptor != null) {
+        if (key == null && !VehicleProfile.readsCapiHybridTelemetry() && !scopedE371 && rec.descriptor != null) {
             if (!rec.descriptor.name.isEmpty()) key = NAME_TO_KEY.get(rec.descriptor.name.toLowerCase(Locale.ROOT));
             if (key == null) key = ID_TO_KEY.get(rec.descriptor.canonicalId & 0xFFFF_FFFFL);
             if (key == null) {
@@ -1691,9 +1857,20 @@ final class EvccApiChannel {
 
         // Special array/multiplex decoders
         if (key == ApvpBatteryStream.CELL_UI_ARRAY) {
-            int[] raw = extractStructPayload(EvccApiProtocol.parseIntArray(rec.value), 24);
-            if (raw != null) {
-                VehicleBatteryReader.DecodedCells decoded = VehicleBatteryReader.decodeCells(raw);
+            int[] parsed = EvccApiProtocol.parseIntArray(rec.value);
+            VehicleBatteryReader.DecodedCells decoded;
+            if (VehicleProfile.uses32960CellTelemetry()) {
+                boolean is32960 = "PA_HvBattCellUIInfo32960_Res".equalsIgnoreCase(propName)
+                        || (parsed != null && (parsed.length == 32 || parsed.length == 44));
+                int[] raw = extractStructPayload(parsed, is32960 ? 32 : 24);
+                decoded = raw == null ? null : (is32960
+                        ? VehicleBatteryReader.decodeCells32960(raw)
+                        : VehicleBatteryReader.decodeCells4Header(raw));
+            } else {
+                int[] raw = extractStructPayload(parsed, 24);
+                decoded = raw == null ? null : VehicleBatteryReader.decodeCells(raw);
+            }
+            if (decoded != null) {
                 if (decoded.cellCount > 0) VehicleProfile.observeCells(decoded.cellCount);
                 for (VehicleBatteryReader.CellSample c : decoded.cells) CELLS.put(c.cell, c);
                 if (!decoded.cells.isEmpty() || decoded.cellCount > 0) {
@@ -1706,6 +1883,24 @@ final class EvccApiChannel {
             return;
         }
         if (key == ApvpBatteryStream.CELL_TEMP_ARRAY) {
+            if (VehicleProfile.uses32960CellTelemetry()) {
+                int[] raw = extractStructPayload(EvccApiProtocol.parseIntArray(rec.value), 16);
+                VehicleBatteryReader.DecodedCellTemps decoded = raw == null ? null
+                        : VehicleBatteryReader.decodeCellTemps32960(raw);
+                if (decoded != null) {
+                    if (decoded.sensorCount > 0) VehicleProfile.observeSensorCount(decoded.sensorCount);
+                    for (VehicleBatteryReader.CellTemp t : decoded.temps) {
+                        CELL_TEMPS.put(t.sensor, t.tempC);
+                        VehicleProfile.observeSensorNumber(t.sensor);
+                    }
+                    if (!decoded.temps.isEmpty() || decoded.sensorCount > 0) {
+                        cellTempSource = resolvedSrc;
+                        lastDataAtMs = now;
+                        DIAG_BY_KEY.put(key, new PropDiag(Status.AVAILABLE, resolvedSrc, propName, ""));
+                    }
+                }
+                return;
+            }
             int[] raw = extractStructPayload(EvccApiProtocol.parseIntArray(rec.value), 6);
             int[] decoded = VehicleBatteryReader.decodeCellTemp(raw);
             if (decoded != null) {
@@ -1734,6 +1929,7 @@ final class EvccApiChannel {
         }
 
         if (key == ApvpBatteryStream.CELL_T_SENSOR || key == ApvpBatteryStream.CELL_T_VALUE) {
+            if (VehicleProfile.uses32960CellTelemetry()) return;
             double[] pair = { key == ApvpBatteryStream.CELL_T_SENSOR ? num : Double.NaN,
                     key == ApvpBatteryStream.CELL_T_VALUE ? num : Double.NaN };
             int[] decoded;
@@ -2148,8 +2344,11 @@ final class EvccApiChannel {
                     "VHAL TYPE_EV_BATTERY_PERCENTAGE", v -> UiFormat.fixed(v, 0, " %"), evcc));
         }
         // Battery pack
-        out.add(scalarRow("Battery pack", "Pack voltage", r, VehicleBatteryReader.BATT_VOLTAGE_V, 0, 1000, "APVP HvBattUDc", v -> UiFormat.fixed(v, 1, " V"), evcc));
-        out.add(scalarRow("Battery pack", "Pack current", r, VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000, "APVP HvBattIDc1", v -> UiFormat.fixed(v, 1, " A"), evcc));
+        boolean e371 = VehicleProfile.uses800vPackSignals();
+        out.add(scalarRow("Battery pack", "Pack voltage", r, VehicleBatteryReader.BATT_VOLTAGE_V, 0, 1000,
+                e371 ? "APVP HvBattUDc800" : "APVP HvBattUDc", v -> UiFormat.fixed(v, 1, " V"), evcc));
+        out.add(scalarRow("Battery pack", "Pack current", r, VehicleBatteryReader.BATT_CURRENT_A, -1000, 1000,
+                e371 ? "APVP HvBattDCDispCurrNew" : "APVP HvBattIDc1", v -> UiFormat.fixed(v, 1, " A"), evcc));
         out.add(scalarRow("Battery pack", "Capacity", r, VehicleBatteryReader.HV_BATT_CAP, 1, 1000, "APVP HvBattCap", v -> UiFormat.fixed(v, 1, " Ah"), evcc));
         out.add(scalarRow("Battery pack", "Highest cell", r, ApvpBatteryStream.CELL_U_MAX, 2, 5, "APVP CellUMax", v -> UiFormat.fixed(v * 1000, 0, " mV"), evcc));
         out.add(scalarRow("Battery pack", "Lowest cell", r, ApvpBatteryStream.CELL_U_MIN, 2, 5, "APVP CellUMin", v -> UiFormat.fixed(v * 1000, 0, " mV"), evcc));
@@ -2235,7 +2434,8 @@ final class EvccApiChannel {
         out.add(scalarRow("DC-DC and 12 V", "12 V voltage", r, VehicleBatteryReader.LV_BATTERY_V, 6, 20, "APVP VehBattUSysU", v -> UiFormat.fixed(v, 1, " V"), evcc));
         if (VehicleProfile.usesWhlMotSingleMotor()) {
             out.add(scalarRow("Loads", "Motor current",
-                    r, ApvpBatteryStream.WHL_MOT_A, -1000, 1000, "APVP WhlMotSysIdc", v -> UiFormat.fixed(v, 1, " A"), evcc));
+                    r, ApvpBatteryStream.WHL_MOT_A, -1000, 1000,
+                    e371 ? "APVP WhlMotSysIDc900" : "APVP WhlMotSysIdc", v -> UiFormat.fixed(v, 1, " A"), evcc));
         } else {
             String isgLabel = VehicleProfile.usesElecMot2DualMotor() ? "Traction motor current"
                     : VehicleProfile.hasCombustionEngine() ? "Generator current" : "Motor current";
@@ -2244,15 +2444,21 @@ final class EvccApiChannel {
         }
         boolean egyDistbn = VehicleProfile.usesEnergyDistributionThermalLoads();
         double thermalMax = VehicleBatteryReader.thermalMaxW();
-        out.add(scalarRow("Loads", "Cabin climate", r, VehicleBatteryReader.cabinThermalKey(), 0, thermalMax,
-                egyDistbn ? "APVP AcEgyDistbn" : "APVP HvCabinThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
-        out.add(scalarRow("Loads", "Battery thermal", r, VehicleBatteryReader.batteryThermalKey(), 0, thermalMax,
-                egyDistbn ? "APVP ThmEgyDistbn" : "APVP HvBattThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
-        if (VehicleProfile.readsCapiHybridTelemetry()) {
+        if (!e371) {
+            out.add(scalarRow("Loads", "Cabin climate", r, VehicleBatteryReader.cabinThermalKey(), 0, thermalMax,
+                    egyDistbn ? "APVP AcEgyDistbn" : "APVP HvCabinThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
+            out.add(scalarRow("Loads", "Battery thermal", r, VehicleBatteryReader.batteryThermalKey(), 0, thermalMax,
+                    egyDistbn ? "APVP ThmEgyDistbn" : "APVP HvBattThermPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
+        }
+        if (VehicleProfile.readsClimatePowerSignals()) {
             out.add(scalarRow("Loads", "Climate power signal", r, CapiHybridSignals.CLIMATE_POWER_W, 0, 2046,
                     "CAN ClimaPwrCns", v -> UiFormat.fixed(v, 0, " W"), evcc));
             out.add(scalarRow("Loads", "Battery climate power signal", r, CapiHybridSignals.BATTERY_CLIMATE_POWER_W, 0, 204600,
                     "CAN HvBattClimaPwr", v -> UiFormat.fixed(v, 0, " W"), evcc));
+        }
+        if (e371) {
+            out.add(scalarRow("Charging", "Charge target", r, ApvpBatteryStream.DX11_CHARGE_TARGET_FB, 1, 100,
+                    "APVP BookChrgnTarValFb", v -> UiFormat.fixed(v, 0, " %"), evcc));
         }
         out.add(scalarRow("Charging", "DC charge power", r, VehicleBatteryReader.DC_CHARGE_KW, 0, 400, "APVP DCChaPwrAct", v -> UiFormat.fixed(v, 1, " kW"), evcc));
         out.add(scalarRow("Charging", "AC charger current", r, 308282950, 0, 200, "APVP OnBdChrgrIAct", v -> UiFormat.fixed(v, 1, " A"), evcc));
@@ -2314,16 +2520,17 @@ final class EvccApiChannel {
     }
 
     private static PropertyRow cellTempsRow(VehicleBatteryReader r, boolean evccMode) {
+        String structName = VehicleProfile.uses32960CellTelemetry() ? "PA_HvBattCellTInfo32960_Res" : "CellTemp";
         int evccCount = evccMode && VehicleProfile.usesE245Protocols() ? CELL_TEMPS.size() : 0;
         if (evccCount > 0) {
             return new PropertyRow("Battery pack", "Temperature sensors", Route.EVCC, routeTag(Route.EVCC, cellTempSource),
-                    "EVCC · " + cellTempSource + " CellTemp", evccCount + " / " + VehicleProfile.sensorCount());
+                    "EVCC · " + cellTempSource + " " + structName, evccCount + " / " + VehicleProfile.sensorCount());
         }
         int natCount = r == null ? 0 : r.nativeCellTempCount();
         if (natCount > 0) {
             Route route = evccMode ? Route.FALLBACK : Route.NATIVE;
             return new PropertyRow("Battery pack", "Temperature sensors", route, routeTag(route, ""),
-                    "APVP CellTemp", natCount + " / " + VehicleProfile.sensorCount());
+                    "APVP " + structName, natCount + " / " + VehicleProfile.sensorCount());
         }
         return unavailableRow("Battery pack", "Temperature sensors", ApvpBatteryStream.CELL_TEMP_ARRAY, evccMode);
     }
@@ -2362,12 +2569,14 @@ final class EvccApiChannel {
     }
 
     private static PropertyRow rangeRow(VehicleBatteryReader r, boolean evccMode) {
-        // On these hybrids RANGE_REMAINING includes fuel; use the same electric range as the battery snapshot.
+        // On hybrids RANGE_REMAINING includes fuel; on E371-A2 RANGE_REMAINING reported ERROR while EV endurance was healthy.
         boolean combined = VehicleProfile.rangeRemainingIsCombined();
-        int key = combined ? VehicleBatteryReader.EV_RANGE_KM : VehicleBatteryReader.RANGE_KM;
+        boolean preferEv = VehicleProfile.prefersElectricEnduranceRange();
+        int key = preferEv ? VehicleBatteryReader.EV_RANGE_KM : VehicleBatteryReader.RANGE_KM;
         String label = combined ? "Electric range" : "Car range";
         if (evccMode) {
             Reading ev = reading(key, 0, 1500);
+            if (ev == null && preferEv && !combined) ev = reading(VehicleBatteryReader.RANGE_KM, 0, 1500);
             if (ev != null) {
                 return new PropertyRow("Range", label, Route.EVCC, routeTag(Route.EVCC, ev.source),
                         ev.displaySource(), UiFormat.fixed(ev.value, 0, " km"));

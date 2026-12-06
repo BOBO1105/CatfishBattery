@@ -190,9 +190,12 @@ final class ApvpBatteryStream implements AutoCloseable {
         final String[] names = new String[IDS.length];
         final List<String> missing = new ArrayList<>();
         int resolved;
-        final boolean dx11, capiHybrid;
+        final boolean dx11, capiHybrid, e371;
 
-        Plan(boolean dx11, boolean capiHybrid) { this.dx11 = dx11; this.capiHybrid = capiHybrid; }
+        Plan(boolean dx11, boolean capiHybrid) { this(dx11, capiHybrid, false); }
+        Plan(boolean dx11, boolean capiHybrid, boolean e371) {
+            this.dx11 = dx11; this.capiHybrid = capiHybrid; this.e371 = e371;
+        }
     }
     /** The hardcoded table (fw 1.2/1.3 era); used when the car's signal_config.json cannot be read. */
     static final Plan BUILT_IN = plan(null);
@@ -215,11 +218,48 @@ final class ApvpBatteryStream implements AutoCloseable {
     }
 
     static Plan plan(Map<String, Integer> table, boolean dx11, boolean capiHybrid) {
-        if (capiHybrid && table == null) table = Collections.emptyMap(); // no guessed E245 IDs on the CAPI hybrids
-        Plan plan = new Plan(dx11, capiHybrid);
-        boolean plainTemps = table != null && !table.containsKey(CELL_TEMP_STRUCT);
-        boolean egyDistbn = !dx11 && (capiHybrid || VehicleProfile.usesEnergyDistributionThermalLoads());
+        return plan(table, dx11, capiHybrid, false);
+    }
+
+    /** Source-isolated APVP plan for 800 V E371-A2 (never falls back to E245 IDs or legacy HvBattUDc/HvBattIDc1). */
+    static Plan planE371(Map<String, Integer> table) {
+        return plan(table, false, false, true);
+    }
+
+    private static boolean e371Skipped(int id) {
+        return id == VehicleBatteryReader.ISG_CURRENT_A || id == VehicleBatteryReader.ISG_VOLTAGE_V
+                || id == VehicleBatteryReader.CABIN_THERM_W || id == VehicleBatteryReader.BATT_THERM_W
+                || id == VehicleBatteryReader.CABIN_EGY_DISTBN_W || id == VehicleBatteryReader.BATT_THM_EGY_DISTBN_W
+                || id == CELL_T_SENSOR || id == CELL_T_VALUE
+                || id == 306185663 // HvBattVoltMaxSerlNr is pack index 1, not the cell number (CAN CellUMaxId is)
+                || id == 291504192 // PrpsnHvBattUsgOfChrgTarSOC stays 0; BookChrgnTarValFb carries target SOC
+                || id == VehicleBatteryReader.RANGE_KM || id == VehicleBatteryReader.FUEL_RANGE_KM
+                || id == VehicleBatteryReader.FUEL_PERCENT || id == CapiHybridSignals.FUEL_LITERS
+                || id == CapiHybridSignals.HOLD_SOC;
+    }
+
+    private static String e371WantedName(Map<String, Integer> table, int id, String fallback) {
+        switch (id) {
+            case VehicleBatteryReader.BATT_VOLTAGE_V: return "HvBattUDc800";
+            case VehicleBatteryReader.BATT_CURRENT_A: return "HvBattDCDispCurrNew";
+            case WHL_MOT_V: return "WhlMotSysUDc900";
+            case WHL_MOT_A: return "WhlMotSysIDc900";
+            case CELL_TEMP_ARRAY: return "PA_HvBattCellTInfo32960_Res";
+            case DX11_ELECTRIC_RANGE: return "DstEstimdToEmptyForDrvgElecPredTyp2";
+            case CELL_UI_ARRAY:
+                return ApvpSignalConfig.carName(table, "PA_HvBattCellUIInfo_Res") != null
+                        ? "PA_HvBattCellUIInfo_Res" : "PA_HvBattCellUIInfo32960_Res";
+            default: return fallback;
+        }
+    }
+
+    static Plan plan(Map<String, Integer> table, boolean dx11, boolean capiHybrid, boolean e371) {
+        if ((capiHybrid || e371) && table == null) table = Collections.emptyMap(); // no guessed E245 IDs
+        Plan plan = new Plan(dx11, capiHybrid, e371);
+        boolean plainTemps = !e371 && table != null && !table.containsKey(CELL_TEMP_STRUCT);
+        boolean egyDistbn = !dx11 && !e371 && (capiHybrid || VehicleProfile.usesEnergyDistributionThermalLoads());
         for (int i = 0; i < IDS.length; i++) {
+            if (e371 && e371Skipped(IDS[i])) continue;
             if ((IDS[i] == VehicleBatteryReader.CABIN_EGY_DISTBN_W || IDS[i] == VehicleBatteryReader.BATT_THM_EGY_DISTBN_W)
                     && !egyDistbn) continue;
             if ((IDS[i] == VehicleBatteryReader.CABIN_THERM_W || IDS[i] == VehicleBatteryReader.BATT_THERM_W)
@@ -236,19 +276,23 @@ final class ApvpBatteryStream implements AutoCloseable {
                 }
             } else if ((IDS[i] >= DX11_DISPLAY_SOC && IDS[i] <= DX11_TOTAL_CHRG_MIN)
                     || (IDS[i] >= DX11_CHARGE_TARGET_FB && IDS[i] <= DX11_TIRE_T_RR)) {
-                if (!capiHybrid || (IDS[i] != DX11_DISPLAY_SOC && IDS[i] != DX11_ELECTRIC_RANGE
-                        && IDS[i] != DX11_ENGINE_RPM)) continue;
+                boolean allowedCapi = capiHybrid && (IDS[i] == DX11_DISPLAY_SOC || IDS[i] == DX11_ELECTRIC_RANGE
+                        || IDS[i] == DX11_ENGINE_RPM);
+                boolean allowedE371 = e371 && (IDS[i] == DX11_DISPLAY_SOC || IDS[i] == DX11_ELECTRIC_RANGE
+                        || IDS[i] == WHL_MOT_A || IDS[i] == WHL_MOT_V || IDS[i] == DX11_CHARGE_TARGET_FB);
+                if (!allowedCapi && !allowedE371) continue;
             }
             if (table == null) {
                 if (!plainCellTemp(i) && !tableOnly(i)) { plan.ids[i] = IDS[i]; plan.names[i] = NAMES[i]; plan.resolved++; }
                 continue;
             }
             if (plainCellTemp(i) && !plainTemps) continue;
-            String wanted = capiHybrid && IDS[i] == DX11_ELECTRIC_RANGE
+            String wanted = e371 ? e371WantedName(table, IDS[i], NAMES[i])
+                    : capiHybrid && IDS[i] == DX11_ELECTRIC_RANGE
                     ? "DstEstimdToEmptyForDrvgElecIndcdDstToEmpty" : NAMES[i];
             String name = dx11 ? wanted : ApvpSignalConfig.carName(table, wanted);
             if (dx11 && !table.containsKey(name)) name = null;
-            if (name == null) { plan.missing.add(NAMES[i]); continue; }
+            if (name == null) { plan.missing.add(wanted); continue; }
             plan.ids[i] = table.get(name); plan.names[i] = name; plan.resolved++;
         }
         return plan;
@@ -263,6 +307,7 @@ final class ApvpBatteryStream implements AutoCloseable {
         if (!VehicleProfile.usesE245Protocols()) return plan(null, true); // mismatched manual override on DX11
         Map<String, Integer> table = ApvpSignalConfig.load(ApvpSignalConfig.ROOT);
         if (VehicleProfile.readsCapiHybridTelemetry()) return plan(table, false, true);
+        if (VehicleProfile.uses800vPackSignals()) return planE371(table);
         if (table == null) { Log.i(TAG, "No APVP signal table; using built-in signal ids"); return BUILT_IN; }
         Plan plan = plan(table);
         if (plan.resolved == 0) { Log.w(TAG, "APVP signal table has none of the battery signals; using built-in ids"); return BUILT_IN; }
@@ -448,7 +493,7 @@ final class ApvpBatteryStream implements AutoCloseable {
         void reset() { sensor=Double.NaN; temp=Double.NaN; }
     }
 
-    /** {sensor 1..24, degC -40..120} from an integral sensor number and temperature, else null. */
+    /** {sensor 1..MAX_SENSORS, degC -40..120} from an integral sensor number and temperature, else null. */
     static int[] cellTempPair(double[] pair) {
         double sensor=pair[0],temp=pair[1];
         if(!Double.isFinite(sensor) || !Double.isFinite(temp) || sensor!=Math.rint(sensor)) return null;
@@ -484,8 +529,8 @@ final class ApvpBatteryStream implements AutoCloseable {
                 // A name/ID disagreement can identify a different property on another revision of DX11.
                 if (name.isEmpty() ? id == plan.ids[i] : name.equals(plan.names[i]) && (id == 0 || id == plan.ids[i])) index = i;
             } else if (name.isEmpty() ? id == plan.ids[i]
-                    : name.equals(plan.names[i]) || (!plan.capiHybrid && name.equals(NAMES[i]))) {
-                // CAPI hybrids subscribe to the displayed electric range, not the different legacy prediction.
+                    : name.equals(plan.names[i]) || (!plan.capiHybrid && !plan.e371 && name.equals(NAMES[i]))) {
+                // CAPI hybrids and E371-A2 must never fall back to legacy NAMES[i] (e.g. halved HvBattUDc / dead HvBattIDc1).
                 index = i;
             }
         }
@@ -505,7 +550,10 @@ final class ApvpBatteryStream implements AutoCloseable {
             else listener.scalar(id, plan.dx11 && !lynk08ValueValid(id, scalar) ? Double.NaN : scalar);
         }
         if(struct && bytes!=null) {
-            int[] data=structData(bytes,id==CELL_UI_ARRAY?24:6);
+            int expectedLen = id == CELL_UI_ARRAY
+                    ? (plan.e371 && "PA_HvBattCellUIInfo32960_Res".equals(plan.names[index]) ? 32 : 24)
+                    : (plan.e371 ? 16 : 6);
+            int[] data=structData(bytes,expectedLen);
             if(data==null) return;
             if(id==CELL_UI_ARRAY) listener.cells(data); else listener.cellTemps(data);
         }

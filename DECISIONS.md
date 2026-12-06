@@ -1,5 +1,30 @@
 # Decisions
 
+## 2026-12-06 · 1.9.16 / 43：领克 10 EV（`E371-A2` / `DHU067L`，800V 纯电）L2 诊断包只读适配
+
+- 基于车主提供的 EVCC 3.5.45 完整诊断导出（SA8295P / Android 12 / 2560×1600，`ro.product.model = E371-A2`、`ro.product.name = DHU067L`、`INFO_MODEL = 999722`；VHAL 1,579 项 + APVP 4,339 项 + CAN 17,807 项三源同时在线，纯电 800V LFP，无燃油/发动机有效信号）落地 Tier 1 只读适配（EVCC 开放 API 优先 + 源隔离原生 APVP/VHAL 回退；在未审计 `gee.json` 原始帧布局前禁用 E245 原生 `canspi` CAN）：
+  - **车型识别与能力隔离（`VehicleProfile`）**：新增 `LYNK_10_EV("领克 10 EV", "Lynk & Co 10 EV", "E371-A2")`，仅精确匹配 `Build.MODEL == "e371-a2"`（其他 `E371*` 与裸 `DHU067L` 维持 `GENERIC`）；检测到 `LYNK_10_EV` 后手动切走进入 `Route.UNMATCHED` 防止误读半压；偏好键加 `"e371."` 前缀避免继承旧版以 `GENERIC` 运行时缓存的 `usableWh` / `socWindow`。将 `MAX_CELLS` 提至 `260`、`MAX_SENSORS` 提至 `48`。新增语义能力 `uses800vPackSignals()`、`uses32960CellTelemetry()`、`perfVehicleSpeedIsKmh()`、`prefersElectricEnduranceRange()`、`readsClimatePowerSignals()`。
+  - **9 项已核验信号差异**：
+    1. **800V 电池电压**：原 `HvBattUDc = 393.0 V`（及 `INFO_EV_BATTERY_CAPACITY = 49,439.4 Wh`）严格折半；改用 `HvBattUDc800`（`785.75 V`，回退 `CAN HvBattUDc32960 = 785.8 V`）。
+    2. **电池电流**：原 `HvBattIDc1` / `HvBattDCDispCurr` 行驶中恒为 `0 A`；改用 `HvBattDCDispCurrNew`（`2.6 → 3.0 A`，回退 `CAN HvBattIDcNew / HvBattIDc32960`）。低速滑行工况功率闭合误差约 3%（电机 `1,488 W` + DC-DC `560 W` + 空调 `248 W` = `2,296 W ≈ 2.92 A @ 785.75 V`），证实放电为正。
+    3. **单驱 900V 电机**：原 `IsgUDc/IDc` 与 `WhlMotSysUdc/UDc800` 为 `0`、`CAN WhlMotSysIdc = -818.8 A` 无效；改用 `WhlMotSysUDc900`（`783.2 V`）与 `WhlMotSysIDc900`（`1.8 → 2.0 A`，回退 `CAN IemGenericNew2RMSUdc/Idc`）。
+    4. **240 串单体电压（4 帧头）**：`PA_HvBattCellUIInfo_Res`（24 B，4×6 B）与回退 `PA_HvBattCellUIInfo32960_Res`（32 B，4×8 B）均为 `frames = 244, number = frame - 3`（`cells = frames - 4 = 240`，`240 × 3.274 V = 785.76 V`）。新增独立纯函数 `decodeCells4Header` 与 `decodeCells32960`（跳过零填充并去重），保持 E245 3 帧头 `decodeCells` 原样不变。最高单体编号改读 `CAN CellUMaxId`（`11`），忽略 `APVP HvBattVoltMaxSerlNr`（电池包序号 `1`）。
+    5. **33 路 GB/T 32960 温度**：无 `PA_HvBattCellTinfo_Res`，旧平面信号 `HvBattCellTInfoHvBattSnsrT = -28` 为错位帧字段（严格屏蔽）；新增 `decodeCellTemps32960` 解析 `PA_HvBattCellTInfo32960_Res`（16 B，2×8 B，`frames = 36, sensor = frame - 2, sensors = 33, tempC = raw - 40`，实测 `S9 = 22 °C`、`S10 = 20 °C` 吻合 `HvBattTMin/TAvg/TMax = 19.1/20.7/22.9 °C`）。
+    6. **车速单位**：`VHAL PERF_VEHICLE_SPEED = 5.00` 直接为 `km/h`（`VehSpdLgtA = 1.17–1.27 m/s`），避免重复 `× 3.6`。
+    7. **表显 SOC 窗口**：`HvBattSoc = 35.95 %` 直接对应表显 `36 %`（`HvBattSocLimMin/Max = 2..100 %`），启用 `bmsSocIsDisplayedSoc() = true`。
+    8. **续航、充电目标与 VHAL 厂商 ID**：`RANGE_REMAINING` 状态为 `错误`，优先读取 `SENSOR_TYPE_ENDURANCE_MILEAGE_EV`（`0x21607268`，`239 km`）与 `DstEstimdToEmptyForDrvgElecPredTyp2`（`239 km`），最后回退 `RANGE_REMAINING`；充电目标改用 `BookChrgnTarValFb`（`100 %`）；原生 VHAL 回退映射非冲突 ID `0x2160728B`（`TYPE_EV_BATTERY_PERCENTAGE`）与 `0x2160728C`（`TYPE_CHARGING_ENDURANCE_MILEAGE`）。
+    9. **热管理与原生 CAN 守卫**：`HvCabinThermPwrCns / HvBattThermPwrCns / AcEgyDistbn / ThmEgyDistbn` 均为 `0`，启用 `thermalPowerNotReported() = true`，同时保留 `CAN ClimaPwrCns`（`248 W`）与 `CAN HvBattClimaPwr`（`0 W`）作为数据页与设置页独立诊断行；同步修复 `BatteryDataHub` 中 `SohRecorder` 回退调用 `fetchEgyCdn()` 仅检查 `usesE245Protocols()` 的既有遗漏，收紧为 `usesE245CanLayout()`。
+  - **高密度 UI 适配**：`CellsView` 新增 `moduleGrid`（`<= 36` 保持 3 行不变，`60` 串折为 `5×12`）与 `sensorGrid`（`<= 16` 保持 1 行不变，`33` 路温感折为 `2×17`），窄瓦片自适应内边距与字号；`PackSchematicView` 修正非 12 路命名温感时极值副标题重复显示 `"S10 · S10"` 为 `"S10"`。
+- **验证分级**：
+  - 本地验证：`:battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease` 全部通过（500 项 JVM 单测 0 失败、`ReadOnlyPolicyTest` / `I18nStringsTest` / `Lynk10EvTest` / `PackAdaptsTest` / `LynkZ20Test` 全部通过，`lintRelease` 0 错误、12 项既有警告未新增）。
+  - 模拟器 / 固件 VM UI 巡检：未执行。
+  - **尚未实车验证（L2）**，后续装车需重点核对：
+    1. 交/直流充电与强动能回收时的 `HvBattDCDispCurrNew` 负号极性（及大功率直流快充下 `DCChaPwrAct` 上限/量纲）。
+    2. `PA_HvBattCellUIInfo_Res` / `PA_HvBattCellUIInfo32960_Res` `frame = 0..3` 头帧及完整 `240/240` 串、`33/33` 路温感轮询收敛。
+    3. 高负载制冷/制热时 `CAN ClimaPwrCns`、`HvBattClimaPwr` 与 `AcEgyDistbn / ThmEgyDistbn` 变化是否反映完整高压热管理负载。
+    4. 双电机四驱版（如有 `Iem2*` 活跃）前/后电机功率与原始 `gee.json` DBC（若需补齐原生 `canspi` CAN 回退）。
+- 按用户授权递增版本至 `1.9.16`（`versionCode 43`，包名 `com.catfish.battery`，`minSdk 28`，正式签名 `9ba0cfc4…e7d2`），提交并推送 `main` 与 `v1.9.16` 标签，由 GitHub Actions 自动构建签名发布至 GitHub Releases 并上传上线 EVCC 应用商店，实际结果以 CI 流水线为准。
+
 ## 2026-12-03 · 1.9.15 / 42：领克 Z20（E335 纯电）实车适配、原生 VHAL 握手与内部键去重修复
 
 - 以 PR #2（`lemonwillbebetter`，保留提交 `005fb3b` 合入历史，移除根目录草稿文档）为起点，先对领克 Z20 实车（`se1000_e335_slave` / Android 11 / 2560×1600 / `user 11`）完成全量只读摸底，再落地纯电协议、数据与界面适配：

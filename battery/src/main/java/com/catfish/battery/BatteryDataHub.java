@@ -76,7 +76,7 @@ final class BatteryDataHub {
                 () -> {
                     Double evccSoh = EvccApiChannel.bmsSohPct();
                     if (evccSoh != null) return evccSoh;
-                    return VehicleProfile.usesE245Protocols() ? Double.valueOf(SohRecorder.fetchEgyCdn()) : null;
+                    return VehicleProfile.usesE245CanLayout() ? Double.valueOf(SohRecorder.fetchEgyCdn()) : null;
                 });
         soh.setOdometer(() -> CarSignals.value(CarSignals.Q.ODOMETER));
         VehicleBatteryReader cellsFrom = reader;
@@ -222,7 +222,7 @@ final class BatteryDataHub {
             carSoc = display.known() ? display.v : null;
         } else {
             Double evCarSoc = EvccApiChannel.useEvcc() ? EvccApiChannel.scalar(CarSignals.TYPE_EV_BATTERY_PERCENTAGE, 0, 100) : null;
-            Float nativeCarSoc = VhalStream.floats().get(CarSignals.TYPE_EV_BATTERY_PERCENTAGE);
+            Float nativeCarSoc = VhalStream.floats().get(CarSignals.nativeEvBatteryPctId());
             carSoc = evCarSoc != null ? evCarSoc : (nativeCarSoc == null || !Float.isFinite(nativeCarSoc) ? null : nativeCarSoc.doubleValue());
         }
         json = json.substring(0, json.length() - 1) + ",\"socCar\":" + (carSoc == null ? "null" : carSoc)

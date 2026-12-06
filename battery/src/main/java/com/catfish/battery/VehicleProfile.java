@@ -34,6 +34,8 @@ final class VehicleProfile {
         LYNK_08_2026("领克 08（26 款）", "Lynk & Co 08 (2026)", "DX11-A1"),
         // Lynk & Co Z20 (pure EV, se1000_e335_slave): SiEngine VHAL ids matching DX11, but a BEV with no hybrid signals.
         LYNK_Z20("领克 Z20", "Lynk & Co Z20", "E335"),
+        // Lynk & Co 10 EV (pure 800 V EV, E371-A2 / DHU067L): E245-family route with 800 V / 900 V and GB/T 32960 signals.
+        LYNK_10_EV("领克 10 EV", "Lynk & Co 10 EV", "E371-A2"),
         GENERIC("--", "--", "");
 
         final String zh, en, code;
@@ -45,7 +47,7 @@ final class VehicleProfile {
 
     /** Nominal LFP cell voltage. */
     static final double CELL_V = 3.2;
-    static final int MAX_CELLS = 200, MAX_SENSORS = 24;
+    static final int MAX_CELLS = 260, MAX_SENSORS = 48;
     /** ShowTypOfDTESet: 1 = rated (NormalType), 2 = dynamic. */
     static final int RANGE_RATED = 1, RANGE_DYNAMIC = 2;
 
@@ -85,6 +87,9 @@ final class VehicleProfile {
     static Identification identify(String buildModel, String buildProduct, String vhalInfoModel) {
         String m = norm(buildModel), info = norm(vhalInfoModel);
         VehiclePlatform platform = VehiclePlatform.of(buildProduct);
+        // Diagnostic export 2026-12-06: Build.MODEL E371-A2, PRODUCT DHU067L, INFO_MODEL 999722 (shared with E245/DX11-A1).
+        // Match the exact E371-A2 build only; other E371 variants and bare DHU067L stay generic until checked.
+        if (m.equals(LYNK_10_EV_BUILD)) return new Identification(Model.LYNK_10_EV, "Build.MODEL");
         // the 2026 Lynk 08 checked on a car (2026-12-02: Build.MODEL DX11-A1, PRODUCT DHU065L, INFO_MODEL 999722 as on the
         // Galaxy E5): before the guard that keeps other DX11 builds off the 2023 protocol
         if (m.equals(LYNK_08_2026_BUILD)) return new Identification(Model.LYNK_08_2026, "Build.MODEL");
@@ -127,7 +132,7 @@ final class VehicleProfile {
         return named == null ? UNKNOWN : new Identification(named, "VHAL INFO_MODEL");
     }
 
-    static final String STARSHIP_7_BUILD = "p145-a1-e04", LYNK_08_2026_BUILD = "dx11-a1";
+    static final String STARSHIP_7_BUILD = "p145-a1-e04", LYNK_08_2026_BUILD = "dx11-a1", LYNK_10_EV_BUILD = "e371-a2";
 
     /** Z20's build model is se1000_e335_slave; accept the bare e335 code too (normalized lower-case). */
     private static boolean isZ20Code(String model) {
@@ -228,6 +233,7 @@ final class VehicleProfile {
     // Keep the original keys for existing installations. An 08 may already have run the older
     // app as a generic vehicle; its old E245-derived SOC window is not evidence about this pack.
     private static String packKey(String key) {
+        if (uses800vPackSignals()) return "e371." + key;
         if (usesE245Protocols()) return key;
         return (usesLynk08Signals() ? "lynk08." : usesE22hCapiSignals() ? "e22h." : "unmatched.") + key;
     }
@@ -401,7 +407,8 @@ final class VehicleProfile {
     /** A China-market car: prices in CNY by default. */
     private static boolean chinaMarket() {
         return !usesE245Protocols() || model == Model.GALAXY_E5 || model == Model.STARSHIP_7 || model == Model.LYNK_08_2026
-                || model == Model.GALAXY_L6_EMI || model == Model.STARSHIP_7_2025 || model == Model.XINGYUAN;
+                || model == Model.GALAXY_L6_EMI || model == Model.STARSHIP_7_2025 || model == Model.XINGYUAN
+                || model == Model.LYNK_10_EV;
     }
 
     /** The 2026 Galaxy Starship 7 EM-i on the E245 data paths: a plug-in hybrid (see the capabilities below). */
@@ -424,7 +431,8 @@ final class VehicleProfile {
 
     static Route routeFor(Model detected, Model selected, boolean familyOnly) {
         if (otherDx11Generation || (familyOnly && selected == null)) return Route.UNMATCHED;
-        if ((detected == Model.GALAXY_L6_EMI || detected == Model.STARSHIP_7_2025 || detected == Model.XINGYUAN)
+        if ((detected == Model.GALAXY_L6_EMI || detected == Model.STARSHIP_7_2025 || detected == Model.XINGYUAN
+                || detected == Model.LYNK_10_EV)
                 && selected != null && selected != detected)
             return Route.UNMATCHED;
         // a 2026 Lynk 08 never reads through the 2023 DX11 or Z20 SiEngine vendor ids, even when picked by hand
@@ -466,14 +474,30 @@ final class VehicleProfile {
      * (-81 / -77 °C vs 20 °C ambient), while APVP LeFrnt/RiFrnt/LeRe/RiReTireMsgT report exact °C (19 / 19 / 23 / 19).
      */
     static boolean usesApvpTireTemps() { return usesLynk08Signals() && !hasCombustionEngine(); }
-    /** Pure-EV SiEngine traction bus: WhlMotSysUdc/Idc is the sole traction motor (IsgUDc/Idc stay 0 V / 0 A). */
-    static boolean usesWhlMotSingleMotor() { return usesLynk08Signals() && !hasCombustionEngine(); }
-    /** Real-car verified on Z20 (2026-12-03): VHAL CHARGE_FUNC_CHARGING_SOC is absent; APVP BookChrgnTarValFb reports %. */
-    static boolean usesApvpChargeTargetFeedback() { return usesLynk08Signals() && !hasCombustionEngine(); }
+    /** Pure-EV single traction bus: WhlMotSys carries the sole traction motor (IsgUDc/Idc stay 0 V / 0 A). */
+    static boolean usesWhlMotSingleMotor() {
+        return (usesLynk08Signals() && !hasCombustionEngine()) || uses800vPackSignals();
+    }
+    /** Charge target SOC comes from APVP/CAN BookChrgnTarValFb (Z20 lacks VHAL target; E371-A2 Prpsn* stays 0). */
+    static boolean usesApvpChargeTargetFeedback() {
+        return (usesLynk08Signals() && !hasCombustionEngine()) || uses800vPackSignals();
+    }
+    /** 800 V GEEA 3.0 pure EV (E371-A2): HvBattUDc is halved and HvBattIDc1 is dead zero; use 800 V / 900 V signals. */
+    static boolean uses800vPackSignals() { return usesE245Protocols() && model() == Model.LYNK_10_EV; }
+    /** 4-header cell UI struct (cells = frames - 4) and GB/T 32960 temperature struct (sensors = frames - 3). */
+    static boolean uses32960CellTelemetry() { return uses800vPackSignals(); }
+    /** VHAL PERF_VEHICLE_SPEED is already reported in km/h (5.00 vs VehSpdLgtA 1.17-1.27 m/s on E371-A2). */
+    static boolean perfVehicleSpeedIsKmh() { return uses800vPackSignals(); }
+    /** Read SENSOR_TYPE_ENDURANCE_MILEAGE_EV ahead of VHAL RANGE_REMAINING (combined on hybrids; ERROR on E371-A2). */
+    static boolean prefersElectricEnduranceRange() { return rangeRemainingIsCombined() || uses800vPackSignals(); }
+    /** Subscribes CAN ClimaPwrCns / HvBattClimaPwr diagnostic rows on the data sheet. */
+    static boolean readsClimatePowerSignals() { return readsCapiHybridTelemetry() || uses800vPackSignals(); }
     static boolean supportsCanOdometerOverride() { return usesLynk08Signals(); }
     static boolean hasNativeCarPropertyReadings() { return usesLynk08Signals(); }
-    // CAPI hybrids require their independently audited firmware gates as well as the model capability.
-    static boolean usesE245CanLayout() { return usesE245Protocols() && !readsCapiHybridTelemetry(); }
+    // CAPI hybrids and E371-A2 require their own audited DBC gates; never attach the E245 raw CAN layout there.
+    static boolean usesE245CanLayout() {
+        return usesE245Protocols() && !readsCapiHybridTelemetry() && !uses800vPackSignals();
+    }
     static boolean usesL6CanLayout() { return usesE245Protocols() && model() == Model.GALAXY_L6_EMI; }
     static boolean usesP145CanLayout() { return usesE245Protocols() && model() == Model.STARSHIP_7_2025; }
     static boolean hasNativeCanStream() { return usesE245CanLayout() || usesL6CanLayout() || usesP145CanLayout(); }
@@ -510,7 +534,8 @@ final class VehicleProfile {
      * cannot be had is not shown at all). A value that comes later (a charge, a fit, a measurement) appears then.
      */
     static boolean hidesUnavailableReadings() {
-        return usesLynk08Signals() || usesE22hCapiSignals() || geea3Hybrid() || readsCapiHybridTelemetry();
+        return usesLynk08Signals() || usesE22hCapiSignals() || geea3Hybrid() || readsCapiHybridTelemetry()
+                || uses800vPackSignals();
     }
 
     /** The Cells view (cell voltages and sensor temperatures) has something to show on this car. */
@@ -565,14 +590,15 @@ final class VehicleProfile {
      * unverified AC power byte in 0x2870035c and no battery thermal power).
      */
     static boolean thermalPowerNotReported() {
-        return (geea3Hybrid() && !usesEnergyDistributionThermalLoads()) || usesE22hCapiSignals();
+        return (geea3Hybrid() && !usesEnergyDistributionThermalLoads()) || usesE22hCapiSignals()
+                || uses800vPackSignals();
     }
 
     /**
      * The cluster's SOC is the BMS SOC itself (DX11-A1: 86.65 -> 87, 54.55 -> 55, 25.85 -> 26 in 25 fleet logs; Starship 7:
-     * 98.65 -> 99): no mapping through the CAN SOC window (1 .. 100 % there), which fits the Galaxy E5 only.
+     * 98.65 -> 99; E371-A2: 35.95 -> 36 with 2..100 window): no mapping through the CAN SOC window.
      */
-    static boolean bmsSocIsDisplayedSoc() { return geea3Hybrid(); }
+    static boolean bmsSocIsDisplayedSoc() { return geea3Hybrid() || uses800vPackSignals(); }
 
     /** Fuel level and range, combined range and engine speed are read on the E245 paths (VHAL + APVP). */
     static boolean readsE245HybridTelemetry() { return geea3Hybrid() || readsCapiHybridTelemetry(); }

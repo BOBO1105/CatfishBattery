@@ -1106,9 +1106,13 @@ final class PackSchematicView extends View {
         }
         extreme(c,l+16,"\u25b2 " + I18n.t("Highest cell"),data.highCellV,data.highCell == 0 ? I18n.t("cell") + " --" : I18n.t("cell") + " #" + data.highCell,ink());
         extreme(c,l+16+col,"\u25b2 " + I18n.t("Hottest"),hot == 0 ? UiFormat.MISSING : data.sensorReadings[hot-1] + "C",
-                hot == 0 ? I18n.t("sensor") + " --" : "S" + hot + " \u00b7 " + sensorName(hot),hot == 0 ? ink() : bandInk(data.sensorBands[hot-1],ink()));
+                hot == 0 ? I18n.t("sensor") + " --" : sensorExtremeLabel(hot),hot == 0 ? ink() : bandInk(data.sensorBands[hot-1],ink()));
         extreme(c,l+16+2*col,"\u25bc " + I18n.t("Coolest"),cool == 0 ? UiFormat.MISSING : data.sensorReadings[cool-1] + "C",
-                cool == 0 ? I18n.t("sensor") + " --" : "S" + cool + " \u00b7 " + sensorName(cool),ink());
+                cool == 0 ? I18n.t("sensor") + " --" : sensorExtremeLabel(cool),ink());
+    }
+
+    private String sensorExtremeLabel(int number) {
+        return data.namedSensors ? "S" + number + " \u00b7 " + sensorName(number) : "S" + number;
     }
 
     private void extreme(Canvas c,float x,String head,String main,String sub,int color) {
