@@ -31,12 +31,14 @@ final class HealthPage extends FrameLayout {
     private final TextView simpleTab, expertTab;
     private final View simple, expert;
     private final HealthChartView.Ring ring;
-    private final TextView soh, verdict, meta, rateKm, rateYear, projection, collectHead, collectBody, sinceNew;
-    private final View rates, collect, sinceKicker, sinceRule;
+    private final TextView soh, verdict, meta, rateKm, rateYear, projection, collectHead, collectBody, sinceNew, kicker;
+    private final View rates, collect, sinceKicker, sinceRule, doipCard;
+    private final TextView doipMeta, doipVal1, doipNote1, doipVal2, doipNote2, doipVal3, doipNote3, doipVal4, doipNote4;
     private final LinearLayout collectTrack;
     private final HealthChartView byTime, byKm, byDiff, byUsable;
     private final LinearLayout table;
     private boolean expertShown, visible;
+    private long lastDoipTs;
 
     HealthPage(Context context) {
         super(context);
@@ -49,15 +51,8 @@ final class HealthPage extends FrameLayout {
         head.setMinimumHeight(ui.dp(76));
         LinearLayout titles = ui.column();
         titles.addView(ui.title("Battery health"));
-        TextView kicker = ui.kicker();
-        // the Galaxy E5 cannot read the BECM (VehicleProfile.becmSohReadable): its SOH is the BMS's, over CAN, in Park
-        boolean becm = VehicleProfile.becmSohReadable();
-        ChargingUi.set(kicker, becm ? "SOH from the BECM, once a day in Park · tap to read now"
-                : "BMS health readings are recorded when available in Park.");
-        if (becm) kicker.setOnClickListener(v -> {
-            BatteryDataHub.readBecmSohNow();
-            android.widget.Toast.makeText(context, I18n.t("Reading the BECM (Park only)…"), android.widget.Toast.LENGTH_SHORT).show();
-        });
+        kicker = ui.kicker();
+        updateKicker(context);
         titles.addView(kicker);
         head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout rail = ui.row();
@@ -124,7 +119,7 @@ final class HealthPage extends FrameLayout {
         ((LinearLayout.LayoutParams) collectTrack.getLayoutParams()).topMargin = ui.dp(20);
         collectCol.addView(collectTrack);
         collectBody = ui.text(24, ui.muted, 400);
-        ChargingUi.set(collectBody, I18n.f(becm ? "A rate needs readings over %d days and at least one SOH change. "
+        ChargingUi.set(collectBody, I18n.f(BatteryDataHub.isDoipActiveForVehicle() ? "A rate needs readings over %d days and at least one SOH change. "
                 + "The BECM is read once a day when the app opens in Park."
                 : "A rate needs readings over %d days and at least one SOH change.",
                 HealthModel.MIN_DAYS));
@@ -141,7 +136,37 @@ final class HealthPage extends FrameLayout {
         collectCol.addView(sinceNew, margins(ChargingUi.fillWidth(), 12));
         collect = collectCol;
         right.addView(collectCol, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        simpleRow.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.4f));
+
+        // Optional DoIP deep checkup card: shown only when the vehicle actually returns DoIP checkup metrics;
+        // completely GONE on unsupported vehicles so their original Simple view remains unchanged.
+        LinearLayout doipPanel = ui.column();
+        doipPanel.setPadding(ui.dp(26), ui.dp(22), ui.dp(26), ui.dp(22));
+        ui.panel(doipPanel);
+        LinearLayout doipHead = ui.row();
+        TextView doipTitle = ui.label(21);
+        ChargingUi.set(doipTitle, "DOIP DEEP CHECKUP");
+        doipHead.addView(doipTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        doipMeta = ui.text(19, ui.muted, 400);
+        doipHead.addView(doipMeta, ChargingUi.wrap());
+        doipPanel.addView(doipHead, ChargingUi.fillWidth());
+        LinearLayout doipGrid = ui.row();
+        doipGrid.setGravity(Gravity.NO_GRAVITY);
+        TextView[] col1 = doipTile(doipGrid, "CELL SOC SPREAD", false);
+        doipVal1 = col1[0]; doipNote1 = col1[1];
+        TextView[] col2 = doipTile(doipGrid, "AGED CAPACITY", true);
+        doipVal2 = col2[0]; doipNote2 = col2[1];
+        TextView[] col3 = doipTile(doipGrid, "12 V HEALTH", true);
+        doipVal3 = col3[0]; doipNote3 = col3[1];
+        TextView[] col4 = doipTile(doipGrid, "CHARGER & COOLANT", true);
+        doipVal4 = col4[0]; doipNote4 = col4[1];
+        doipPanel.addView(doipGrid, margins(ChargingUi.fillWidth(), 16));
+        doipPanel.setVisibility(View.GONE);
+        doipCard = doipPanel;
+
+        LinearLayout rightCol = ui.column();
+        rightCol.addView(right, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        rightCol.addView(doipPanel, margins(ChargingUi.fillWidth(), 18));
+        simpleRow.addView(rightCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.4f));
         simple = simpleRow;
         body.addView(simpleRow, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -176,6 +201,11 @@ final class HealthPage extends FrameLayout {
 
     void setVisibleNow(boolean visible) { this.visible = visible; }
 
+    /** Refreshes the Health page once a background open-time or manual DoIP checkup completes. */
+    void refreshIfDoipUpdated(DoipSnapshot latest) {
+        if (visible && latest != null && latest.timestampMs > 0 && latest.timestampMs != lastDoipTs) refresh();
+    }
+
     /** Reads soh.csv off the UI thread; called when the page is shown (SOH changes at most once a day). */
     void refresh() {
         ChargingUi.background(() -> {
@@ -183,7 +213,8 @@ final class HealthPage extends FrameLayout {
                 List<SohRecorder.Entry> rows = BatteryDataHub.sohEntries();
                 HealthModel model = HealthModel.from(rows, System.currentTimeMillis(), TimeZone.getDefault());
                 List<PackEnergy.Entry> usable = BatteryDataHub.usableEntries();
-                main.post(() -> { if (visible) { render(model); renderUsable(usable); } });
+                DoipSnapshot doip = BatteryDataHub.latestDoip();
+                main.post(() -> { if (visible) { render(model); renderUsable(usable); renderDoip(doip); } });
             } catch (RuntimeException e) {
                 Log.e(TAG, "Health page load failed", e);
             }
@@ -251,6 +282,79 @@ final class HealthPage extends FrameLayout {
                 n == 0 ? "" : UiFormat.date(rows.get(0).ts, zone), n == 0 ? "" : UiFormat.date(rows.get(n - 1).ts, zone));
         int live = VehicleProfile.usableWh();
         if (live > 0) ChargingUi.set(meta, meta.getText() + " · " + I18n.f("Usable %s (BMS)", UiFormat.fixed(live / 1000d, 1, " kWh")));
+    }
+
+    private void updateKicker(Context context) {
+        boolean becm = BatteryDataHub.isDoipActiveForVehicle();
+        ChargingUi.set(kicker, becm ? "DoIP SOH & deep checkup on open in Park · tap to read now"
+                : "BMS health readings are recorded when available in Park.");
+        if (becm) {
+            kicker.setOnClickListener(v -> {
+                BatteryDataHub.readBecmSohNow();
+                android.widget.Toast.makeText(context, I18n.t("Reading the BECM (Park only)…"), android.widget.Toast.LENGTH_SHORT).show();
+            });
+        } else {
+            kicker.setOnClickListener(null);
+            kicker.setClickable(false);
+        }
+    }
+
+    private void renderDoip(DoipSnapshot d) {
+        updateKicker(getContext());
+        if (d == null || !d.hasDeepHealthMetrics()) {
+            lastDoipTs = 0L;
+            doipCard.setVisibility(View.GONE);
+            return;
+        }
+        lastDoipTs = d.timestampMs;
+        doipCard.setVisibility(View.VISIBLE);
+        String timeText = d.timestampMs > 0 ? UiFormat.date(d.timestampMs, TimeZone.getDefault()) : "";
+        ChargingUi.set(doipMeta, timeText.isEmpty() ? I18n.f("%d DIDs", d.respondedCount)
+                : timeText + " \u00b7 " + I18n.f("%d DIDs", d.respondedCount));
+
+        double spread = d.cellSocSpreadPct();
+        ChargingUi.set(doipVal1, Double.isFinite(spread) ? UiFormat.fixed(spread, 2, " %") : UiFormat.MISSING);
+        ChargingUi.set(doipNote1, Double.isFinite(d.cellSocMinPct) && Double.isFinite(d.cellSocMaxPct)
+                ? UiFormat.fixed(d.cellSocMinPct, 1, "") + "\u2013" + UiFormat.fixed(d.cellSocMaxPct, 1, " %") : UiFormat.MISSING);
+
+        double cap = Double.isFinite(d.estCapacityAh) ? d.estCapacityAh : d.estCapacity2Ah;
+        ChargingUi.set(doipVal2, Double.isFinite(cap) ? UiFormat.fixed(cap, 1, " Ah") : UiFormat.MISSING);
+        ChargingUi.set(doipNote2, Double.isFinite(d.dischargeLimitKw)
+                ? I18n.f("Max out %.0f kW", d.dischargeLimitKw) : UiFormat.MISSING);
+
+        String lvMain = Double.isFinite(d.lvTempC) ? UiFormat.fixed(d.lvTempC, 1, " \u00b0C") : UiFormat.MISSING;
+        if (d.lvServiceDays >= 0) lvMain = Double.isFinite(d.lvTempC)
+                ? UiFormat.fixed(d.lvTempC, 1, "\u00b0") + " \u00b7 " + I18n.f("%d d", d.lvServiceDays)
+                : I18n.f("%d d", d.lvServiceDays);
+        ChargingUi.set(doipVal3, lvMain);
+        String lvSub = Double.isFinite(d.lvQuiescentMa) ? I18n.f("Idle %.0f mA", d.lvQuiescentMa) : "";
+        if (Double.isFinite(d.lvCapacityAh)) lvSub = lvSub.isEmpty()
+                ? UiFormat.fixed(d.lvCapacityAh, 0, " Ah") : lvSub + " \u00b7 " + UiFormat.fixed(d.lvCapacityAh, 0, " Ah");
+        ChargingUi.set(doipNote3, lvSub.isEmpty() ? UiFormat.MISSING : lvSub);
+
+        String chgMain = Double.isFinite(d.dcdcPcbTempC) && Double.isFinite(d.obcTempC)
+                ? "DC " + UiFormat.fixed(d.dcdcPcbTempC, 0, "\u00b0") + " \u00b7 OBC " + UiFormat.fixed(d.obcTempC, 0, "\u00b0")
+                : Double.isFinite(d.hvCoolantTempHiResC) ? UiFormat.fixed(d.hvCoolantTempHiResC, 1, " \u00b0C") : UiFormat.MISSING;
+        ChargingUi.set(doipVal4, chgMain);
+        String coolPart = Double.isFinite(d.hvCoolantTempHiResC) ? I18n.f("Coolant %.1f°", d.hvCoolantTempHiResC) : "";
+        String ambPart = Double.isFinite(d.ambientTempC) ? I18n.f("Amb %.1f°", d.ambientTempC) : "";
+        String chgSub = !coolPart.isEmpty() && !ambPart.isEmpty() ? coolPart + " \u00b7 " + ambPart
+                : !coolPart.isEmpty() ? coolPart : !ambPart.isEmpty() ? ambPart : UiFormat.MISSING;
+        ChargingUi.set(doipNote4, chgSub);
+    }
+
+    private TextView[] doipTile(LinearLayout row, String label, boolean gap) {
+        if (gap) row.addView(ui.space(20, 1));
+        LinearLayout col = ui.column();
+        TextView k = ui.label(19);
+        ChargingUi.set(k, label);
+        col.addView(k);
+        TextView v = ui.oneLine(ui.text(32, ui.text, 700));
+        col.addView(v, margins(ChargingUi.fillWidth(), 6));
+        TextView n = ui.oneLine(ui.text(20, ui.muted, 400));
+        col.addView(n, margins(ChargingUi.fillWidth(), 4));
+        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return new TextView[] { v, n };
     }
 
     private LinearLayout tableRow(String[] cells, boolean header) {

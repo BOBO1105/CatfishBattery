@@ -70,7 +70,14 @@ final class CellsModel {
         int cellCount = SchematicData.cellCount(data);
         Map<Integer, Integer> cells = cellSamples(data, cellCount);
         int sensorCount = sensorCount(data);
-        Map<Integer, Integer> temps = sensorTemps(data, sensorCount);
+        Map<Integer, Double> exactTemps = sensorTempsExact(data, sensorCount);
+        Map<Integer, Integer> temps = new LinkedHashMap<>();
+        boolean fractionalTemps = false;
+        for (Map.Entry<Integer, Double> e : exactTemps.entrySet()) {
+            double d = e.getValue();
+            if (Math.abs(d - Math.rint(d)) > 0.005) fractionalTemps = true;
+            temps.put(e.getKey(), (int) Math.round(d));
+        }
         List<Integer> sorted = new ArrayList<>(cells.values());
         Collections.sort(sorted);
         int n = sorted.size();
@@ -99,14 +106,16 @@ final class CellsModel {
                     + (seen == 0 ? "" : " \u00b7 " + min + "\u2013" + max + " mV \u00b7 " + I18n.t("avg") + " " + Math.round((double) sum / seen));
             modules.add(new Module(MODULE_NAMES[m], head, tiles));
         }
-        Marks tempMarks = new Marks(temps);
+        DoubleMarks tempMarks = new DoubleMarks(exactTemps);
         List<Tile> sensors = new ArrayList<>();
         for (int s = 1; s <= sensorCount; s++) {
-            Integer v = temps.get(s);
+            Double dv = exactTemps.get(s);
             // the place names are those of the 12-sensor packs (EX5, Galaxy E5); other packs show the numbers only
             String name = VehicleProfile.hasEx5PackDrawing() && sensorCount == SENSORS ? " \u00b7 " + I18n.t(SENSOR_NAMES[s - 1]) : "";
-            sensors.add(new Tile("S" + s + name, StatusFormat.whole(v, " \u00b0C"),
-                    v == null ? WAIT : tempBand(v), tempMarks.of(v)));
+            String text = dv == null ? UiFormat.MISSING
+                    : fractionalTemps ? UiFormat.fixed(dv, 1, " \u00b0C") : StatusFormat.whole((int) Math.round(dv), " \u00b0C");
+            sensors.add(new Tile("S" + s + name, text,
+                    dv == null ? WAIT : tempBand((int) Math.round(dv)), tempMarks.of(dv)));
         }
         return new CellsModel(modules, sensors);
     }
@@ -164,6 +173,25 @@ final class CellsModel {
         return out;
     }
 
+    /** Valid sensor temperatures preserving DoIP 4B2C 0.01 °C fractional precision (falls back to integer APVP values). */
+    static Map<Integer, Double> sensorTempsExact(JSONObject data) { return sensorTempsExact(data, sensorCount(data)); }
+
+    static Map<Integer, Double> sensorTempsExact(JSONObject data, int sensorCount) {
+        Map<Integer, Double> out = new LinkedHashMap<>();
+        if (data == null || !data.optBoolean("streamConnected", false)) return out;
+        JSONArray a = data.optJSONArray("cellTemps");
+        for (int i = 0; a != null && i < a.length(); i++) {
+            JSONObject x = a.optJSONObject(i);
+            if (x == null) continue;
+            Integer s = whole(x.opt("sensor"));
+            Object tv = x.opt("tempC");
+            if (s == null || s < 1 || s > sensorCount || !(tv instanceof Number)) continue;
+            double d = ((Number) tv).doubleValue();
+            if (Double.isFinite(d) && d >= -40 && d <= 120) out.put(s, d);
+        }
+        return out;
+    }
+
     /** An integral JSON number, else null (Number.isInteger in the WebView). */
     static Integer whole(Object v) {
         if (!(v instanceof Number)) return null;
@@ -192,6 +220,29 @@ final class CellsModel {
             if (v == null || lo == null) return "";
             if (v.equals(lo) && !doneLo) { doneLo = true; return "\u25bc"; }
             if (v.equals(hi) && !doneHi) { doneHi = true; return "\u25b2"; }
+            return "";
+        }
+    }
+
+    private static final class DoubleMarks {
+        private final Double lo, hi;
+        private boolean doneLo, doneHi;
+
+        DoubleMarks(Map<Integer, Double> values) {
+            Double l = null, h = null;
+            for (Double v : values.values()) {
+                if (l == null || v < l) l = v;
+                if (h == null || v > h) h = v;
+            }
+            boolean spread = l != null && h - l > 1e-6;
+            lo = spread ? l : null;
+            hi = spread ? h : null;
+        }
+
+        String of(Double v) {
+            if (v == null || lo == null) return "";
+            if (Math.abs(v - lo) < 1e-6 && !doneLo) { doneLo = true; return "\u25bc"; }
+            if (Math.abs(v - hi) < 1e-6 && !doneHi) { doneHi = true; return "\u25b2"; }
             return "";
         }
     }

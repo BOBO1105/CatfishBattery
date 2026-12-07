@@ -101,9 +101,11 @@ final class DataSheet {
     private void build(JSONObject d, boolean withCells) {
         JSONObject sig = d.optJSONObject("signals"), flow = d.optJSONObject("flow"), v = d.optJSONObject("vehicle"),
                 bms = d.optJSONObject("bms"), win = d.optJSONObject("socWindow"), use = d.optJSONObject("energyUse"),
-                soh = d.optJSONObject("soh"), totals = d.optJSONObject("totals"), hy = d.optJSONObject("hybrid");
+                soh = d.optJSONObject("soh"), totals = d.optJSONObject("totals"), hy = d.optJSONObject("hybrid"),
+                doip = d.optJSONObject("doip");
         double volts = n(d, "battVoltageV"), amps = n(d, "battCurrentA"), lv = n(d, "lvBatteryV");
         double hiA = n(d, "dcdcHiA"), loA = n(d, "dcdcLoA");
+        double doipDcdcIn = n(d, "dcdcHvPowerDoipW");
         double nominalKwh = n(v, "kwh"), usable = Double.isFinite(n(bms, "leftWh")) ? n(bms, "leftWh") + n(bms, "roomWh") : n(v, "usableWh");
 
         telemetrySources = d.optJSONObject("telemetrySources");
@@ -172,7 +174,12 @@ final class DataSheet {
                     nmc ? "串数 × 容量 × 3.65 V（三元锂：曾出现高于 3.75 V 的单体）" : "串数 × 容量 × 3.2 V（磷酸铁锂：未出现高于 3.75 V 的单体）");
         }
         boolean pack800v = VehicleProfile.uses800vPackSignals();
-        row("Pack voltage", "电池包电压", f(volts, 1, " V"), source("battVoltageV", pack800v ? "HvBattUDc800" : "HvBattUDc"), "Measured", "实测");
+        boolean doipVolt = "DoIP BECM 4803".equals(source("battVoltageV", ""));
+        row("Pack voltage", "电池包电压", f(volts, doipVolt ? 2 : 1, " V"), source("battVoltageV", pack800v ? "HvBattUDc800" : "HvBattUDc"), "Measured", "实测");
+        if (doip != null && Double.isFinite(n(doip, "cellVoltageSumV"))) {
+            row("Cell voltage sum", "电芯电压总和", f(n(doip, "cellVoltageSumV"), 2, " V"), "DoIP BECM 497C",
+                    "Sum of all series cell voltages (0.01 V)", "全包串联电芯电压总和（0.01 V 精度）");
+        }
         row("Pack current", "电池包电流", f(amps, 1, " A"), source("battCurrentA", pack800v ? "HvBattDCDispCurrNew" : "HvBattIDc1"), VehicleProfile.hasVerifiedCurrentDirection() ? "Positive = out of the pack" : "Signed current as reported", VehicleProfile.hasVerifiedCurrentDirection() ? "正值为放电" : "保留车机上报的电流正负号");
         row("Pack power", "电池包功率", f(volts * amps / 1000, 2, " kW"), "", "Voltage × current", "电压 × 电流");
         double hi = n(d, "cellMaxV"), lo = n(d, "cellMinV");
@@ -188,9 +195,48 @@ final class DataSheet {
                     sources("HvBattTMax / TMin / TAvg", "battTempMaxC", "battTempMinC", "battTempAvgC"), "Reported by the BMS", "BMS 上报");
         }
         row("Temperature sensors", "温度传感器", n(v, "sensors") > 0 ? f(n(v, "sensors"), 0, "") : "", source("sensors", "HvBattCellTNr"), "Reported by the BMS", "BMS 上报");
-        double sohPct = Double.isFinite(n(bms, "sohPct")) ? n(bms, "sohPct") : n(soh, "pct");
-        row("State of health", "健康度 SOH", f(sohPct, 1, " %"), source("sohPct", Double.isFinite(n(bms, "sohPct")) ? "CAN 0x293 HvBattEgyCdn" : "BECM DID 496D / CAN"),
+        boolean becmSoh = soh != null && SohRecorder.BECM.equals(soh.optString("source")) && Double.isFinite(n(soh, "pct"));
+        double sohPct = becmSoh ? n(soh, "pct") : (Double.isFinite(n(bms, "sohPct")) ? n(bms, "sohPct") : n(soh, "pct"));
+        row("State of health", "健康度 SOH", f(sohPct, becmSoh ? 2 : 1, " %"),
+                becmSoh ? source("sohPct", "DoIP BECM 496D") : source("sohPct", Double.isFinite(n(bms, "sohPct")) ? "CAN 0x293 HvBattEgyCdn" : "BECM DID 496D / CAN"),
                 "Reported by the BMS", "BMS 上报");
+        if (doip != null) {
+            double socMax = n(doip, "cellSocMaxPct"), socMin = n(doip, "cellSocMinPct"), socAvg = n(doip, "cellSocAvgPct");
+            if (Double.isFinite(socMax) && Double.isFinite(socMin)) {
+                row("Cell SOC max / min / avg", "电芯 SOC 最高 / 最低 / 平均",
+                        join(" / ", f(socMax, 2, " %"), f(socMin, 2, " %"), f(socAvg, 2, " %")),
+                        "DoIP BECM 495E / 495F / 4960",
+                        "Per-cell SOC extremes from the BMS", "BMS 内部单体电芯 SOC 极值与均值");
+                row("Cell SOC spread", "电芯 SOC 极差", f(socMax - socMin, 2, " %"), "DoIP BECM 495E − 495F",
+                        "Highest cell SOC minus lowest: reveals imbalance on flat LFP voltage curves",
+                        "最高单体 SOC − 最低单体 SOC：在磷酸铁锂电压平台区也能识别电芯失衡");
+            }
+            double cap1 = n(doip, "estCapacityAh"), cap2 = n(doip, "estCapacity2Ah");
+            if (Double.isFinite(cap1) || Double.isFinite(cap2)) {
+                row("Estimated capacity (aged)", "BMS 估算容量（含衰减）",
+                        Double.isFinite(cap1) && Double.isFinite(cap2) ? f(cap1, 2, " Ah") + " / " + f(cap2, 2, " Ah")
+                                : f(Double.isFinite(cap1) ? cap1 : cap2, 2, " Ah"),
+                        "DoIP BECM 4947 / EE02",
+                        "Live aged pack capacity estimated by the BMS", "BMS 实时估算的含衰减电池容量");
+            }
+            double chgLim = n(doip, "chargeLimitKw"), dchLim = n(doip, "dischargeLimitKw");
+            if (Double.isFinite(chgLim) || Double.isFinite(dchLim)) {
+                row("Charge / discharge power limit", "充 / 放电功率上限",
+                        join(" / ", f(chgLim, 1, " kW"), f(dchLim, 1, " kW")),
+                        "DoIP BECM 489C / 489E",
+                        "Maximum HV charge and discharge power allowed by the BMS", "BMS 当前允许的最大高压充电与放电功率上限");
+            }
+            int stateSlots = doip.optInt("cellStateSlots", -1);
+            if (stateSlots > 0) {
+                int nonDef = doip.optInt("cellStateNonDefault", 0);
+                int modal = doip.optInt("cellStateModalRaw", 0);
+                row("Cell status slots", "电芯状态槽位",
+                        I18n.zh() ? stateSlots + " 槽 · 异态 " + nonDef + String.format(Locale.US, " (主态 0x%04X)", modal)
+                                : stateSlots + " slots · " + nonDef + String.format(Locale.US, " differing (0x%04X)", modal),
+                        "DoIP BECM 4B2D",
+                        "Per-cell balancing / status flags matching the voltage array", "与单体电压一一对应的电芯状态/均衡标志槽位");
+            }
+        }
 
         group("Energy", "能量");
         double left = n(d, "energyWh"), est = n(d, "energyEstWh");
@@ -327,12 +373,16 @@ final class DataSheet {
         Object on = d.opt("dcdcOn");
         row("DC-DC", "DC-DC 状态", on instanceof Boolean ? ((Boolean) on ? t("On", "开启") : t("Off", "关闭")) : "", source("dcdcOn", "DcDcActvd"), "Converter running", "转换器是否工作");
         row("HV side current", "高压侧电流", f(hiA, 1, " A"), source("dcdcHiA", "IDcDcActHiSide"), "Measured by the converter", "DC-DC 实测");
-        row("HV side power", "高压侧功率", f(volts * hiA, 0, " W"), "", "Pack voltage × HV side current: what the converter takes", "电池包电压 × 高压侧电流：DC-DC 从高压取的功率");
+        double dcdcInW = (on instanceof Boolean && (Boolean) on && Double.isFinite(doipDcdcIn)) ? doipDcdcIn : volts * hiA;
+        boolean dcdcInFromDoip = (on instanceof Boolean && (Boolean) on && Double.isFinite(doipDcdcIn));
+        row("HV side power", "高压侧功率", f(dcdcInW, 0, " W"), dcdcInFromDoip ? "DoIP CDD EE09" : "",
+                dcdcInFromDoip ? "Direct 1 W HV input power measured by the CDD converter" : "Pack voltage × HV side current: what the converter takes",
+                dcdcInFromDoip ? "CDD 充电机直接实测的高压侧输入功率（1 W 精度）" : "电池包电压 × 高压侧电流：DC-DC 从高压取的功率");
         row("12 V side current", "低压侧电流", f(loA, 1, " A"), source("dcdcLoA", "IDcDcActLoSide"), "Measured by the converter", "DC-DC 实测");
         row("12 V voltage", "12 V 电压", f(lv, 1, " V"), source("lvBatteryV", "VehBattUSysU"), "System voltage (the converter's output while it runs)", "12 V 系统电压（DC-DC 工作时即其输出电压）");
         row("12 V side power", "低压侧功率", f(lv * loA, 0, " W"), "", "12 V voltage × 12 V side current: what the 12 V loads and battery get",
                 "12 V 电压 × 低压侧电流：12 V 用电器和蓄电池实际得到的功率");
-        row("Converter efficiency", "转换效率", f(SchematicReadings.converterEfficiency(volts * hiA, lv * loA), 0, " %"), "",
+        row("Converter efficiency", "转换效率", f(SchematicReadings.converterEfficiency(dcdcInW, lv * loA), 1, " %"), dcdcInFromDoip ? "DoIP CDD EE09" : "",
                 "12 V side ÷ HV side; unavailable when input is too low or sampled output exceeds input",
                 "低压侧 ÷ 高压侧；输入过低或采样输出大于输入时不显示");
         double zcuConvW = n(d, "dcdcW");
@@ -340,6 +390,33 @@ final class DataSheet {
         row("Converter power (ZCU)", "DC-DC 功率（ZCU）", deadZeroZcuConv ? "" : f(zcuConvW, 0, " W"), source("dcdcW", "HvConvPwrAct"), "The zone controller's figure, 20 W steps", "区域控制器给出的值，精度 20 W");
         row("12 V battery SOC", "12 V 蓄电池 SOC", VehicleProfile.lvSocNotReported() ? "" : f(n(d, "socRaw"), 1, " %"), source("socRaw", "BattSocRaw (ZCU battery sensor)"),
                 "From the 12 V battery sensor; sits near 100 % while the DC-DC keeps it charged", "来自 12 V 蓄电池传感器；DC-DC 持续补电时通常接近 100 %");
+        if (doip != null) {
+            if (Double.isFinite(n(doip, "lvQuiescentMa")))
+                row("12 V quiescent current", "12 V 静置暗电流", f(n(doip, "lvQuiescentMa"), 0, " mA"), "DoIP ZCUDM 4025",
+                        "Average low-range static draw while parked (for parasitic drain checks)", "驻车休眠期的平均静态暗电流（可用于排查亏电/偷电）");
+            if (Double.isFinite(n(doip, "lvCurrentA")))
+                row("12 V battery current", "12 V 蓄电池电流", f(n(doip, "lvCurrentA"), 2, " A"), "DoIP ZCUDM 4090",
+                        "Signed 12 V battery current (positive = charging)", "12 V 蓄电池实时充放电电流（正值为充电）");
+            if (Double.isFinite(n(doip, "lvTempC")))
+                row("12 V battery temperature", "12 V 蓄电池温度", f(n(doip, "lvTempC"), 1, " °C"), "DoIP ZCUDM 4029",
+                        "12 V battery sensor temperature (0.5 °C steps)", "12 V 蓄电池传感器实测温度（0.5 °C 精度）");
+            int lvDays = doip.optInt("lvServiceDays", -1);
+            if (lvDays >= 0)
+                row("12 V days in service", "12 V 蓄电池服役天数", lvDays + (I18n.zh() ? " 天" : " days"), "DoIP ZCUDM 4027",
+                        "Cumulative days tracked by the 12 V battery sensor", "12 V 蓄电池传感器累计监控服役天数");
+            double lvAh = n(doip, "lvCapacityAh"), lvRel = n(doip, "lvRelCapacityCn");
+            if (Double.isFinite(lvAh) || Double.isFinite(lvRel))
+                row("12 V capacity", "12 V 估算容量 / 相对容量",
+                        join(" · ", f(lvAh, 0, " Ah"), f(lvRel, 2, " Cn")), "DoIP ZCUDM 40CC / 40B0",
+                        "12 V battery estimated capacity and relative capacity", "12 V 蓄电池估算容量与相对容量");
+            double cChg = n(doip, "lvChargeCycles"), cConv = n(doip, "lvConvDischargeCycles"),
+                    cDrv = n(doip, "lvDriveDischargeCycles"), cIdle = n(doip, "lvQuiescentCycles");
+            if (Double.isFinite(cChg) || Double.isFinite(cConv) || Double.isFinite(cDrv) || Double.isFinite(cIdle))
+                row("12 V cycles (chg / conv / drv / idle)", "12 V 充放电循环（充/便利/行驶/静置）",
+                        join(" / ", f(cChg, 1, ""), f(cConv, 1, ""), f(cDrv, 1, ""), f(cIdle, 1, "")) + " Cn",
+                        "DoIP ZCUDM 40CE / 4026 / 40CF / 40D0",
+                        "Cumulative 12 V charge and discharge cycle counters", "12 V 蓄电池充电与三类放电累计循环计数");
+        }
 
         group("Loads", "负载");
         boolean elecMot2 = VehicleProfile.usesElecMot2DualMotor();
@@ -458,6 +535,68 @@ final class DataSheet {
                     "Remaining days to scheduled maintenance", "距离下次定期保养的剩余天数");
         }
 
+        if (doip != null) {
+            boolean hasThermal = Double.isFinite(n(doip, "dcdcPcbTempC")) || Double.isFinite(n(doip, "obcTempC"))
+                    || Double.isFinite(n(doip, "acInletTemp1C")) || Double.isFinite(n(doip, "hvCoolantTempHiResC"))
+                    || Double.isFinite(n(doip, "battCoolantInC")) || Double.isFinite(n(doip, "edriveCoolantC"))
+                    || Double.isFinite(n(doip, "ambientTempC"));
+            if (hasThermal) {
+                group("Charger & thermal (DoIP)", "充电机与热管理（DoIP）");
+                if (Double.isFinite(n(doip, "dcdcPcbTempC")))
+                    row("DC-DC PCB temperature", "DC-DC 主板温度", f(n(doip, "dcdcPcbTempC"), 0, " °C"), "DoIP CDD EE07",
+                            "DC-DC converter PCB sensor temperature", "DC-DC 转换器 PCB 板实测温度");
+                if (Double.isFinite(n(doip, "obcTempC")))
+                    row("OBC module temperature", "OBC 充电机温度", f(n(doip, "obcTempC"), 0, " °C"), "DoIP CDD EE1F",
+                            "On-board AC charger module temperature", "车载交流充电机本体温度");
+                if (Double.isFinite(n(doip, "acInletTemp1C")) || Double.isFinite(n(doip, "acInletTemp2C")))
+                    row("AC charge inlet temp 1 / 2", "交流慢充口温度 1 / 2",
+                            join(" / ", f(n(doip, "acInletTemp1C"), 0, " °C"), f(n(doip, "acInletTemp2C"), 0, " °C")),
+                            "DoIP CDD EE22", "Dual temperature sensors at the AC charging inlet", "交流慢充枪口双路温度传感器（防过热监测）");
+                if (Double.isFinite(n(doip, "acCcResistanceOhm")))
+                    row("AC gun CC resistance", "慢充枪 CC 电阻", f(n(doip, "acCcResistanceOhm"), 0, " Ω"), "DoIP CDD EE12",
+                            "Control-pilot CC resistance (6000 Ω when unplugged)", "交流充电枪 CC 线阻值（未插枪开路默认 6000 Ω）");
+                if (Double.isFinite(n(doip, "obcAvailPowerW")))
+                    row("OBC available power", "OBC 可用功率", f(n(doip, "obcAvailPowerW"), 0, " W"), "DoIP CDD EE1C",
+                            "Available AC charging power reported by the OBC", "OBC 充电机当前可用输出功率");
+                double cHi = n(doip, "hvCoolantTempHiResC"), cIn = n(doip, "battCoolantInC"), cOut = n(doip, "hvCoolantOutletC");
+                if (Double.isFinite(cHi) || Double.isFinite(cIn) || Double.isFinite(cOut))
+                    row("HV battery coolant temp", "高压电池冷却液温度",
+                            Double.isFinite(cHi) ? f(cHi, 1, " °C") + (Double.isFinite(cOut) ? " (" + I18n.t("Out") + " " + f(cOut, 0, " °C") + ")" : "")
+                                    : join(" / ", f(cIn, 0, " °C"), f(cOut, 0, " °C")),
+                            Double.isFinite(cHi) ? "DoIP XCU EE1F / 4990" : "DoIP BECM 4804 / XCU 4990",
+                            "HV battery coolant loop inlet / outlet temperature", "高压电池冷却液回路温度");
+                if (Double.isFinite(n(doip, "edriveCoolantC")))
+                    row("E-drive coolant temperature", "电驱冷却液温度", f(n(doip, "edriveCoolantC"), 1, " °C"), "DoIP XCU 4A34",
+                            "Electric drive / chiller coolant outlet temperature", "电驱动与冷却器回路冷却液温度");
+                if (Double.isFinite(n(doip, "hvCoolingExtC")))
+                    row("Cooling module external temp", "冷却模块外部温度", f(n(doip, "hvCoolingExtC"), 2, " °C"), "DoIP XCU EE46",
+                            "External sensor on the HV battery cooling module", "高压电池冷却模块外部温度传感器");
+                if (Double.isFinite(n(doip, "ambientTempC")))
+                    row("Exterior ambient temperature", "车外环境温度", f(n(doip, "ambientTempC"), 1, " °C"), "DoIP BCM DD05",
+                            "Exterior ambient air temperature from BCM (0.1 °C)", "BCM 车外环境空气温度（0.1 °C 精度）");
+            }
+            String sw = doip.optString("becmSwPart", "");
+            int warmUps = doip.optInt("warmUpCycles", -1);
+            String modeLog = doip.optString("modeLog", "");
+            long ageMs = doip.optLong("ageMs", -1L);
+            if (!sw.isEmpty() || warmUps >= 0 || !modeLog.isEmpty() || ageMs >= 0) {
+                group("Diagnostics & firmware (DoIP)", "诊断体检与固件（DoIP）");
+                if (!sw.isEmpty())
+                    row("BECM software part", "BECM 软件件号", sw, "DoIP BECM F1AA",
+                            "BECM ECU software part number", "动力电池控制模块（BECM）软件零件号");
+                if (warmUps >= 0)
+                    row("Warm-up cycles", "暖机 / 上电循环", String.valueOf(warmUps), "DoIP BECM F430",
+                            "OBD-II warm-up cycles since DTCs cleared", "自清码以来的暖机/上电循环次数");
+                if (!modeLog.isEmpty())
+                    row("Recent mode transitions", "最近状态切换日志", modeLog, "DoIP ZCUDM 4262",
+                            "Latest vehicle mode transitions from the 5-slot ring buffer", "ZCUDM 5 槽环形缓存中记录的最近车辆模式切换");
+                if (ageMs >= 0)
+                    row("DoIP checkup age", "DoIP 体检时间", f(ageMs / 1000d, 0, " s"),
+                            I18n.f("%d DIDs", doip.optInt("responded", 0)),
+                            "Time since the last Park-only read-only DoIP checkup", "距上次 P 挡只读 DoIP 深度体检的间隔秒数");
+            }
+        }
+
         typed();
 
         group("Totals since reset", "清零后累计");
@@ -479,7 +618,9 @@ final class DataSheet {
         for (int i = 0; temps != null && i < temps.length(); i++) {
             JSONObject c = temps.optJSONObject(i);
             if (c == null) continue;
-            row("Sensor " + c.optInt("sensor"), "传感器 " + c.optInt("sensor"), f(n(c, "tempC"), 0, " °C"), source("cellTemps", "HvBattCellTInfo"), "Reported by the BMS", "BMS 上报");
+            double tv = n(c, "tempC");
+            boolean frac = Double.isFinite(tv) && Math.abs(tv - Math.rint(tv)) > 0.005;
+            row("Sensor " + c.optInt("sensor"), "传感器 " + c.optInt("sensor"), f(tv, frac ? 2 : 0, " °C"), source("cellTemps", "HvBattCellTInfo"), "Reported by the BMS", "BMS 上报");
         }
     }
 

@@ -393,15 +393,13 @@ final class VehicleProfile {
     static boolean modelManual() { return manualModel != null; }
 
     /**
-     * Whether the BECM's SOH (UDS DID 496D through Dxapp's VehicleDiagIF) can be read. Not on the Galaxy E5: its
-     * firmware has no com.geely.udsmiddleware.VehicleDiagIF (ClassNotFoundException on the car, 2026-12-01), so its SOH
-     * comes from the BMS over CAN (HvBattEgyCdn, canspi) alone.
+     * Whether read-only DoIP/UDS 0x22 diagnostics (BECM SOH 496D and the verified E245 checkup set through
+     * geely_dxapp / Dxapp's VehicleDiagIF) can be read in Park. Verified on both export EX5 and China Galaxy E5
+     * (whose OEM SDK lives at /system/app/geely_dxapp/geely_dxapp.apk).
      */
     static boolean becmSohReadable() {
-        // the cars it was written for; a model added later (the Starship 7 reads its SOH over CAN) is never sent the
-        // diagnostic request until it is checked on that car
         Model m = model();
-        return usesE245Protocols() && (m == Model.EX5 || m == Model.EX5_EMI || m == Model.EX2);
+        return usesE245Protocols() && (m == Model.GALAXY_E5 || m == Model.EX5 || m == Model.EX5_EMI || m == Model.EX2);
     }
 
     /** A China-market car: prices in CNY by default. */

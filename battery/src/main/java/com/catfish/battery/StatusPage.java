@@ -42,11 +42,12 @@ final class StatusPage extends FrameLayout {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final SharedPreferences prefs;
 
-    private final TextView cellMax, cellMin, cellDelta, tMax, tMin, tSpread;
+    private final TextView cellMax, cellMin, cellDelta, cellSocDiff, tMax, tMin, tSpread, tempEnv, tempEnvTitle;
     private final TextView[] factTitles = new TextView[6];
     private final TextView capNominal, capUsable, capRemaining, capNominalNote, capUsableNote, capRemainingNote;
     private final CapacityBattery capacityBattery;
-    private final TextView cellMaxNote, cellMinNote, cellDeltaNote, tMaxNote, tMinNote, tSpreadNote;
+    private final TextView cellMaxNote, cellMinNote, cellDeltaNote, cellSocDiffNote, tMaxNote, tMinNote, tSpreadNote, tempEnvNote;
+    private final View cellSocDiffCol, tempEnvCol;
     private final TextView legendCells, legendSensors;
     private final View cellsSwatches, sensorsSwatches;
     private final View packWrap, legend, schematicPanel, factsRow, cellFactsGroup, tempFactsGroup, capFactsGroup, cellScaleView, sensorScaleView;
@@ -128,15 +129,24 @@ final class StatusPage extends FrameLayout {
         cellMaxNote = note(context, UiFormat.MISSING);
         cellMinNote = note(context, UiFormat.MISSING);
         cellDeltaNote = note(context, UiFormat.MISSING);
+        cellSocDiffNote = note(context, UiFormat.MISSING);
         tMaxNote = note(context, UiFormat.MISSING);
         tMinNote = note(context, UiFormat.MISSING);
         tSpreadNote = note(context, UiFormat.MISSING);
+        tempEnvNote = note(context, UiFormat.MISSING);
         cellMax = fact(context, cellGroup, I18n.t("Max"), cellMaxNote, 0);
         cellMin = fact(context, cellGroup, I18n.t("Min"), cellMinNote, 1);
         cellDelta = fact(context, cellGroup, I18n.t("Diff"), cellDeltaNote, 2);
+        cellSocDiff = fact(context, cellGroup, I18n.t("SOC diff"), cellSocDiffNote);
+        cellSocDiffCol = (View) cellSocDiff.getParent();
+        cellSocDiffCol.setVisibility(View.GONE);
         tMax = fact(context, tempGroup, I18n.t("T max"), tMaxNote, 3);
         tMin = fact(context, tempGroup, I18n.t("T min"), tMinNote, 4);
         tSpread = fact(context, tempGroup, I18n.t("Spread"), tSpreadNote, 5);
+        tempEnv = fact(context, tempGroup, I18n.t("Ambient"), tempEnvNote);
+        tempEnvCol = (View) tempEnv.getParent();
+        tempEnvTitle = (TextView) ((LinearLayout) tempEnvCol).getChildAt(0);
+        tempEnvCol.setVisibility(View.GONE);
         // capacity: nominal, usable today, remaining, and a battery filled with them (replaces the used / charged / regen / cost totals)
         capNominalNote = note(context, UiFormat.MISSING);
         capUsableNote = note(context, UiFormat.MISSING);
@@ -218,6 +228,9 @@ final class StatusPage extends FrameLayout {
             set(tSpreadNote, x.hyNote[5]);
             cellsSwatches.setVisibility(View.GONE);
             sensorsSwatches.setVisibility(View.GONE);
+            cellSocDiffCol.setVisibility(View.GONE);
+            tempEnvCol.setVisibility(View.GONE);
+            setFactWeights(false, false);
             set(legendCells, x.hyLegendLeft);
             set(legendSensors, x.hyLegendMid);
         } else {
@@ -231,17 +244,32 @@ final class StatusPage extends FrameLayout {
             set(cellMin, x.cellMin);
             set(cellDelta, x.cellDelta);
             cellDelta.setTextColor(level(x.cellDelta, x.deltaLevel));
+            boolean showSocDiff = !x.cellSocDiff.isEmpty();
+            cellSocDiffCol.setVisibility(showSocDiff ? View.VISIBLE : View.GONE);
+            if (showSocDiff) {
+                set(cellSocDiff, x.cellSocDiff);
+                cellSocDiff.setTextColor(level(x.cellSocDiff, x.cellSocDiffLevel));
+                set(cellSocDiffNote, x.cellSocDiffNote);
+            }
             set(tMax, x.tempMax);
             set(tMin, x.tempMin);
             tMax.setTextColor(level(x.tempMax, x.tempMaxLevel));
             tMin.setTextColor(level(x.tempMin, x.tempMinLevel));
             set(tSpread, x.tempSpread);
+            boolean showTempEnv = !x.tempEnv.isEmpty();
+            tempEnvCol.setVisibility(showTempEnv ? View.VISIBLE : View.GONE);
+            if (showTempEnv) {
+                set(tempEnvTitle, x.tempEnvTitle);
+                set(tempEnv, x.tempEnv);
+                set(tempEnvNote, x.tempEnvNote);
+            }
             set(cellMaxNote, x.cellMaxNote);
             set(cellMinNote, x.cellMinNote);
             set(cellDeltaNote, x.cellDeltaNote);
             set(tMaxNote, x.tempMaxNote);
             set(tMinNote, x.tempMinNote);
             set(tSpreadNote, x.tempSpreadNote);
+            setFactWeights(showSocDiff, showTempEnv);
             cellsSwatches.setVisibility(View.VISIBLE);
             sensorsSwatches.setVisibility(View.VISIBLE);
             legendCells.setText(scaleText(I18n.t("Cells"), x.legendVmin, x.legendVmax));
@@ -455,6 +483,30 @@ final class StatusPage extends FrameLayout {
         if (note != null) cell.addView(note, margins(wrap(), 0, s.px(4), 0, 0));
         group.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         return v;
+    }
+
+    private void setFactWeights(boolean fourCells, boolean fourTemps) {
+        updateWeight(cellFactsGroup, fourCells ? 3.6f : 3f);
+        updateWeight(tempFactsGroup, fourTemps ? 3.5f : 3f);
+        updateWeight(capFactsGroup, (fourCells || fourTemps) ? 4.1f : 4.5f);
+        setGroupPad((LinearLayout) cellFactsGroup, fourCells ? 14 : 20);
+        setGroupPad((LinearLayout) tempFactsGroup, fourTemps ? 14 : 20);
+    }
+
+    private void updateWeight(View v, float weight) {
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) v.getLayoutParams();
+        if (lp != null && Math.abs(lp.weight - weight) > 0.01f) {
+            lp.weight = weight;
+            v.setLayoutParams(lp);
+        }
+    }
+
+    private void setGroupPad(LinearLayout group, int sidePx) {
+        int h = s.px(sidePx), v = s.px(16);
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child.getPaddingLeft() != h) child.setPadding(h, v, h, v);
+        }
     }
 
     private TextView note(Context c, String text) {

@@ -4,6 +4,7 @@ import android.content.Context;
 
 import dalvik.system.PathClassLoader;
 
+import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -14,14 +15,14 @@ import java.util.Arrays;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 
 /**
- * The BECM's own SOH (UDS DID 0x496D) through Dxapp's VehicleDiagIF middleware, the same path as
- * battery/tools/becm-soh/ReadBecmDid.java. The user approved one automatic read per day when the app opens
- * (2026-11-18, see DECISIONS.md). Only in Park: gear events from CarPropertyManager void the read the moment either
- * gear leaves Park or turns unknown, and the whole read has a 15 s budget. One request (22 49 6D, enforced by
- * UdsPolicy), mode 5, tester 0x0E80, and the channel is always released. Never sends anything else.
+ * Guarded read-only UDS/DoIP (0x22 only) reader through the OEM VehicleDiagIF middleware.
+ * Only in Park: gear events from CarPropertyManager void the read the moment either gear leaves Park or turns unknown,
+ * every single request passes UdsPolicy.require(ecu, request) right before sendUdsPayload, and releaseDiagWay() always
+ * runs in finally.
  */
 final class BecmSoh {
     static final int GEAR_SELECTION = 0x11400400, CURRENT_GEAR = 0x11400401, PARK = 4;
@@ -29,8 +30,12 @@ final class BecmSoh {
     private static final char TESTER = 0x0E80;
     private static final char BECM = UdsPolicy.BECM;
     private static final byte[] REQUEST = UdsPolicy.BECM_SOH;
-    private static final long READ_BUDGET_S = 15; // whole read: wait for Park, middleware, channel, reply
-    private static final String SDK_APK = "/system/app/Dxapp/Dxapp.apk";
+    private static final long READ_BUDGET_S = 18;
+    private static final long SINGLE_ITEM_TIMEOUT_MS = 1200;
+    private static final String[] SDK_APK_CANDIDATES = {
+            "/system/app/geely_dxapp/geely_dxapp.apk",
+            "/system/app/Dxapp/Dxapp.apk"
+    };
 
     private BecmSoh() { }
 
@@ -46,6 +51,28 @@ final class BecmSoh {
 
     static boolean sameDay(long aMs, long bMs, ZoneId zone) {
         return Instant.ofEpochMilli(aMs).atZone(zone).toLocalDate().equals(Instant.ofEpochMilli(bMs).atZone(zone).toLocalDate());
+    }
+
+    /** Resolve the installed OEM diagnostic APK path (supports both China Galaxy E5 geely_dxapp and export Dxapp). */
+    static String resolveSdkApk(Context context) {
+        if (context != null) {
+            for (String pkg : new String[] { "com.geely.dxapp", "com.geely.diagclient" }) {
+                try {
+                    android.content.pm.ApplicationInfo info = context.getPackageManager().getApplicationInfo(pkg, 0);
+                    if (info != null && info.sourceDir != null && new File(info.sourceDir).isFile()) return info.sourceDir;
+                } catch (Exception ignored) { }
+            }
+        }
+        for (String path : SDK_APK_CANDIDATES) {
+            if (new File(path).isFile()) return path;
+        }
+        return SDK_APK_CANDIDATES[1];
+    }
+
+    static String librarySearchPath(String apkPath) {
+        File parent = new File(apkPath).getParentFile();
+        String extracted = parent == null ? "" : new File(parent, "lib/arm64").getPath() + ":";
+        return extracted + apkPath + "!/lib/arm64-v8a:/vendor/lib64:/system/lib64";
     }
 
     /**
@@ -103,10 +130,17 @@ final class BecmSoh {
 
     /** One guarded DID 496D read; throws with the reason when anything is off. */
     static double read(Context context) throws Exception {
-        UdsPolicy.require(BECM, REQUEST); // before anything is opened
+        DoipSnapshot snap = readDiagnostics(context);
+        if (snap == null || !Double.isFinite(snap.sohPct)) throw new IOException("No valid BECM SOH response");
+        return snap.sohPct;
+    }
+
+    /** One guarded read-only 0x22 diagnostic batch across all whitelisted ECUs/DIDs in Park. */
+    static DoipSnapshot readDiagnostics(Context context) throws Exception {
+        UdsPolicy.require(BECM, REQUEST); // sanity check before opening anything
         try (ParkGuard park = watchGear(context)) {
             int token = park.awaitPark(2000);
-            return readInPark(park, token);
+            return readBatchInPark(context, park, token);
         } catch (InvocationTargetException e) {
             throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
         }
@@ -152,18 +186,21 @@ final class BecmSoh {
         return guard;
     }
 
-    private static double readInPark(ParkGuard park, int token) throws Exception {
+    private static DoipSnapshot readBatchInPark(Context context, ParkGuard park, int token) throws Exception {
         park.check(token);
-        PathClassLoader sdk = new PathClassLoader(SDK_APK, SDK_APK + "!/lib/arm64-v8a:/vendor/lib64", BecmSoh.class.getClassLoader());
+        String sdkApk = resolveSdkApk(context);
+        if (!new File(sdkApk).isFile()) throw new IOException("OEM DoIP diagnostic APK not present on this vehicle");
+        PathClassLoader sdk = new PathClassLoader(sdkApk, librarySearchPath(sdkApk), BecmSoh.class.getClassLoader());
         Class<?> api = sdk.loadClass("com.geely.udsmiddleware.VehicleDiagIF");
         Class<?> listener = sdk.loadClass("com.geely.udsmiddleware.IVehicleDiagListener");
         Object client = api.getConstructor().newInstance();
         LinkedBlockingQueue<Object> responses = new LinkedBlockingQueue<>();
         AtomicBoolean awaiting = new AtomicBoolean();
+        AtomicInteger expectedSource = new AtomicInteger();
         Object callback = Proxy.newProxyInstance(sdk, new Class<?>[]{listener}, (proxy, method, values) -> {
             if (!awaiting.get()) return null;
             if (method.getName().equals("onUdsResponse") && (Integer) values[0] == MODE
-                    && (Character) values[1] == BECM && (Character) values[2] == TESTER) {
+                    && ((Character) values[1]).charValue() == expectedSource.get() && (Character) values[2] == TESTER) {
                 byte[] data = (byte[]) values[4];
                 int length = (Integer) values[3];
                 if (data != null && length > 0 && length <= data.length) responses.offer(Arrays.copyOf(data, length));
@@ -173,8 +210,9 @@ final class BecmSoh {
             return null;
         });
         api.getMethod("registeListener", listener).invoke(client, callback);
-        // This SDK's local init path stores the Context but does not dereference it (same as the CLI tool).
-        api.getMethod("init", Context.class).invoke(client, new Object[]{null});
+        // China Galaxy E5 geely_dxapp.apk calls context.getFilesDir() inside init(Context); pass application context when available.
+        Context initCtx = context != null && context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        api.getMethod("init", Context.class).invoke(client, initCtx);
         Method status = api.getMethod("getStatusWithMiddleware");
         long readyBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!(Boolean) status.invoke(client)) {
@@ -188,36 +226,71 @@ final class BecmSoh {
         park.check(token);
         int result = (Integer) api.getMethod("takeDiagWay", int.class, char.class, int.class).invoke(client, MODE, TESTER, 1);
         if (result != 0) throw new IOException("Middleware declined the diagnostic channel: " + result);
+        Method sendPayload = api.getMethod("sendUdsPayload", int.class, char.class, char.class, int.class, byte[].class);
+        DoipSnapshot.Builder builder = new DoipSnapshot.Builder(System.currentTimeMillis());
+        java.util.Map<Character, Integer> ecuMisses = new java.util.HashMap<>();
+        java.util.Map<Character, Integer> ecuHits = new java.util.HashMap<>();
         try {
             park.check(token);
             if ((Integer) getMode.invoke(client) != MODE) throw new IOException("Requested diagnostic mode did not become active");
-            awaiting.set(true);
-            UdsPolicy.require(BECM, REQUEST);
-            boolean accepted = (Boolean) api.getMethod("sendUdsPayload", int.class, char.class, char.class, int.class, byte[].class)
-                    .invoke(client, MODE, TESTER, BECM, REQUEST.length, REQUEST);
-            if (!accepted) throw new IOException("Middleware rejected the request");
-            return awaitResponse(responses, park, token);
+            for (UdsPolicy.ReadItem item : UdsPolicy.DIAGNOSTIC_ITEMS) {
+                int misses = ecuMisses.getOrDefault(item.ecu, 0);
+                int hits = ecuHits.getOrDefault(item.ecu, 0);
+                if (hits == 0 && misses >= 3) continue; // ECU unreachable or unsupported on this model; auto-skip
+                park.check(token);
+                responses.clear();
+                expectedSource.set(item.ecu);
+                awaiting.set(true);
+                UdsPolicy.require(item.ecu, item.request);
+                boolean accepted = (Boolean) sendPayload.invoke(client, MODE, TESTER, item.ecu, item.request.length, item.request);
+                boolean matched = false;
+                if (accepted) {
+                    byte[] reply = awaitSingleResponse(responses, item.did, park, token);
+                    if (reply != null) matched = builder.acceptReply(item.ecu, item.did, reply);
+                }
+                awaiting.set(false);
+                if (matched) {
+                    ecuHits.put(item.ecu, hits + 1);
+                    ecuMisses.put(item.ecu, 0);
+                } else {
+                    int nextMisses = misses + 1;
+                    ecuMisses.put(item.ecu, nextMisses);
+                    // If the core BECM itself does not speak our first 3 core DIDs, bail out early for unsupported models
+                    if (item.ecu == UdsPolicy.BECM && hits == 0 && nextMisses >= 3) break;
+                }
+            }
+            DoipSnapshot snap = builder.build();
+            if (!snap.hasAny()) throw new IOException("No positive DoIP responses");
+            return snap;
         } finally {
             awaiting.set(false);
-            if ((Integer) getMode.invoke(client) == MODE) api.getMethod("releaseDiagWay").invoke(client);
+            try {
+                if ((Integer) getMode.invoke(client) == MODE) api.getMethod("releaseDiagWay").invoke(client);
+            } catch (Exception ignored) { }
         }
     }
 
-    private static double awaitResponse(LinkedBlockingQueue<Object> responses, ParkGuard park, int token) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+    private static byte[] awaitSingleResponse(LinkedBlockingQueue<Object> responses, int did, ParkGuard park, int token) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SINGLE_ITEM_TIMEOUT_MS);
+        int hi = (did >> 8) & 0xFF, lo = did & 0xFF;
         while (System.nanoTime() < deadline) {
             park.check(token);
-            Object item = responses.poll(125, TimeUnit.MILLISECONDS);
-            if (item instanceof String) throw new IOException((String) item);
+            Object item = responses.poll(80, TimeUnit.MILLISECONDS);
+            if (item == null) continue;
+            if (item instanceof String) return null; // NACK for this ECU/DID; skip gracefully
             if (!(item instanceof byte[])) continue;
             byte[] reply = (byte[]) item;
             if (reply.length == 3 && (reply[0] & 0xFF) == 0x7F && reply[1] == 0x22) {
-                if (reply[2] == 0x78) continue; // response pending
-                throw new IOException(String.format("BECM refused: 7F 22 %02X", reply[2] & 0xFF));
+                if (reply[2] == 0x78) {
+                    deadline = Math.max(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500));
+                    continue; // response pending
+                }
+                return null; // negative response for this DID; skip gracefully
             }
-            double pct = decode(reply);
-            if (!Double.isNaN(pct)) return pct;
+            if (reply.length >= 4 && (reply[0] & 0xFF) == 0x62 && (reply[1] & 0xFF) == hi && (reply[2] & 0xFF) == lo) {
+                return reply;
+            }
         }
-        throw new IOException("No final BECM response before timeout");
+        return null;
     }
 }

@@ -77,9 +77,11 @@ public class Starship7Test {
             assertFalse(m.name(), VehicleProfile.hidesUnavailableReadings());
             assertFalse(m.name(), VehicleProfile.readsE245HybridTelemetry());
         }
-        // the BECM read stays where it was before (the EX5 family), off on the Galaxy E5
+        // the BECM read stays enabled on the EX5 family and Galaxy E5 (now resolves geely_dxapp.apk), off on the Starship 7
         assertTrue(VehicleProfile.becmSohReadable());
         VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        assertTrue(VehicleProfile.becmSohReadable());
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.STARSHIP_7);
         assertFalse(VehicleProfile.becmSohReadable());
     }
 

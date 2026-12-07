@@ -1,5 +1,24 @@
 # Decisions
 
+## 2026-12-07 · 1.9.17 / 44：银河 E5 / E245 只读 DoIP（13400）深度体检、6 项高精度融合、自动校验回退与主页排版优化
+
+- **修复国内版银河 E5 `geely_dxapp.apk` 诊断链路与扩展只读 `0x22` 白名单**：
+  - `BecmSoh` 不再硬编码出口版 `/system/app/Dxapp/Dxapp.apk`，改为按 `PackageManager` → `/system/app/geely_dxapp/geely_dxapp.apk` → `/system/app/Dxapp/Dxapp.apk` 动态解析并补齐 `lib/arm64` 搜索路径；向 `VehicleDiagIF.init(Context)` 传入 `ApplicationContext`（解决国内版 `geely_dxapp.apk` 传 `null` 触发 `Context.getFilesDir()` NPE 的实车问题）。启用 `Model.GALAXY_E5` 的 `becmSohReadable()`。
+  - `UdsPolicy` 扩展为 42 项经 E245 实车验证的 3 字节只读 `0x22` 白名单（`BECM 0x1635`、`CDD 0x1650`、`ZCUDM 0x1D01`、`XCU 0x1612`、`BCM 0x1D81`），禁止一切写入/控制服务与危险 DID（`1001:D0B6`、`1D01:40EF`），由 `ReadOnlyPolicyTest` 静态与单测双重强制守护。
+  - 每次打开 App（`onResume`）在 P 挡自动执行只读 DoIP 体检并持久化 `doip-latest.json`（成功 60 秒防抖，瞬时失败 10 秒可重试）；SOH 仍按每日首次/数值变化/手动刷新写入 `soh.csv`，健康页打开期间后台体检完成后自动刷新。
+- **6 项高精度融合与车型不匹配自动保护（`DoipFusion` + `SettingsPage` 手动总开关）**：
+  - P 挡新鲜快照（≤ 180 秒）就地升级 `0.01 %` SOH（`496D`，始终优先于 `0.5 %` CAN SOH）、原子全包单体电压（`4B2B`）、`0.01 °C` 12 路包内温度（`4B2C`，3D 示意图统一 `0.1 °C`）、`1 Wh` 剩余电量与充入空间（`4A23/49F6`）、`0.01 V` 电池包总压（`4803`）及 `1 W` CDD 实测 DC-DC 高压输入功率（`1650/EE09`）；挂挡行驶或超时自动无缝回落至实时 EVCC / APVP / VHAL / CAN。
+  - 逐项执行物理交叉校验（SOH、总压、单体中位/串数、均温、剩余电量、DC-DC 能量守恒）：单项异常自动过滤保留原值；≥ 2 项核心指标不匹配则整包自动过滤回退，且缺 APK/无正响应 ECU 自动短路并进入 30 分钟退避，确保非 E245 或异构固件车辆不受影响。
+  - 在 **设置 › 数据连接** 新增实时生效的 **`DoIP 深度读取（13400）`** 手动开关与 `DoIP (13400)` 状态芯片，随时可关闭并即刻恢复纯 EVCC / APVP / VHAL / CAN 链路。
+- **主页与健康页自适应一等排版及两处 UI 修复**：
+  - 修复续航卡片左栏副标题越过中竖线与「满电续航」重叠的问题（`PackSchematicView.fitLabel` 宽度自适应）；修复 P 挡低电流空闲（如 `0.4 A / 152 W`）时负载「其他」显示 `--` 的问题，并改用 `DoIP CDD EE09` 实测输入扣减 DC-DC。
+  - 有 DoIP 数据时：12 V 蓄电池卡片自动扩展为三列大字（电压 / SOC / 温度+服役天数），底部单体卡新增第 4 列大字 `SOC 差`、传感器卡新增第 4 列大字 `车外温 / 液温`，健康页 `DoIP 深度体检` 4 列卡片提升主字号至 `32sp`；无 DoIP 数据的车型所有新增列/卡片保持 `View.GONE` 与原始列宽/坐标不变。
+- **验证分级**：
+  - 本地验证：`:battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease` 全部通过（含 `DoipSnapshotAndFusionTest`、`ReadOnlyPolicyTest`、`I18nStringsTest`、`Starship7Test`、`DataSheetTest`）。
+  - 实车验证（银河 E5 `E245` / `antora1000_e245`，驻车 P 挡，`adb install -r` 覆盖安装）：打开即约 2.5 秒完成 42/42 项只读 DID 体检（`SOH 95.21 %`），完成示意图、单体、健康、数据全表与设置 › 数据连接逐页实车截屏核验，零崩溃、零通道残留。
+  - 待补充验证：行驶中动态切回、交直流充电中 DoIP/实时切换，以及海外 EX5 / EX2 等同家族车型的 DoIP 实车复测。
+- 按用户授权递增版本至 `1.9.17`（`versionCode 44`，包名 `com.catfish.battery`），推送 `main` 与 `v1.9.17` 标签，由 GitHub Actions `Release APK` 流水线使用官方正式签名构建发布至 GitHub Releases 并自动上传上线 EVCC 下载站。
+
 ## 2026-12-06 · 1.9.16 / 43：领克 10 EV（`E371-A2` / `DHU067L`，800V 纯电）L2 诊断包只读适配
 
 - 基于车主提供的 EVCC 3.5.45 完整诊断导出（SA8295P / Android 12 / 2560×1600，`ro.product.model = E371-A2`、`ro.product.name = DHU067L`、`INFO_MODEL = 999722`；VHAL 1,579 项 + APVP 4,339 项 + CAN 17,807 项三源同时在线，纯电 800V LFP，无燃油/发动机有效信号）落地 Tier 1 只读适配（EVCC 开放 API 优先 + 源隔离原生 APVP/VHAL 回退；在未审计 `gee.json` 原始帧布局前禁用 E245 原生 `canspi` CAN）：

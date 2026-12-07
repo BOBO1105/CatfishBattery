@@ -27,11 +27,27 @@ public class ReadOnlyPolicyTest {
 
     @Test public void everythingElseIsRefused() {
         assertFalse(UdsPolicy.allowed((char) 0x1001, SOH));
+        assertFalse(UdsPolicy.allowed((char) 0x1001, new byte[]{0x22, (byte) 0xD0, (byte) 0xB6})); // hazard DID
+        assertFalse(UdsPolicy.allowed((char) 0x1D01, new byte[]{0x22, 0x40, (byte) 0xEF}));         // hazard DID
         assertFalse(UdsPolicy.allowed((char) 0x1635, new byte[]{0x22, 0x49, 0x6E}));
         assertFalse(UdsPolicy.allowed((char) 0x1635, new byte[]{0x2E, 0x49, 0x6D, 0x00}));
+        assertFalse(UdsPolicy.allowed((char) 0x1635, new byte[]{0x2F, 0x49, 0x6D, 0x03}));
+        assertFalse(UdsPolicy.allowed((char) 0x1635, new byte[]{0x31, 0x01, 0x02, 0x03}));
         assertFalse(UdsPolicy.allowed((char) 0x1635, new byte[]{0x22, 0x49, 0x6D, 0x00}));
         assertFalse(UdsPolicy.allowed((char) 0x1635, null));
         assertThrows(IOException.class, () -> UdsPolicy.require((char) 0x1635, new byte[]{0x14, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF}));
+    }
+
+    @Test public void everyWhitelistedDiagnosticItemIsStrictlyThreeByteReadDataByIdentifier() throws IOException {
+        assertTrue(UdsPolicy.DIAGNOSTIC_ITEMS.size() >= 30);
+        for (UdsPolicy.ReadItem item : UdsPolicy.DIAGNOSTIC_ITEMS) {
+            assertEquals("must be 3-byte 0x22 request", 3, item.request.length);
+            assertEquals("must be UDS 0x22 ReadDataByIdentifier", 0x22, item.request[0] & 0xFF);
+            assertTrue(UdsPolicy.allowed(item.ecu, item.request));
+            UdsPolicy.require(item.ecu, item.request);
+            // Same DID with write service 0x2E must always be refused
+            assertFalse(UdsPolicy.allowed(item.ecu, new byte[]{0x2E, item.request[1], item.request[2]}));
+        }
     }
 
     private static final Pattern VEHICLE_WRITE = Pattern.compile(

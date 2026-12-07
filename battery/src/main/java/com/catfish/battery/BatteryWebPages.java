@@ -197,7 +197,7 @@ final class BatteryWebPages {
                 // the SOC texts sit in the pack SVG, so they change in one step: a 0.7 s roll-up would re-raster the drawing 40 times
                 " const soc=n(data.soc,0,100),socRaw=n(data.socRaw,0,100);txt('batterySoc',soc==null?'--':soc.toFixed(1)+'%');txt('batterySocRaw',socRaw==null?'--':socRaw.toFixed(1)+' %');" +
                 " const samples=(Array.isArray(data.cells)?data.cells:[]).filter(x=>x&&Number.isInteger(x.cell)&&x.cell>=1&&x.cell<=118&&Number.isInteger(x.millivolts)&&x.millivolts>=2000&&x.millivolts<=5000),count=samples.length,cellMax=n(data.cellMaxV,2,5),cellMin=n(data.cellMinV,2,5);drawCells(samples,cellMax==null?null:Math.round(cellMax*1000),cellMin==null?null:Math.round(cellMin*1000));" +
-                " drawTemps(live&&Array.isArray(data.cellTemps)?data.cellTemps.filter(x=>x&&Number.isInteger(x.sensor)&&x.sensor>=1&&x.sensor<=12&&Number.isInteger(x.tempC)&&x.tempC>=-40&&x.tempC<=120):[]);" +
+                " drawTemps(live&&Array.isArray(data.cellTemps)?data.cellTemps.filter(x=>x&&Number.isInteger(x.sensor)&&x.sensor>=1&&x.sensor<=12&&typeof x.tempC==='number'&&Number.isFinite(x.tempC)&&x.tempC>=-40&&x.tempC<=120):[]);" +
                 " drawSystem(flowModel(data));drawTotals(data.totals);drawSoh(data.soh);" +
                 " $('liveCellCount').textContent=count+' / 118'}" +
                 // two taps, so a stray touch cannot wipe the totals: the first one arms the button for 4 s

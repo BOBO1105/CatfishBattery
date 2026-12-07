@@ -13,7 +13,7 @@ final class SchematicData {
     final boolean hvOn, dcOn, plugged, dcPlug, charging, streamLive;
     final String soc, soh, packPower, range, packVA, loadsTitle, dcState, dcHigh, dcLow, dcInPower, dcOutPower, dcEfficiency,
             dcInVA, dcOutVA, lvVoltNote,
-            lvSoc, lvVoltage, lvState, chargePower, chargeNote,
+            lvSoc, lvVoltage, lvState, lvHealthHead, lvHealthMain, lvHealthSub, chargePower, chargeNote,
             kicker, powerLine, chargeTitle, chargeEta, socTarget, chargeAdded, inletName, inletValue;
     final int inlet;
     final double socProgress, socShare, dcdcPowerW, chargerPowerW;
@@ -62,9 +62,9 @@ final class SchematicData {
         JSONObject current = live ? data : null;
         JSONObject hy = live ? data.optJSONObject("hybrid") : null;
         cellCount = cellCount(data);
-        cells = samples(data,"cells","cell","millivolts",cellCount,2000,5000);
+        cells = samples(data,"cells","cell","millivolts",cellCount,2000,5000,true);
         int sensors = CellsModel.sensorCount(current);
-        temperatures = samples(current,"cellTemps","sensor","tempC",sensors,-40,120);
+        temperatures = samples(current,"cellTemps","sensor","tempC",sensors,-40,120,false);
         // the twelve anchors carry the places of the 12-sensor packs (EX5, Galaxy E5); another pack shows S1..S12 only
         namedSensors = VehicleProfile.hasEx5PackDrawing() && sensors == CellsModel.SENSORS;
         extremes = SchematicReadings.Cells.of(cells);
@@ -74,9 +74,17 @@ final class SchematicData {
         }
         sensorReadings = new String[temperatures.length];
         sensorBands = new SchematicReadings.Band[temperatures.length];
+        JSONObject sources = current == null ? null : current.optJSONObject("telemetrySources");
+        boolean hiResTemps = sources != null && "DoIP BECM 4B2C".equals(sources.optString("cellTemps"));
+        if (!hiResTemps) {
+            for (double tc : temperatures) {
+                if (Double.isFinite(tc) && Math.abs(tc - Math.rint(tc)) > 0.04) { hiResTemps = true; break; }
+            }
+        }
         for (int i = 0; i < temperatures.length; i++) {
-            sensorReadings[i] = UiFormat.fixed(temperatures[i],0,"°");
-            sensorBands[i] = SchematicReadings.sensorBand(temperatures[i]);
+            double tc = temperatures[i];
+            sensorReadings[i] = UiFormat.fixed(tc, hiResTemps ? 1 : 0, "°");
+            sensorBands[i] = SchematicReadings.sensorBand(tc);
         }
         double volts = number(current,"battVoltageV",0,1000);
         double amps = number(current,"battCurrentA",-1000,1000);
@@ -96,8 +104,10 @@ final class SchematicData {
         double low = number(current,"dcdcLoA",0,300);
         double converter = number(current,"dcdcW",0,10000);
         double derived = lv * low;
+        double doipDcdcIn = dcOn ? number(current, "dcdcHvPowerDoipW", 0, 10000) : Double.NaN;
         // Some cars (verified on Z20) keep HvConvPwrAct at 0 W while DC-DC actively delivers 150-220 W on the 12 V side.
         double conv = Double.isFinite(converter) && (converter > 0 || !dcOn || !(derived > 0)) ? converter : derived;
+        double dcdcForLoads = Double.isFinite(doipDcdcIn) ? doipDcdcIn : conv;
         double isg = number(current,"isgVoltageV",0,1000) * number(current,"isgCurrentA",-1000,1000);
         double whl = number(flow,"whlMotW",-1_000_000,1_000_000);
         double motor = SchematicReadings.motorPower(isg, whl);
@@ -107,7 +117,10 @@ final class SchematicData {
         // out and "other" is what the motor and the DC-DC do not take
         boolean thermalGiven = !VehicleProfile.thermalPowerNotReported();
         loadShown = new boolean[] {true,thermalGiven,thermalGiven,true};
-        double other = out ? Math.max(0,watts - motor - (thermalGiven ? cabin + thermal : 0) - conv) : Double.NaN;
+        boolean canBalanceLoads = out || (knownDirection && !into && !charging && Double.isFinite(watts) && watts >= 0
+                && Double.isFinite(motor) && (!thermalGiven || (Double.isFinite(cabin) && Double.isFinite(thermal)))
+                && Double.isFinite(dcdcForLoads));
+        double other = canBalanceLoads ? Math.max(0, watts - motor - (thermalGiven ? cabin + thermal : 0) - dcdcForLoads) : Double.NaN;
         double[] loads = {motor,cabin,thermal,other};
         loadPower = new String[loads.length];
         shares = new double[loads.length];
@@ -135,7 +148,8 @@ final class SchematicData {
         powerIn = into;
         range = Double.isFinite(km) ? "≈ " + UiFormat.fixed(km,0," km") : "";
         packTag = packTag(data) + (Double.isFinite(shown) && Double.isFinite(bmsSoc) ? " \u00b7 BMS " + UiFormat.fixed(bmsSoc,1," %") : "");
-        packVA = UiFormat.fixed(volts,1," V") + " · " + UiFormat.fixed(amps,1," A");
+        boolean doipVolt = sources != null && "DoIP BECM 4803".equals(sources.optString("battVoltageV"));
+        packVA = UiFormat.fixed(volts, doipVolt ? 2 : 1, " V") + " · " + UiFormat.fixed(amps, 1, " A");
         double v2lW = number(flow,"v2lV",0,300) * number(flow,"v2lA",0,100);
         String unpluggedInput = SchematicReadings.unpluggedInputState(number(hy,"engineRpm",0,10000));
         loadsTitle = inlet == SchematicReadings.INLET_V2L ? I18n.t("Power out") + " \u00b7 V2L " + UiFormat.power(v2lW)
@@ -146,18 +160,40 @@ final class SchematicData {
         // each side as volts x amps: the pack into the converter, the converter into the 12 V system (fleet logs: the
         // ZCU's HvConvPwrAct sits between the two, about the input)
         double high = number(current,"dcdcHiA",0,50);
-        dcHigh = UiFormat.fixed(high,1," A") + (Double.isFinite(volts * high) ? " · " + UiFormat.power(volts * high) : "");
+        double in = Double.isFinite(doipDcdcIn) ? doipDcdcIn : volts * high;
+        dcHigh = Double.isFinite(doipDcdcIn) ? UiFormat.power(doipDcdcIn)
+                : UiFormat.fixed(high,1," A") + (Double.isFinite(volts * high) ? " · " + UiFormat.power(volts * high) : "");
         dcLow = UiFormat.fixed(low,1," A") + (Double.isFinite(derived) ? " · " + UiFormat.power(derived) : "");
-        double in = volts * high;
         boolean zcuIn = !Double.isFinite(in) && Double.isFinite(converter);
         dcInPower = Double.isFinite(in) ? UiFormat.power(in) : zcuIn ? UiFormat.power(converter) : UiFormat.MISSING;
         dcOutPower = Double.isFinite(derived) ? UiFormat.power(derived) : UiFormat.MISSING;
         double efficiency = SchematicReadings.converterEfficiency(in, derived);
         dcEfficiency = Double.isFinite(efficiency) ? I18n.f("%d %% efficient",(int) Math.round(efficiency)) : "";
-        dcInVA = zcuIn ? I18n.t("ZCU report") : UiFormat.fixed(volts,0," V") + " \u00b7 " + UiFormat.fixed(high,1," A");
+        dcInVA = Double.isFinite(doipDcdcIn) ? I18n.t("DoIP CDD") + " \u00b7 " + UiFormat.power(doipDcdcIn)
+                : zcuIn ? I18n.t("ZCU report") : UiFormat.fixed(volts,0," V") + " \u00b7 " + UiFormat.fixed(high,1," A");
         dcOutVA = UiFormat.fixed(lv,1," V") + " \u00b7 " + UiFormat.fixed(low,1," A");
         lvVoltNote = !(dcdcOn instanceof Boolean) ? UiFormat.MISSING : I18n.t(dcOn ? "held by the DC-DC" : "from the 12 V battery");
         lvVoltage = UiFormat.fixed(lv,1," V");
+        JSONObject doipObj = data == null ? null : data.optJSONObject("doip");
+        double doipLvTemp = number(doipObj, "lvTempC", -50, 120);
+        int doipLvDays = doipObj == null ? -1 : doipObj.optInt("lvServiceDays", -1);
+        if (Double.isFinite(doipLvTemp) && doipLvDays >= 0) {
+            lvHealthHead = I18n.t("Temp");
+            lvHealthMain = UiFormat.fixed(doipLvTemp, 1, " \u00b0C");
+            lvHealthSub = I18n.f("In service %d d", doipLvDays);
+        } else if (Double.isFinite(doipLvTemp)) {
+            lvHealthHead = I18n.t("Temp");
+            lvHealthMain = UiFormat.fixed(doipLvTemp, 1, " \u00b0C");
+            lvHealthSub = I18n.t("battery sensor");
+        } else if (doipLvDays >= 0) {
+            lvHealthHead = I18n.t("Service");
+            lvHealthMain = I18n.f("%d d", doipLvDays);
+            lvHealthSub = I18n.t("battery sensor");
+        } else {
+            lvHealthHead = "";
+            lvHealthMain = "";
+            lvHealthSub = "";
+        }
         lvBand = lv < 11.5 ? SchematicReadings.Band.DANGER : lv < 12 ? SchematicReadings.Band.WARN
                 : dcOn && Double.isFinite(lv) ? SchematicReadings.Band.GOOD : SchematicReadings.Band.WAIT;
         double charger = dcPlug ? number(current,"dcChargeKw",0,400) * 1000
@@ -194,7 +230,7 @@ final class SchematicData {
         else safetyLabel = "";
         hasHybridEnv = Double.isFinite(tripAvgElc) || Double.isFinite(cabinTempC) || Double.isFinite(energyDrivingPct);
         kicker = I18n.t("HV PACK") + " \u00b7 " + packTag + (range.isEmpty() ? "" : " \u00b7 " + range);
-        powerLine = SchematicReadings.powerLine(volts,amps);
+        powerLine = SchematicReadings.powerLine(volts, amps, doipVolt);
         chargeTitle = I18n.t("Charging") + " \u00b7 " + (dcPlug ? "DC" : "AC") + (Double.isFinite(chargerW) ? " " + UiFormat.power(chargerW) : "");
         chargeEta = Double.isNaN(eta) ? "" : Double.isNaN(target) || target >= 100
                 ? I18n.f("Full in %s",UiFormat.duration(eta))
@@ -357,7 +393,7 @@ final class SchematicData {
     }
 
     private static double[] samples(JSONObject data, String key, String id, String field,
-                                    int count, int min, int max) {
+                                    int count, int min, int max, boolean wholeOnly) {
         double[] readings = new double[count];
         Arrays.fill(readings,Double.NaN);
         JSONArray samples = data == null ? null : data.optJSONArray(key);
@@ -365,7 +401,8 @@ final class SchematicData {
         for (int i = 0; i < samples.length(); i++) {
             JSONObject sample = samples.optJSONObject(i);
             double index = number(sample,id,1,count), value = number(sample,field,min,max);
-            if (index == Math.rint(index) && value == Math.rint(value)) readings[(int) index - 1] = value;
+            if (index == Math.rint(index) && Double.isFinite(value) && (!wholeOnly || value == Math.rint(value)))
+                readings[(int) index - 1] = value;
         }
         return readings;
     }

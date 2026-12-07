@@ -367,7 +367,12 @@ public final class BatteryActivity extends Activity {
         pollStatus();
         if (isPackPage(now)) return;
         main.post(() -> {
-            if (!resumed || !now.equals(page) || ++ticks < SLOW_REFRESH_S) return;
+            if (!resumed || !now.equals(page)) return;
+            if ("health".equals(now)) {
+                health.refreshIfDoipUpdated(BatteryDataHub.latestDoip());
+                return;
+            }
+            if (++ticks < SLOW_REFRESH_S) return;
             ticks = 0;
             if ("charging".equals(now)) charging.refresh();
             else if ("history".equals(now)) history.refresh();

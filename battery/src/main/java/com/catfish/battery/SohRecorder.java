@@ -87,7 +87,10 @@ final class SohRecorder {
     private String lastOutcome = "";
     private String state = "starting"; // for the page: why there is no new reading
     private static final long MANUAL_GAP_MS = 60_000;
+    private static final long UNSUPPORTED_BACKOFF_MS = 30 * 60_000L;
     private long lastManualRead = Long.MIN_VALUE / 2;
+    private long doipBackoffUntilMs = Long.MIN_VALUE / 2;
+    private String doipStatus = "";
     private ScheduledExecutorService executor;
 
     SohRecorder(File dir, Supplier<Integer> gear, Callable<Double> fetch) {
@@ -162,6 +165,86 @@ final class SohRecorder {
                 Log.w(TAG, "BECM SOH read failed: " + (failure == null ? "no value" : failure));
             }
         }
+    }
+
+    /** Runs an arbitrary guarded DoIP checkup on the recorder's thread, recording SOH into soh.csv when due or changed. */
+    synchronized void runDoipCheckup(Callable<DoipSnapshot> reader, java.util.function.Consumer<DoipSnapshot> onSnapshot, boolean manual) {
+        if (executor == null || becmRunning) return;
+        executor.execute(() -> doipTick(System.currentTimeMillis(), reader, onSnapshot, manual));
+    }
+
+    synchronized String doipStatus() { return doipStatus; }
+
+    synchronized void resetDoipBackoff() {
+        doipBackoffUntilMs = Long.MIN_VALUE / 2;
+        lastManualRead = Long.MIN_VALUE / 2;
+        doipStatus = "";
+    }
+
+    /** Executes one Park-guarded DoIP checkup: refreshes low-frequency data on every open (60 s debounce) and logs SOH. */
+    void doipTick(long now, Callable<DoipSnapshot> reader, java.util.function.Consumer<DoipSnapshot> onSnapshot, boolean manual) {
+        synchronized (this) {
+            if (becmRunning) return;
+            if (!manual && now < doipBackoffUntilMs) return;
+            if (now - lastManualRead < MANUAL_GAP_MS) return;
+            Integer g = gear.get();
+            if (g == null || g != GEAR_PARK) {
+                note("DoIP checkup skipped: " + (g == null ? "gear unknown" : "gear " + g));
+                return;
+            }
+            lastManualRead = now;
+            becmRunning = true;
+            state = "reading";
+        }
+        DoipSnapshot snap = null;
+        String failure = null;
+        try {
+            snap = reader.call();
+        } catch (Exception e) {
+            failure = e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+        if (snap != null && snap.hasAny() && onSnapshot != null) {
+            try { onSnapshot.accept(snap); } catch (RuntimeException ignored) { }
+        }
+        synchronized (this) {
+            becmRunning = false;
+            double pct = snap == null ? Double.NaN : snap.sohPct;
+            if (pct > 0 && pct <= 100) {
+                Entry lastBecm = lastBecmEntry();
+                if (manual || !hasBecmToday(now) || (lastBecm != null && Math.abs(lastBecm.pct - pct) >= 0.005)) {
+                    append(now, pct, BECM);
+                }
+                doipBackoffUntilMs = Long.MIN_VALUE / 2;
+                doipStatus = "ok";
+                state = "ok";
+                note("DoIP BECM SOH " + pct + " % (" + snap.respondedCount + " DIDs)");
+            } else if (snap != null && snap.hasAny()) {
+                doipBackoffUntilMs = Long.MIN_VALUE / 2;
+                doipStatus = "ok";
+                state = "ok";
+                note("DoIP checkup " + snap.respondedCount + " DIDs");
+            } else {
+                boolean unsupported = failure != null && (failure.contains("APK not present")
+                        || failure.contains("ClassNotFound") || failure.contains("No positive DoIP"));
+                if (unsupported) {
+                    doipBackoffUntilMs = now + UNSUPPORTED_BACKOFF_MS;
+                    doipStatus = "fallback";
+                } else {
+                    lastManualRead = now - MANUAL_GAP_MS + 10_000L; // transient startup failure: allow sooner retry
+                    doipStatus = "retry";
+                }
+                state = "becm failed";
+                Log.w(TAG, "DoIP checkup failed (auto-fallback to EVCC/APVP/VHAL/CAN): " + (failure == null ? "no value" : failure));
+            }
+        }
+    }
+
+    private Entry lastBecmEntry() {
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            Entry e = entries.get(i);
+            if (BECM.equals(e.source)) return e;
+        }
+        return null;
     }
 
     private boolean hasBecmToday(long now) {

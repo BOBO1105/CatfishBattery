@@ -12,7 +12,7 @@ This document defines the non-negotiable engineering rules for both human contri
   - Keep navigation at the top. Fit between the car's system status bar and climate dock; never hide or overlap vehicle controls.
 - **Strictly read-only vehicle access**:
   - Keep VHAL, APVP, CarPropertyManager, CAN (`canspi`), and EVCC Open API **100% read-only**. Never send vehicle-property writes, actions, variable writes, or shell commands.
-  - The sole allowed diagnostic request is read-only UDS `22 49 6D` to BECM `0x1635` inside `UdsPolicy.java` / `BecmSoh.java`, guarded by an active Park (`GEAR == 4`) check.
+  - Allowed diagnostic requests are strictly read-only 3-byte UDS `0x22` (`ReadDataByIdentifier`) entries whitelisted in `UdsPolicy.java` and executed solely inside `BecmSoh.java`, guarded by an active Park (`GEAR == 4`) check and `releaseDiagWay()` in `finally`.
   - `ReadOnlyPolicyTest` statically scans production Java files and rejects forbidden write/action/UDS calls; never weaken or bypass it.
 - **Honest telemetry only**:
   - Preserve real vs unavailable telemetry (`--` / `NaN`). Never put fabricated vehicle readings in production, never substitute `0` for missing data, and never present fixtures or emulator captures as live car evidence.

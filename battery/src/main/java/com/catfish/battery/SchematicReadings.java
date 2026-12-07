@@ -77,8 +77,12 @@ final class SchematicReadings {
     }
 
     /** "391.5 V × 2.7 A = 1.1 kW OUT": the pack's volts times amps, then the power with its direction. */
-    static String powerLine(double volts, double amps) {
-        return UiFormat.fixed(volts,1," V") + " \u00d7 " + UiFormat.fixed(VehicleProfile.hasVerifiedCurrentDirection() ? Math.abs(amps) : amps,1," A") + " = "
+    static String powerLine(double volts, double amps) { return powerLine(volts, amps, false); }
+
+    /** Uses 0.01 V precision when voltage comes from DoIP BECM 4803, 0.1 V otherwise. */
+    static String powerLine(double volts, double amps, boolean hiResVoltage) {
+        return UiFormat.fixed(volts, hiResVoltage ? 2 : 1, " V") + " \u00d7 "
+                + UiFormat.fixed(VehicleProfile.hasVerifiedCurrentDirection() ? Math.abs(amps) : amps, 1, " A") + " = "
                 + packPower(volts * amps);
     }
 

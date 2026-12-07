@@ -54,7 +54,7 @@ final class SettingsPage extends FrameLayout {
     private static final long CONNECTION_POLL_MS = 2_000L;
 
     private final LinearLayout chargersBox, prefs, totals, region, pricesBox, vehicle, connection, connectionStatusBox;
-    private Spinner connectionModeSpinner;
+    private Spinner connectionModeSpinner, doipModeSpinner;
     private boolean connectionBinding, visibleNow;
     private int currentSection;
     private final Runnable connectionTick = this::tickConnection;
@@ -266,6 +266,14 @@ final class SettingsPage extends FrameLayout {
         if (fetchStarted) return;
         fetchStarted = true;
         Context app = getContext().getApplicationContext();
+        if (doipModeSpinner != null) {
+            int wantDoip = BatteryDataHub.isDoipEnabled() ? 0 : 1;
+            if (doipModeSpinner.getSelectedItemPosition() != wantDoip) {
+                connectionBinding = true;
+                doipModeSpinner.setSelection(wantDoip, false);
+                connectionBinding = false;
+            }
+        }
         ChargingUi.background(() -> {
             ChargerPrices fresh = ChargerPrices.fetch(app);
             if (fresh == null) return;
@@ -552,6 +560,14 @@ final class SettingsPage extends FrameLayout {
     private void load() {
         if (loading) return;
         loading = true;
+        if (doipModeSpinner != null) {
+            int wantDoip = BatteryDataHub.isDoipEnabled() ? 0 : 1;
+            if (doipModeSpinner.getSelectedItemPosition() != wantDoip) {
+                connectionBinding = true;
+                doipModeSpinner.setSelection(wantDoip, false);
+                connectionBinding = false;
+            }
+        }
         ChargingUi.background(() -> {
             String json;
             try { json = BatteryDataHub.settingsJson(); }
@@ -599,6 +615,14 @@ final class SettingsPage extends FrameLayout {
         saving = true;
         saveEnabled(false);
         final String json = form.toJson().toString();
+        if (doipModeSpinner != null) {
+            int wantDoip = BatteryDataHub.isDoipEnabled() ? 0 : 1;
+            if (doipModeSpinner.getSelectedItemPosition() != wantDoip) {
+                connectionBinding = true;
+                doipModeSpinner.setSelection(wantDoip, false);
+                connectionBinding = false;
+            }
+        }
         ChargingUi.background(() -> {
             String reply;
             try { reply = BatteryDataHub.saveSettings(json); }
@@ -894,6 +918,21 @@ final class SettingsPage extends FrameLayout {
         });
         connectionBinding = false;
         prow(connection, "Connection mode", "Applies at once; read-only in both modes", connectionModeSpinner);
+        if (VehicleProfile.becmSohReadable()) {
+            String[] doipLabels = { "On (auto fallback)", "Off" };
+            connectionBinding = true;
+            doipModeSpinner = spinner(doipLabels, BatteryDataHub.isDoipEnabled() ? 0 : 1, i -> {
+                if (connectionBinding) return;
+                BatteryDataHub.setDoipEnabled(getContext(), i == 0);
+                refreshConnection();
+            });
+            connectionBinding = false;
+            prow(connection, "DoIP deep checkup (13400)",
+                    "Read-only 0x22 in Park; auto-filters mismatches and falls back to EVCC / APVP / VHAL / CAN. Turn off anytime to restore original channels.",
+                    doipModeSpinner);
+        } else {
+            doipModeSpinner = null;
+        }
         if (VehicleProfile.supportsCanOdometerOverride()) {
             String override = EvccApiChannel.odometerOverride();
             Button configure = ui.button(override.isEmpty() ? "Automatic" : override + " · " + EvccApiChannel.odometerUnit(), 22, false);
@@ -949,6 +988,14 @@ final class SettingsPage extends FrameLayout {
             if (connectionModeSpinner.getSelectedItemPosition() != want) {
                 connectionBinding = true;
                 connectionModeSpinner.setSelection(want, false);
+                connectionBinding = false;
+            }
+        }
+        if (doipModeSpinner != null) {
+            int wantDoip = BatteryDataHub.isDoipEnabled() ? 0 : 1;
+            if (doipModeSpinner.getSelectedItemPosition() != wantDoip) {
+                connectionBinding = true;
+                doipModeSpinner.setSelection(wantDoip, false);
                 connectionBinding = false;
             }
         }
@@ -1089,6 +1136,27 @@ final class SettingsPage extends FrameLayout {
         if (VehicleProfile.hasNativeCanStream()) row.addView(channelChip("CAN (canspi)",
                 snap.nativeCanFresh ? I18n.f("Live · %ds ago", (int) snap.nativeCanAgeS) : I18n.t(snap.nativeCanDetail),
                 snap.nativeCanFresh ? ui.good : ui.muted), cell(1f, ui.dp(12)));
+        if (VehicleProfile.becmSohReadable()) {
+            DoipSnapshot doip = BatteryDataHub.latestDoip();
+            SohRecorder rec = BatteryDataHub.soh();
+            String recStatus = rec == null ? "" : rec.doipStatus();
+            String doipText;
+            int doipColor;
+            if (!BatteryDataHub.isDoipEnabled()) {
+                doipText = I18n.t("Off");
+                doipColor = ui.muted;
+            } else if (BatteryDataHub.isDoipProtocolMismatch() || "fallback".equals(recStatus)) {
+                doipText = I18n.t("Auto-fallback");
+                doipColor = ui.warn;
+            } else if (doip != null && doip.hasAny()) {
+                doipText = I18n.f("Active · %d DIDs", doip.respondedCount);
+                doipColor = ui.good;
+            } else {
+                doipText = I18n.t("Standby (Park)");
+                doipColor = ui.muted;
+            }
+            row.addView(channelChip("DoIP (13400)", doipText, doipColor), cell(1f, ui.dp(12)));
+        }
         card.addView(row, ChargingUi.fillWidth());
         return card;
     }
@@ -1279,6 +1347,14 @@ final class SettingsPage extends FrameLayout {
         }
         b.setTag(null);
         ChargingUi.set(b, "Reset now");
+        if (doipModeSpinner != null) {
+            int wantDoip = BatteryDataHub.isDoipEnabled() ? 0 : 1;
+            if (doipModeSpinner.getSelectedItemPosition() != wantDoip) {
+                connectionBinding = true;
+                doipModeSpinner.setSelection(wantDoip, false);
+                connectionBinding = false;
+            }
+        }
         ChargingUi.background(() -> {
             boolean ok = true;
             String json = null;

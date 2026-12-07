@@ -11,11 +11,18 @@ import java.io.File;
  * stops them.
  */
 final class BatteryDataHub {
+    private static final String PREF_UI = "battery_ui";
+    private static final String PREF_DOIP_ENABLED = "doip_enabled";
+
     private static volatile VehicleBatteryReader reader;
     private static BatteryLogger logger;
     private static SohRecorder soh;
     private static PackEnergy energy;
     private static EnergyLedger ledger;
+    private static volatile DoipSnapshot latestDoip;
+    private static volatile boolean doipEnabled = true;
+    private static volatile boolean doipProtocolMismatch;
+    private static File doipFile;
     private static int users;
     private static Context appContext;
 
@@ -60,6 +67,10 @@ final class BatteryDataHub {
         // the gRPC stream never pushes RANGE_REMAINING: read it through CarPropertyManager every 20 s
         if (VehicleProfile.usesE245Protocols()) reader.setRangeProbe(SohRecorder.carRange(app));
         File dir = historyDir(app);
+        doipEnabled = app.getSharedPreferences(PREF_UI, Context.MODE_PRIVATE).getBoolean(PREF_DOIP_ENABLED, true);
+        doipProtocolMismatch = false;
+        doipFile = new File(dir, "doip-latest.json");
+        latestDoip = doipEnabled && VehicleProfile.becmSohReadable() ? DoipSnapshot.load(doipFile) : null;
         logger = new BatteryLogger(dir, reader);
         ledger = new EnergyLedger(dir);
         logger.ledger = ledger;
@@ -126,6 +137,8 @@ final class BatteryDataHub {
         energy = null;
         ledger = null;
         reader = null;
+        latestDoip = null;
+        doipFile = null;
     }
 
     /** Stop old subscriptions before changing the protocol, retaining the service/activity reference count. */
@@ -166,18 +179,59 @@ final class BatteryDataHub {
         return changed;
     }
 
-    /** Called when the app opens: the BECM SOH read, at most once per day and only in Park (see BecmSoh). */
-    static synchronized void readBecmSohIfDue() {
-        if (soh == null || !VehicleProfile.becmSohReadable()) return;
-        Context app = appContext;
-        soh.readBecmIfDue(() -> BecmSoh.read(app));
+    static boolean isDoipEnabled() { return doipEnabled; }
+
+    static boolean isDoipActiveForVehicle() { return doipEnabled && VehicleProfile.becmSohReadable(); }
+
+    static boolean isDoipProtocolMismatch() { return doipProtocolMismatch; }
+
+    /** Instant manual switch for the 13400 DoIP channel; turning off restores pure EVCC/APVP/VHAL/CAN at once. */
+    static synchronized void setDoipEnabled(Context context, boolean enabled) {
+        doipEnabled = enabled;
+        doipProtocolMismatch = false;
+        Context app = context != null ? context.getApplicationContext() : appContext;
+        if (app != null) {
+            app.getSharedPreferences(PREF_UI, Context.MODE_PRIVATE).edit().putBoolean(PREF_DOIP_ENABLED, enabled).apply();
+        }
+        if (!enabled) {
+            latestDoip = null;
+            return;
+        }
+        if (VehicleProfile.becmSohReadable()) {
+            if (doipFile != null) latestDoip = DoipSnapshot.load(doipFile);
+            if (soh != null) soh.resetDoipBackoff();
+            readBecmSohIfDue();
+        }
     }
 
-    /** Health page "read now": the owner asked, so today's reading does not block it (Park and UdsPolicy still do). */
-    static synchronized void readBecmSohNow() {
-        if (soh == null || !VehicleProfile.becmSohReadable()) return;
+    /** Called whenever the app opens: reads the low-frequency DoIP checkup in Park (60 s anti-spam debounce). */
+    static synchronized void readBecmSohIfDue() {
+        if (soh == null || !isDoipActiveForVehicle()) return;
         Context app = appContext;
-        soh.readBecmNow(() -> BecmSoh.read(app));
+        File file = doipFile;
+        soh.runDoipCheckup(() -> BecmSoh.readDiagnostics(app), snap -> {
+            if (!doipEnabled) return;
+            doipProtocolMismatch = false;
+            latestDoip = snap;
+            if (file != null) snap.save(file);
+        }, false);
+    }
+
+    /** Health page "read now": forces a fresh DoIP checkup in Park and records SOH. */
+    static synchronized void readBecmSohNow() {
+        if (soh == null || !isDoipActiveForVehicle()) return;
+        Context app = appContext;
+        File file = doipFile;
+        soh.runDoipCheckup(() -> BecmSoh.readDiagnostics(app), snap -> {
+            if (!doipEnabled) return;
+            doipProtocolMismatch = false;
+            latestDoip = snap;
+            if (file != null) snap.save(file);
+        }, true);
+    }
+
+    static DoipSnapshot latestDoip() {
+        return isDoipActiveForVehicle() && !doipProtocolMismatch ? latestDoip : null;
     }
 
     static VehicleBatteryReader reader() { return reader; }
@@ -232,11 +286,29 @@ final class BatteryDataHub {
                         + ",\"sohPct\":" + (Double.isFinite(bms.sohPct) ? bms.sohPct : "null") + ",\"ageMs\":" + (now - bms.atMs) + "}")
                 + ",\"socWindow\":" + (Double.isFinite(VehicleProfile.socWindowMin())
                         ? "{\"min\":" + VehicleProfile.socWindowMin() + ",\"max\":" + VehicleProfile.socWindowMax() + "}" : "null") + "}";
+        DoipSnapshot activeDoip = isDoipActiveForVehicle() ? latestDoip : null;
         SohRecorder s = soh();
-        if (s == null) return json;
-        Integer gear = s.gearNow(System.currentTimeMillis());
-        return json.substring(0, json.length() - 1) + ",\"soh\":" + (VehicleProfile.usesE245Protocols() ? s.json() : "null") + ",\"gear\":" + gear
+        if (s == null) return applyDoipSafe(json, activeDoip, now, false);
+        Integer gear = s.gearNow(now);
+        String out = json.substring(0, json.length() - 1) + ",\"soh\":" + (VehicleProfile.usesE245Protocols() ? s.json() : "null") + ",\"gear\":" + gear
                 + ",\"leftParkMs\":" + s.trip.leftParkMs() + "}";
+        boolean parked = gear != null && gear == SohRecorder.GEAR_PARK;
+        return applyDoipSafe(out, activeDoip, now, parked);
+    }
+
+    private static String applyDoipSafe(String rawJson, DoipSnapshot snap, long nowMs, boolean parked) {
+        if (snap == null || !snap.hasAny()) return rawJson;
+        try {
+            org.json.JSONObject root = new org.json.JSONObject(rawJson);
+            DoipFusion.Validation v = DoipFusion.apply(root, snap, nowMs, parked);
+            if (v != null && v.protocolMismatch) {
+                doipProtocolMismatch = true;
+                return rawJson;
+            }
+            return root.toString();
+        } catch (Exception ignored) {
+            return rawJson;
+        }
     }
 
     static void resetTotals() {

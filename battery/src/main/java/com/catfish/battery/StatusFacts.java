@@ -14,6 +14,9 @@ final class StatusFacts {
     final String tempMax, tempMin, tempSpread;
     /** Under each extreme: which cell / sensor it is ("BMS" for the BMS's own max / min); under each spread: how many it covers. */
     final String cellMaxNote, cellMinNote, cellDeltaNote, tempMaxNote, tempMinNote, tempSpreadNote;
+    /** Optional DoIP first-class summary columns (empty when no DoIP data so non-DoIP layouts stay unchanged). */
+    final String cellSocDiff, cellSocDiffNote, tempEnvTitle, tempEnv, tempEnvNote;
+    final int cellSocDiffLevel;
     /**
      * Capacity strip (2026-12-01, replaces the used / charged / regen / cost totals, which the Charging and Data pages
      * keep): nominal = cells x Ah x 3.2 V; usable = the BMS's window today (energy left + room to full, CAN 0x286 +
@@ -28,26 +31,52 @@ final class StatusFacts {
     final String hyBadgeTop, hyBadgeBottom, hyLegendLeft, hyLegendMid;
     final String[] hyTitle = new String[6], hyVal = new String[6], hyNote = new String[6];
 
-    private StatusFacts(Integer vMax, Integer vMin, Integer vMaxNo, Integer vMinNo, Integer tMax, Integer tMin, Integer tMaxNo,
-                        Integer tMinNo, int cells, int sensors, int cellTotal, int sensorTotal, JSONObject data) {
+    private StatusFacts(Integer vMax, Integer vMin, Integer vMaxNo, Integer vMinNo, Double tMax, Double tMin, Integer tMaxNo,
+                        Integer tMinNo, boolean fractionalTemps, int cells, int sensors, int cellTotal, int sensorTotal, JSONObject data) {
         Integer delta = vMax != null && vMin != null && vMax >= vMin ? vMax - vMin : null;
         cellMax = StatusFormat.whole(vMax, " mV");
         cellMin = StatusFormat.whole(vMin, " mV");
         cellDelta = StatusFormat.whole(delta, " mV");
         deltaLevel = StatusFormat.deltaLevel(delta);
-        Integer spread = tMax == null ? null : tMax - tMin;
-        tempMax = StatusFormat.whole(tMax, " \u00b0C");
-        tempMaxLevel = StatusFormat.tempLevel(tMax);
-        tempMinLevel = StatusFormat.tempLevel(tMin);
-        tempMin = StatusFormat.whole(tMin, " \u00b0C");
-        tempSpread = StatusFormat.whole(spread, " \u00b0C");
+        Double spread = tMax == null || tMin == null ? null : tMax - tMin;
+        tempMax = tMax == null ? UiFormat.MISSING : fractionalTemps ? UiFormat.fixed(tMax, 1, " \u00b0C") : StatusFormat.whole((int) Math.round(tMax), " \u00b0C");
+        tempMaxLevel = StatusFormat.tempLevel(tMax == null ? null : (int) Math.round(tMax));
+        tempMinLevel = StatusFormat.tempLevel(tMin == null ? null : (int) Math.round(tMin));
+        tempMin = tMin == null ? UiFormat.MISSING : fractionalTemps ? UiFormat.fixed(tMin, 1, " \u00b0C") : StatusFormat.whole((int) Math.round(tMin), " \u00b0C");
+        tempSpread = spread == null ? UiFormat.MISSING : fractionalTemps ? UiFormat.fixed(spread, 1, " \u00b0C") : StatusFormat.whole((int) Math.round(spread), " \u00b0C");
+        JSONObject doip = data.optJSONObject("doip"), sources = data.optJSONObject("telemetrySources");
         String bms = vMax == null ? UiFormat.MISSING : "BMS";
         cellMaxNote = vMaxNo != null ? I18n.f("Cell %d", vMaxNo) : bms;
         cellMinNote = vMinNo != null ? I18n.f("Cell %d", vMinNo) : bms;
         cellDeltaNote = cells > 0 ? I18n.f(cells == 1 ? "%d cell" : "%d cells", cells) : bms;
+        Double socMax = num(doip, "cellSocMaxPct"), socMin = num(doip, "cellSocMinPct");
+        if (socMax != null && socMin != null && socMax >= socMin) {
+            double socDiff = socMax - socMin;
+            cellSocDiff = UiFormat.fixed(socDiff, 2, " %");
+            cellSocDiffNote = UiFormat.fixed(socMin, 1, "") + "\u2013" + UiFormat.fixed(socMax, 1, " %");
+            cellSocDiffLevel = socDiff <= 2.0 ? StatusFormat.GOOD : socDiff <= 5.0 ? StatusFormat.WARN : StatusFormat.DANGER;
+        } else {
+            cellSocDiff = "";
+            cellSocDiffNote = "";
+            cellSocDiffLevel = StatusFormat.GOOD;
+        }
         tempMaxNote = tMaxNo != null ? I18n.f("Sensor %d", tMaxNo) : UiFormat.MISSING;
         tempMinNote = tMinNo != null ? I18n.f("Sensor %d", tMinNo) : UiFormat.MISSING;
         tempSpreadNote = sensors > 0 ? I18n.f(sensors == 1 ? "%d sensor" : "%d sensors", sensors) : UiFormat.MISSING;
+        Double doipCool = num(doip, "hvCoolantTempHiResC"), doipAmb = num(doip, "ambientTempC");
+        if (doipAmb != null) {
+            tempEnvTitle = I18n.t("Ambient");
+            tempEnv = UiFormat.fixed(doipAmb, 1, " \u00b0C");
+            tempEnvNote = doipCool != null ? I18n.f("Coolant %.1f °C", doipCool) : I18n.t("BCM sensor");
+        } else if (doipCool != null) {
+            tempEnvTitle = I18n.t("Coolant");
+            tempEnv = UiFormat.fixed(doipCool, 1, " \u00b0C");
+            tempEnvNote = I18n.t("HV loop");
+        } else {
+            tempEnvTitle = "";
+            tempEnv = "";
+            tempEnvNote = "";
+        }
         legendVmin = cellMin;
         legendVmax = cellMax;
         legendTmin = tempMin;
@@ -67,7 +96,8 @@ final class StatusFacts {
         Double reported = num(data, "energyWh"), estimate = num(data, "energyEstWh");
         double remainingWh = reported != null ? reported : estimate != null ? estimate : Double.NaN;
         boolean estimated = reported == null && estimate != null;
-        Double sohPct = num(bmsData, "sohPct") != null ? num(bmsData, "sohPct") : num(soh, "pct");
+        boolean becmSoh = soh != null && SohRecorder.BECM.equals(soh.optString("source")) && num(soh, "pct") != null;
+        Double sohPct = becmSoh ? num(soh, "pct") : (num(bmsData, "sohPct") != null ? num(bmsData, "sohPct") : num(soh, "pct"));
         Double reportedKwh = num(v, "reportedKwh");
         if (!Double.isFinite(nominalWh) && reportedKwh != null) nominalWh = reportedKwh * 1000;
         nominal = kwhText(reportedKwh != null ? reportedKwh * 1000 : nominalWh, "");
@@ -75,9 +105,10 @@ final class StatusFacts {
                 : ah != null ? UiFormat.fixed(ah, 1, " Ah") : UiFormat.MISSING;
         usable = kwhText(usableWh, usableMeasured ? "≈ " : "");
         String ofNominal = Double.isFinite(nominalWh) && Double.isFinite(usableWh) ? I18n.f("%.0f %% of nominal", 100 * usableWh / nominalWh) : "";
-        String sohText = sohPct != null ? "SOH " + UiFormat.fixed(sohPct, 1, " %") : "";
+        String sohText = sohPct != null ? "SOH " + UiFormat.fixed(sohPct, becmSoh ? 2 : 1, " %") : "";
         usableNote = join(ofNominal, usableMeasured ? I18n.t("measured on drives") : sohText);
-        remaining = kwhText(remainingWh, estimated ? "≈ " : "");
+        boolean doipEnergy = sources != null && "DoIP BECM 4A23".equals(sources.optString("energyWh")) && !estimated;
+        remaining = doipEnergy && Double.isFinite(remainingWh) ? UiFormat.fixed(remainingWh / 1000, 2, " kWh") : kwhText(remainingWh, estimated ? "≈ " : "");
         String ofUsable = Double.isFinite(usableWh) && Double.isFinite(remainingWh) ? I18n.f("%.0f %% of usable", 100 * remainingWh / usableWh) : "";
         remainingNote = join(ofUsable, estimated ? I18n.t("estimate") : "");
         double scale = Double.isFinite(nominalWh) ? nominalWh : usableWh;
@@ -232,15 +263,18 @@ final class StatusFacts {
             max = bmsMax == null ? null : (int) Math.round(bmsMax * 1000);
             min = bmsMin == null ? null : (int) Math.round(bmsMin * 1000);
         }
-        Map<Integer, Integer> temps = CellsModel.sensorTemps(data);
-        Integer tMax = null, tMin = null, tMaxNo = null, tMinNo = null;
-        for (Map.Entry<Integer, Integer> e : new java.util.TreeMap<>(temps).entrySet()) {
-            int v = e.getValue();
+        Map<Integer, Double> temps = CellsModel.sensorTempsExact(data);
+        Double tMax = null, tMin = null;
+        Integer tMaxNo = null, tMinNo = null;
+        boolean fractionalTemps = false;
+        for (Map.Entry<Integer, Double> e : new java.util.TreeMap<>(temps).entrySet()) {
+            double v = e.getValue();
+            if (Math.abs(v - Math.rint(v)) > 0.005) fractionalTemps = true;
             if (tMax == null || v > tMax) { tMax = v; tMaxNo = e.getKey(); }
             if (tMin == null || v < tMin) { tMin = v; tMinNo = e.getKey(); }
         }
         int sensorTotal = CellsModel.sensorCount(data);
-        return new StatusFacts(max, min, maxNo, minNo, tMax, tMin, tMaxNo, tMinNo, cells.size(), temps.size(),
+        return new StatusFacts(max, min, maxNo, minNo, tMax, tMin, tMaxNo, tMinNo, fractionalTemps, cells.size(), temps.size(),
                 SchematicData.cellCount(data), sensorTotal, data);
     }
 

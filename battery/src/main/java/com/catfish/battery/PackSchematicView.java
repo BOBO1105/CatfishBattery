@@ -810,7 +810,8 @@ final class PackSchematicView extends View {
             if (data.sohReading) spinner(canvas,sep+24,HERO_T+70,11);
             else label(canvas,data.soh,sep+12,HERO_T+82,22,ink(),BOLD,Paint.Align.LEFT);
         }
-        label(canvas,data.powerLine,hx,HERO_B-13,15,data.powerIn ? palette.good : tone(NIGHT_ACCENT,ink()),BOLD,Paint.Align.LEFT);
+        fitLabel(canvas, data.powerLine, hx, HERO_B - 13, 15, 12.5f, SPARK_L - 18 - hx,
+                data.powerIn ? palette.good : tone(NIGHT_ACCENT, ink()), BOLD, Paint.Align.LEFT);
         round(canvas,SPARK_L-12,HERO_T+14,SPARK_L-11,HERO_B-14,0,tone(0x214cc9f0,palette.line),0);
         drawTrend(canvas,flowColor);
         canvas.restore();
@@ -856,14 +857,21 @@ final class PackSchematicView extends View {
         canvas.save();
         canvas.translate(sideOutset, 0);
         node(canvas,LV_L,LOW_T,RIGHT,LOW_B);
-        title(canvas,I18n.t("12 V battery"),LV_L+16,LOW_T+26);
+        title(canvas, I18n.t("12 V battery"), LV_L + 16, LOW_T + 26);
         boolean lvCharging = "charging".equals(data.lvState);
-        if (!UiFormat.MISSING.equals(data.lvState)) pill(canvas,I18n.t(data.lvState),RIGHT-16,LOW_T+25,lvCharging ? palette.good : muted(),lvCharging);
-        // voltage and SOC with where each comes from, and a battery filled to the SOC
-        figure(canvas,LV_L+16,I18n.t("Voltage"),data.lvVoltage,data.lvVoltNote,bandInk(data.lvBand,ink()));
+        if (!UiFormat.MISSING.equals(data.lvState)) pill(canvas, I18n.t(data.lvState), RIGHT - 16, LOW_T + 25, lvCharging ? palette.good : muted(), lvCharging);
+        boolean hasLvHealth = !data.lvHealthMain.isEmpty();
+        // Voltage, SOC, optional DoIP 12 V temp/service column, and the battery glyph (non-DoIP keeps exact 2-column positions)
+        figure(canvas, LV_L + 16, I18n.t("Voltage"), data.lvVoltage, data.lvVoltNote, bandInk(data.lvBand, ink()));
         if (data.showLvSoc) {
-            figure(canvas,LV_L+146,"SOC",data.lvSoc,I18n.t("battery sensor"),ink());
-            drawLvBattery(canvas,LV_GLYPH_RIGHT,LV_GLYPH_CY,data.lvSocShare,lvCharging);
+            float socX = hasLvHealth ? LV_L + 116 : LV_L + 146;
+            figure(canvas, socX, "SOC", data.lvSoc, I18n.t("battery sensor"), ink());
+            if (hasLvHealth) {
+                figure(canvas, LV_L + 208, data.lvHealthHead, data.lvHealthMain, data.lvHealthSub, ink());
+            }
+            drawLvBattery(canvas, LV_GLYPH_RIGHT, LV_GLYPH_CY, data.lvSocShare, lvCharging);
+        } else if (hasLvHealth) {
+            figure(canvas, LV_L + 146, data.lvHealthHead, data.lvHealthMain, data.lvHealthSub, ink());
         }
         canvas.restore();
         canvas.restore();
@@ -914,6 +922,29 @@ final class PackSchematicView extends View {
         round(c,right-w,y-17,right,y+6,11.5f,filled ? (color & 0xffffff) | tone(0x24000000,0x1c000000) : tone(0xff0d1a26,0xfff0f5fa),
                 filled ? color : tone(0x384cc9f0,palette.line));
         label(c,text,right-w/2,y-1,13,color,BOLD,Paint.Align.CENTER);
+    }
+
+    /** Draws text adaptively within maxWidth: shrinks down to minSize, then ellipsizes so adjacent columns never overlap. */
+    private void fitLabel(Canvas c, String text, float x, float y, float size, float minSize, float maxWidth,
+                          int color, Typeface face, Paint.Align align) {
+        if (text == null || text.isEmpty() || maxWidth <= 0) return;
+        float useSize = size;
+        float w = measure(text, useSize, face);
+        if (w > maxWidth && w > 0) {
+            useSize = Math.max(minSize, size * (maxWidth / w));
+            w = measure(text, useSize, face);
+        }
+        String out = text;
+        if (w > maxWidth && out.length() > 2) {
+            int lo = 1, hi = out.length();
+            while (lo < hi) {
+                int mid = (lo + hi + 1) / 2;
+                if (measure(out.substring(0, mid) + "\u2026", useSize, face) <= maxWidth) lo = mid;
+                else hi = mid - 1;
+            }
+            out = out.substring(0, lo) + "\u2026";
+        }
+        label(c, out, x, y, useSize, color, face, align);
     }
 
     /** Swipe card above Loads: three pages on one strip, clipped to the card; dots under it show the page. */
@@ -994,7 +1025,8 @@ final class PackSchematicView extends View {
             }
             x = seg.left - 4;
         }
-        label(c,data.rangeNotes[view],l + 16,t + 48,11,muted(),NORMAL,Paint.Align.LEFT);
+        float sx = l + 190;
+        fitLabel(c, data.rangeNotes[view], l + 16, t + 48, 11, 8.5f, sx - 20 - (l + 16), muted(), NORMAL, Paint.Align.LEFT);
         Typeface big = palette.night ? LIGHT : BOLD;
         String value = data.rangeValues[view];
         boolean number = value.matches("[\u2248 0-9]+");
@@ -1002,7 +1034,6 @@ final class PackSchematicView extends View {
         label(c,value,l+16,t+88,size,ink(),big,Paint.Align.LEFT);
         if (number) label(c,"km",l+22+measure(value,size,big),t+87,16,muted(),NORMAL,Paint.Align.LEFT);
         // right half: this view's full-charge range, or on PHEVs when full-charge range is absent, real combined + fuel range
-        float sx = l + 190;
         round(c,sx-14,t+42,sx-12.5f,t+92,0,tone(0x214cc9f0,palette.line),0);
         boolean hybridFallback = UiFormat.MISSING.equals(data.rangeFull[view]) && Double.isFinite(data.combinedRangeKm) && data.combinedRangeKm > 0;
         if (hybridFallback) {
@@ -1031,7 +1062,7 @@ final class PackSchematicView extends View {
                 float fillShare = shouldAnimateAmbient() ? animRangeShare : (float) share;
                 round(c,sx,t+64,sx+(r-16-sx)*Math.max(0f,Math.min(1f,fillShare)),t+68,2,accent,0);
             }
-            label(c,data.rangeFullNotes[view],sx,t+86,12,muted(),NORMAL,Paint.Align.LEFT);
+            fitLabel(c, data.rangeFullNotes[view], sx, t + 86, 12, 9.5f, (r - 16) - sx, muted(), NORMAL, Paint.Align.LEFT);
         }
         // the three views side by side, so a glance compares them without switching
         round(c,l+16,b-27,r-16,b-26,0,tone(0x1a4cc9f0,palette.line),0);
