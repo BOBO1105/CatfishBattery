@@ -405,9 +405,17 @@ final class SohRecorder {
      * publish, DISCONNECT. Subscribe only, never publish. Null when the broker or a well-formed snapshot is unavailable.
      */
     static CanSpiDecoder.Snapshot fetchSnapshot(int port, int timeoutMs, byte[] connect) {
+        return fetchSnapshot(port, timeoutMs, connect, 0L);
+    }
+
+    /**
+     * Reads one live canspi MQTT snapshot. When {@code afterTimestampMs > 0}, skips an immediately delivered
+     * broker-retained duplicate packet (timestampMs <= afterTimestampMs) and stays on the same socket until a newer
+     * snapshot arrives or {@code timeoutMs} elapses, preventing 1-second polling from falsely wiping live CAN state.
+     */
+    static CanSpiDecoder.Snapshot fetchSnapshot(int port, int timeoutMs, byte[] connect, long afterTimestampMs) {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(BROKER_HOST, port), timeoutMs);
-            socket.setSoTimeout(timeoutMs);
             OutputStream out = socket.getOutputStream();
             out.write(connect);
             out.write(SUBSCRIBE);
@@ -417,21 +425,37 @@ final class SohRecorder {
             byte[] chunk = new byte[16384];
             long deadline = System.currentTimeMillis() + timeoutMs;
             CanSpiDecoder.Snapshot result = null;
-            while (System.currentTimeMillis() < deadline && stream.size() < 256 * 1024) {
-                int n = in.read(chunk);
+            int seenPublishes = 0;
+            while (System.currentTimeMillis() < deadline && stream.size() < 512 * 1024) {
+                int remaining = (int) (deadline - System.currentTimeMillis());
+                if (remaining <= 0) break;
+                socket.setSoTimeout(Math.max(50, remaining));
+                int n;
+                try {
+                    n = in.read(chunk);
+                } catch (java.net.SocketTimeoutException e) {
+                    break;
+                }
                 if (n < 0) break;
                 stream.write(chunk, 0, n);
-                MqttFrames.Publish canspi = null;
-                for (MqttFrames.Publish p : MqttFrames.publishes(stream.toByteArray())) {
-                    if (p.topic.equals("canspi")) { canspi = p; break; }
+                List<MqttFrames.Publish> pubs = MqttFrames.publishes(stream.toByteArray());
+                while (seenPublishes < pubs.size()) {
+                    MqttFrames.Publish p = pubs.get(seenPublishes++);
+                    if (!p.topic.equals("canspi")) continue;
+                    try {
+                        CanSpiDecoder.Snapshot parsed = CanSpiDecoder.parse(p.payload);
+                        if (parsed != null) {
+                            result = parsed;
+                            if (parsed.timestampMs > afterTimestampMs) {
+                                out.write(DISCONNECT);
+                                out.flush();
+                                return result;
+                            }
+                        }
+                    } catch (IllegalArgumentException malformed) {
+                        Log.w(TAG, "Malformed canspi snapshot", malformed);
+                    }
                 }
-                if (canspi == null) continue;
-                try {
-                    result = CanSpiDecoder.parse(canspi.payload);
-                } catch (IllegalArgumentException malformed) {
-                    Log.w(TAG, "Malformed canspi snapshot", malformed);
-                }
-                break;
             }
             out.write(DISCONNECT);
             out.flush();

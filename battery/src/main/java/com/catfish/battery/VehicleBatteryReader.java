@@ -146,7 +146,7 @@ public final class VehicleBatteryReader {
         this.context = context == null ? null : context.getApplicationContext();
         nativeCan = VehicleProfile.hasNativeCanStream()
                 ? new NativeCanFallback(android.os.Build.PRODUCT, android.os.Build.ID,
-                        () -> SohRecorder.fetchSnapshot(1883, 1500, SohRecorder.CONNECT_ENERGY)) : null;
+                        (long afterTs) -> SohRecorder.fetchSnapshot(1883, 2500, SohRecorder.CONNECT_ENERGY, afterTs)) : null;
         if (VehicleProfile.hasNativeGrpcStreams()) {
             if (VehicleProfile.hasNativeVhalStream()) {
                 try {

@@ -246,7 +246,7 @@ final class SchematicData {
         energyEstimated = Double.isNaN(reported) && Double.isFinite(number(current,"energyEstWh",0,200000));
         energyNote = energyEstimated ? I18n.t("Estimated from SOC and the last BMS reading") : "";
         double energy = energyEstimated ? number(current,"energyEstWh",0,200000) : reported;
-        energyLeft = (energyEstimated ? "≈ " : "") + UiFormat.fixed(energy / 1000,1," kWh");
+        energyLeft = UiFormat.fixed(energy / 1000,1," kWh");
         energyShare = Double.isFinite(energy) && Double.isFinite(socNow) ? socNow / 100 : Double.NaN;
         JSONObject vehicle = current == null ? null : current.optJSONObject("vehicle");
         JSONObject use = data == null ? null : data.optJSONObject("energyUse");
@@ -254,8 +254,7 @@ final class SchematicData {
         rangeAuto = mode == VehicleProfile.RANGE_RATED ? RANGE_RATED_VIEW : RANGE_DYNAMIC_VIEW;
         rangeViews(rangeValues,rangeNotes,mode,km,number(flow,"ratedRemainKm",0,2000),number(vehicle,"ratedKm",1,2000),energy,number(vehicle,"usableWh",1000,300000),
                 number(use,"whPerKm",1,1000),number(use,"km",0,1e7));
-        // the real range rests on the energy left: an estimated energy left makes it an estimate too
-        if (energyEstimated && rangeValues[RANGE_REAL_VIEW].matches("[0-9]+")) rangeValues[RANGE_REAL_VIEW] = "\u2248 " + rangeValues[RANGE_REAL_VIEW];
+        // Keep real range clean without an oscillating "≈ " prefix; StatusFacts still notes estimate in its caption.
         // a view the car gives nothing for (dynamic while it shows rated) is left out where the pages hide what is
         // missing; the real range stays, collecting until it has the km
         if (VehicleProfile.hidesUnavailableReadings())

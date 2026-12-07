@@ -1,5 +1,16 @@
 # Decisions
 
+## 2026-12-07 · 1.9.18 / 45：修复 `canspi` 保留包导致剩余电量/真实续航跳变并去除估算 `≈ ` 前缀
+
+- **根因**：行车实测复现剩余电量与真实续航在 `CAN 0x286` 实测值与 `可用总电量 × SOC` 估算值之间反复跳变（如 `102 km / 17.9 kWh` ↔ `≈ 103 km / ≈ 18.2 kWh`）。追踪发现 `NativeCanFallback` 每秒调用 `SohRecorder.fetchSnapshot()` 新建一次 MQTT 订阅并在收到首包 `canspi` 后立刻断开；当 `canspi` 发送间隔略慢于 1 秒时，broker 立即下发上一帧保留包（时间戳相同），`NativeCanSignals.Cache.accept()` 判定 `timestampMs <= lastTimestamp` 后清空缓存并将 `PackEnergy.latest` 置空，导致 `energyWh` 周期性回退到 `energyEstWh`。
+- **修复**：
+  - `SohRecorder.fetchSnapshot(..., afterTimestampMs)` 收到 `timestampMs <= afterTimestampMs` 的保留重复包时留在同一 socket 上继续等待新时间戳实时帧（最长 2.5 s）；`NativeCanFallback` 记录最近一次已接受时间戳并将轮询间隔调为 600 ms，自然锁相至 `canspi` 实际发送节奏；若总线真正断流或冻结，超时后仍按既有防陈旧规则安全清空。
+  - 去掉 `StatusFacts.remaining`、`SchematicData.energyLeft` 与 `SchematicData.rangeValues[RANGE_REAL_VIEW]` 的 `≈ ` 前缀（同时解决底栏窄列 `≈ 18.2 k...` 截断）；若确实缺 BMS 电量进入估算，下方副标仍保留 `估算` 提示。
+- **验证分级**：
+  - 本地验证：新增本地回环 MQTT 保留包跳过单测与无 `≈ ` 断言，`:battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease` 全部通过。
+  - 待补充实车复测：因当前车辆在行驶中未装机，驻车覆盖安装后可确认行车中剩余容量与真实续航彻底稳定不跳变。
+- 按用户授权递增版本至 `1.9.18`（`versionCode 45`），推送 `main` 与 `v1.9.18` 标签，由 GitHub Actions 自动签名发布至 GitHub Releases 并上传上线 EVCC 下载站。
+
 ## 2026-12-07 · 1.9.17 / 44：银河 E5 / E245 只读 DoIP（13400）深度体检、6 项高精度融合、自动校验回退与主页排版优化
 
 - **修复国内版银河 E5 `geely_dxapp.apk` 诊断链路与扩展只读 `0x22` 白名单**：

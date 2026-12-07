@@ -443,6 +443,64 @@ public class DoipSnapshotAndFusionTest {
         assertTrue(BatteryDataHub.isDoipEnabled());
     }
 
+    @Test public void fetchSnapshotSkipsRetainedDuplicateAndReturnsNewerLivePublish() throws Exception {
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            int port = server.getLocalPort();
+            Thread broker = new Thread(() -> {
+                try (java.net.Socket s = server.accept()) {
+                    java.io.InputStream in = s.getInputStream();
+                    java.io.OutputStream out = s.getOutputStream();
+                    in.read(new byte[256]); // CONNECT + SUBSCRIBE
+                    out.write(mqttPublish("canspi", canspiPacket(1_770_000_001_000L))); // retained duplicate
+                    out.flush();
+                    Thread.sleep(80);
+                    out.write(mqttPublish("canspi", canspiPacket(1_770_000_002_500L))); // fresh live publish
+                    out.flush();
+                } catch (Exception ignored) { }
+            });
+            broker.start();
+            CanSpiDecoder.Snapshot got = SohRecorder.fetchSnapshot(port, 1500, SohRecorder.CONNECT_ENERGY, 1_770_000_001_000L);
+            broker.join(1000);
+            assertNotNull(got);
+            assertEquals(1_770_000_002_500L, got.timestampMs);
+        }
+    }
+
+    @Test public void estimatedRemainingAndRealRangeOmitApproxPrefix() throws Exception {
+        JSONObject est = new JSONObject()
+                .put("streamConnected", true)
+                .put("energyEstWh", 18200)
+                .put("vehicle", new JSONObject().put("kwh", 49.56).put("usableWh", 42200))
+                .put("energyUse", new JSONObject().put("whPerKm", 177.0).put("km", 100))
+                .put("cells", new JSONArray())
+                .put("cellTemps", new JSONArray());
+        StatusFacts f = StatusFacts.from(est);
+        assertEquals("18.2 kWh", f.remaining);
+        assertTrue(f.remainingNote.contains("estimate"));
+        SchematicData sch = new SchematicData(est);
+        assertEquals("18.2 kWh", sch.energyLeft);
+        assertEquals("103", sch.rangeValues[SchematicData.RANGE_REAL_VIEW]);
+    }
+
+    private static byte[] canspiPacket(long ts) {
+        byte[] b = new byte[10];
+        for (int i = 0; i < 8; i++) b[i] = (byte) (ts >>> ((7 - i) * 8));
+        return b;
+    }
+
+    private static byte[] mqttPublish(String topic, byte[] payload) {
+        byte[] tb = topic.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int rem = 2 + tb.length + payload.length;
+        byte[] out = new byte[2 + rem];
+        out[0] = 0x30; // PUBLISH QoS 0
+        out[1] = (byte) rem;
+        out[2] = (byte) ((tb.length >> 8) & 0xFF);
+        out[3] = (byte) (tb.length & 0xFF);
+        System.arraycopy(tb, 0, out, 4, tb.length);
+        System.arraycopy(payload, 0, out, 4 + tb.length, payload.length);
+        return out;
+    }
+
     private static boolean has(List<DataSheet.Row> rows, String item) {
         for (DataSheet.Row r : rows) if (r.item.equals(item)) return true;
         return false;

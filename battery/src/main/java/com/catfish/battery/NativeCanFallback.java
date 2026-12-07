@@ -3,6 +3,7 @@ package com.catfish.battery;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
 /** A bounded subscribe-only fallback, independent of EVCC availability or authorization.
@@ -13,13 +14,18 @@ final class NativeCanFallback implements AutoCloseable {
     private final NativeCanSignals.Cache cache;
     private final VehicleProfile.Model model = VehicleProfile.model();
     private final VehicleProfile.Route route = VehicleProfile.route();
-    private final Supplier<CanSpiDecoder.Snapshot> fetch;
+    private final LongFunction<CanSpiDecoder.Snapshot> fetch;
     private ScheduledExecutorService worker;
     private boolean closed;
     private volatile String reason = "CAN awaiting data";
     private volatile long receivedAt;
+    private long lastSnapshotTs;
 
     NativeCanFallback(String product, String buildId, Supplier<CanSpiDecoder.Snapshot> fetch) {
+        this(product, buildId, afterTs -> fetch.get());
+    }
+
+    NativeCanFallback(String product, String buildId, LongFunction<CanSpiDecoder.Snapshot> fetch) {
         this.fetch = fetch;
         cache = new NativeCanSignals.Cache(entries());
         NativeCanFallback previous = active;
@@ -36,7 +42,7 @@ final class NativeCanFallback implements AutoCloseable {
         worker = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "CatfishNativeCAN"); t.setDaemon(true); return t;
         });
-        worker.scheduleWithFixedDelay(this::poll, 0, 1, TimeUnit.SECONDS);
+        worker.scheduleWithFixedDelay(this::poll, 0, 600, TimeUnit.MILLISECONDS);
     }
 
     private static java.util.Map<Integer, NativeCanSignals.Entry> entries() {
@@ -49,13 +55,19 @@ final class NativeCanFallback implements AutoCloseable {
     private boolean matchesProfile() { return model == VehicleProfile.model() && route == VehicleProfile.route(); }
 
     private void poll() {
+        long afterTs;
+        synchronized (this) {
+            if (closed || active != this || !matchesProfile()) return;
+            afterTs = lastSnapshotTs;
+        }
         CanSpiDecoder.Snapshot snapshot;
-        try { snapshot = fetch.get(); }
+        try { snapshot = fetch.apply(afterTs); }
         catch (RuntimeException e) { snapshot = null; }
         synchronized (this) {
             if (closed || active != this || !matchesProfile()) return; // A retired session cannot publish late data.
             long now = System.currentTimeMillis();
             boolean valid = cache.accept(snapshot, now);
+            if (valid && snapshot != null && snapshot.timestampMs > lastSnapshotTs) lastSnapshotTs = snapshot.timestampMs;
             receivedAt = valid ? Math.min(now, snapshot.timestampMs) : 0;
             reason = valid ? "CAN receiving" : "CAN no fresh data";
             PackEnergy.acceptNative(valid ? snapshot : null, now);

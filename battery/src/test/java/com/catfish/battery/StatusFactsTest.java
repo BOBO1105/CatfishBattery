@@ -104,9 +104,9 @@ public class StatusFactsTest {
         assertEquals(26.22 / 49.56, f.remainingShare, 1e-4);
         assertEquals(16.98 / 49.56, f.usedShare, 1e-4);
         assertEquals((49.56 - 43.2) / 49.56, f.lossShare, 1e-4);
-        // no BMS frames: the window saved before and the estimate, marked
+        // no BMS frames: the window saved before and the estimate, marked in the caption without an "≈" prefix
         StatusFacts g = facts("{\"streamConnected\":true,\"cells\":[],\"energyEstWh\":10100,\"vehicle\":{\"kwh\":49.56,\"usableWh\":43200}}", null);
-        assertEquals("\u2248 10.1 kWh", g.remaining);
+        assertEquals("10.1 kWh", g.remaining);
         assertEquals("23 % of usable · estimate", g.remainingNote);
         assertEquals(false, g.hybridSummary);
     }

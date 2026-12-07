@@ -108,7 +108,7 @@ final class StatusFacts {
         String sohText = sohPct != null ? "SOH " + UiFormat.fixed(sohPct, becmSoh ? 2 : 1, " %") : "";
         usableNote = join(ofNominal, usableMeasured ? I18n.t("measured on drives") : sohText);
         boolean doipEnergy = sources != null && "DoIP BECM 4A23".equals(sources.optString("energyWh")) && !estimated;
-        remaining = doipEnergy && Double.isFinite(remainingWh) ? UiFormat.fixed(remainingWh / 1000, 2, " kWh") : kwhText(remainingWh, estimated ? "≈ " : "");
+        remaining = doipEnergy && Double.isFinite(remainingWh) ? UiFormat.fixed(remainingWh / 1000, 2, " kWh") : kwhText(remainingWh, "");
         String ofUsable = Double.isFinite(usableWh) && Double.isFinite(remainingWh) ? I18n.f("%.0f %% of usable", 100 * remainingWh / usableWh) : "";
         remainingNote = join(ofUsable, estimated ? I18n.t("estimate") : "");
         double scale = Double.isFinite(nominalWh) ? nominalWh : usableWh;
