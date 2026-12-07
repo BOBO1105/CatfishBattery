@@ -228,10 +228,22 @@ public final class BatteryActivity extends Activity {
         openRequestedEntry(intent);
     }
 
+    private final Runnable tcamTabListener = () -> main.post(this::syncDynamicTabs);
+
+    private void syncDynamicTabs() {
+        if (tabs == null || tabs.length < 2) return;
+        boolean showCells = VehicleProfile.showsCellsView();
+        tabs[1].setVisibility(showCells ? View.VISIBLE : View.GONE);
+        if (!showCells && "cells".equals(page)) select("status");
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
         EvccApiChannel.onAppResume();
+        TcamChannel.addListener(tcamTabListener);
+        TcamChannel.probeAsync(false);
+        syncDynamicTabs();
         BatteryDataHub.readBecmSohIfDue();
         poller = Executors.newSingleThreadScheduledExecutor();
         setPageVisible(page, true);
@@ -265,6 +277,7 @@ public final class BatteryActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        TcamChannel.removeListener(tcamTabListener);
         ChargePrompt.front = null;
         if (tick != null) tick.cancel(false);
         if (poller != null) poller.shutdownNow();

@@ -26,7 +26,7 @@ final class SchematicData {
     final String driveModeBadge, safetyLabel;
     final boolean hasHybridEnv;
     /** Drawn at all: the SOH beside the SOC, the 12 V battery's SOC (with its battery), each range view. */
-    final boolean showSoh = !VehicleProfile.bmsDetailNotReported(), showLvSoc = !VehicleProfile.lvSocNotReported();
+    final boolean showSoh, showLvSoc;
     final boolean[] rangeShown = {true,true,true};
     /** The loads rows drawn (motor, cabin climate, battery thermal, other). */
     final boolean[] loadShown;
@@ -133,7 +133,9 @@ final class SchematicData {
         }
         double km = number(current,"rangeKm",0,1500);
         JSONObject health = data == null ? null : data.optJSONObject("soh");
-        soh = SchematicReadings.soh(number(health,"pct",0,100),health == null ? null : health.optString("source",null));
+        double sohVal = number(health,"pct",0,100);
+        showSoh = !VehicleProfile.bmsDetailNotReported() || Double.isFinite(sohVal);
+        soh = SchematicReadings.soh(sohVal,health == null ? null : health.optString("source",null));
         sohReading = health != null && "reading".equals(health.optString("state"));
         // the big SOC is the cluster's (the BMS SOC inside the BMS window); the BMS's own SOC goes next to the title
         JSONObject signals = current == null ? null : current.optJSONObject("signals");
@@ -142,8 +144,10 @@ final class SchematicData {
         soc = UiFormat.fixed(shownSocVal,1,"%");
         socShare = Double.isFinite(shownSocVal) ? Math.max(0, Math.min(1, shownSocVal / 100.0)) : Double.NaN;
         dcdcPowerW = Double.isFinite(conv) ? conv : Double.NaN;
-        lvSoc = UiFormat.fixed(number(current,"socRaw",0,100),0," %");
-        lvSocShare = number(current,"socRaw",0,100) / 100;
+        double lvSocVal = number(current,"socRaw",0,100);
+        showLvSoc = !VehicleProfile.lvSocNotReported() || Double.isFinite(lvSocVal);
+        lvSoc = UiFormat.fixed(lvSocVal,0," %");
+        lvSocShare = lvSocVal / 100;
         packPower = SchematicReadings.packPower(watts);
         powerIn = into;
         range = Double.isFinite(km) ? "≈ " + UiFormat.fixed(km,0," km") : "";
@@ -175,12 +179,20 @@ final class SchematicData {
         lvVoltNote = !(dcdcOn instanceof Boolean) ? UiFormat.MISSING : I18n.t(dcOn ? "held by the DC-DC" : "from the 12 V battery");
         lvVoltage = UiFormat.fixed(lv,1," V");
         JSONObject doipObj = data == null ? null : data.optJSONObject("doip");
+        JSONObject tcamObj = data == null ? null : data.optJSONObject("tcam");
         double doipLvTemp = number(doipObj, "lvTempC", -50, 120);
+        if (!Double.isFinite(doipLvTemp)) doipLvTemp = number(tcamObj, "lvTempC", -50, 120);
         int doipLvDays = doipObj == null ? -1 : doipObj.optInt("lvServiceDays", -1);
+        if (doipLvDays < 0 && tcamObj != null) doipLvDays = tcamObj.optInt("lvServiceDays", -1);
+        double tcamLvRes = number(tcamObj, "lvResistanceMohm", 0.1, 200);
         if (Double.isFinite(doipLvTemp) && doipLvDays >= 0) {
             lvHealthHead = I18n.t("Temp");
             lvHealthMain = UiFormat.fixed(doipLvTemp, 1, " \u00b0C");
             lvHealthSub = I18n.f("In service %d d", doipLvDays);
+        } else if (Double.isFinite(doipLvTemp) && Double.isFinite(tcamLvRes)) {
+            lvHealthHead = I18n.t("Temp");
+            lvHealthMain = UiFormat.fixed(doipLvTemp, 1, " \u00b0C");
+            lvHealthSub = UiFormat.fixed(tcamLvRes, 1, " m\u03a9");
         } else if (Double.isFinite(doipLvTemp)) {
             lvHealthHead = I18n.t("Temp");
             lvHealthMain = UiFormat.fixed(doipLvTemp, 1, " \u00b0C");
@@ -365,10 +377,13 @@ final class SchematicData {
         return cells + (I18n.zh() ? " 串" : " cells");
     }
 
-    /** expectedCellCount from the reader (the detected pack), 118 (the EX5 drawing) when absent or out of range. */
+    /** expectedCellCount from the reader (the detected pack), else 118 on EX5 drawing, else actual cell array size. */
     static int cellCount(JSONObject data) {
         int n = data == null ? 0 : data.optInt("expectedCellCount", 0);
-        return n >= 1 && n <= VehicleProfile.MAX_CELLS ? n : VehicleProfile.hasEx5PackDrawing() ? 118 : 0;
+        if (n >= 1 && n <= VehicleProfile.MAX_CELLS) return n;
+        if (VehicleProfile.hasEx5PackDrawing()) return 118;
+        JSONArray a = data == null ? null : data.optJSONArray("cells");
+        return a != null && a.length() >= 10 && a.length() <= VehicleProfile.MAX_CELLS ? a.length() : 0;
     }
 
     /** Index of the first highest (or lowest) finite reading, -1 when there is none. */

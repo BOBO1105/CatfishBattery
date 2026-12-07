@@ -61,6 +61,7 @@ final class BatteryDataHub {
 
     private static void startChannels(Context app) {
         EvccApiChannel.init(app);
+        TcamChannel.init(app);
         reader = new VehicleBatteryReader(app);
         CarSignals.carCurrentGear = VehicleProfile.usesEvccOnlySignals() ? null : SohRecorder.carCurrentGear(app);
         CarSignals.carGear = VehicleProfile.usesEvccOnlySignals() ? null : SohRecorder.carGear(app);
@@ -132,6 +133,7 @@ final class BatteryDataHub {
         if (ledger != null) ledger.saveOpen();
         reader.close();
         EvccApiChannel.stop();
+        TcamChannel.stop();
         logger = null;
         soh = null;
         energy = null;
@@ -287,13 +289,14 @@ final class BatteryDataHub {
                 + ",\"socWindow\":" + (Double.isFinite(VehicleProfile.socWindowMin())
                         ? "{\"min\":" + VehicleProfile.socWindowMin() + ",\"max\":" + VehicleProfile.socWindowMax() + "}" : "null") + "}";
         DoipSnapshot activeDoip = isDoipActiveForVehicle() ? latestDoip : null;
+        TcamSnapshot activeTcam = TcamChannel.latestFresh();
         SohRecorder s = soh();
-        if (s == null) return applyDoipSafe(json, activeDoip, now, false);
+        if (s == null) return TcamFusion.apply(applyDoipSafe(json, activeDoip, now, false), activeTcam, now);
         Integer gear = s.gearNow(now);
         String out = json.substring(0, json.length() - 1) + ",\"soh\":" + (VehicleProfile.usesE245Protocols() ? s.json() : "null") + ",\"gear\":" + gear
                 + ",\"leftParkMs\":" + s.trip.leftParkMs() + "}";
         boolean parked = gear != null && gear == SohRecorder.GEAR_PARK;
-        return applyDoipSafe(out, activeDoip, now, parked);
+        return TcamFusion.apply(applyDoipSafe(out, activeDoip, now, parked), activeTcam, now);
     }
 
     private static String applyDoipSafe(String rawJson, DoipSnapshot snap, long nowMs, boolean parked) {

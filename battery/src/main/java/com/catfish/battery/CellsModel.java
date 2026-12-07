@@ -151,10 +151,13 @@ final class CellsModel {
         return out;
     }
 
-    /** The pack's temperature sensors (HvBattCellTNr, via the reader), 12 when not known yet; at most MAX_SENSORS. */
+    /** The pack's temperature sensors (HvBattCellTNr, via the reader), else 12 on EX5, else actual temp array size. */
     static int sensorCount(JSONObject data) {
         int n = data == null ? 0 : data.optInt("expectedCellTempCount", 0);
-        return n >= 1 && n <= VehicleProfile.MAX_SENSORS ? n : VehicleProfile.hasEx5PackDrawing() ? SENSORS : 0;
+        if (n >= 1 && n <= VehicleProfile.MAX_SENSORS) return n;
+        if (VehicleProfile.hasEx5PackDrawing()) return SENSORS;
+        JSONArray a = data == null ? null : data.optJSONArray("cellTemps");
+        return a != null && a.length() >= 2 && a.length() <= VehicleProfile.MAX_SENSORS ? a.length() : 0;
     }
 
     /** Valid sensor temperatures by sensor number (1-12, -40..120 °C), only while the stream is up. */

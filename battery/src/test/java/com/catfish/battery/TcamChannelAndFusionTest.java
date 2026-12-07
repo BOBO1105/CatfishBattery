@@ -1,0 +1,237 @@
+package com.catfish.battery;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+
+import java.io.OutputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+/** Unit tests for dynamic TCAM SSH detection, pure-JVM bigdata parsing, and telemetry fusion. */
+public class TcamChannelAndFusionTest {
+
+    @Test public void bannerDistinguishesTcamOpenSshFromMasterDropbear() {
+        assertTrue(TcamProbe.isTcamSshBanner("SSH-2.0-OpenSSH_7.8"));
+        assertTrue(TcamProbe.isTcamSshBanner("SSH-2.0-OpenSSH_8.9p1\r\n"));
+        assertFalse(TcamProbe.isTcamSshBanner("SSH-2.0-dropbear_2020.81"));
+        assertFalse(TcamProbe.isTcamSshBanner("HTTP/1.1 400 Bad Request"));
+        assertFalse(TcamProbe.isTcamSshBanner(""));
+        assertFalse(TcamProbe.isTcamSshBanner(null));
+    }
+
+    @Test public void directBannerProbeMatchesMockOpenSshAndRejectsDropbear() throws Exception {
+        try (ServerSocket ss = new ServerSocket(0)) {
+            int port = ss.getLocalPort();
+            Thread t = new Thread(() -> {
+                try (Socket c = ss.accept()) {
+                    OutputStream os = c.getOutputStream();
+                    os.write("SSH-2.0-OpenSSH_7.8\r\n".getBytes(StandardCharsets.US_ASCII));
+                    os.flush();
+                } catch (Exception ignored) { }
+            });
+            t.start();
+            TcamProbe.Result res = TcamProbe.probeDirect("127.0.0.1", port);
+            t.join(1000);
+            assertTrue(res.detected);
+            assertEquals("SSH-2.0-OpenSSH_7.8", res.banner);
+        }
+
+        try (ServerSocket ss = new ServerSocket(0)) {
+            int port = ss.getLocalPort();
+            Thread t = new Thread(() -> {
+                try (Socket c = ss.accept()) {
+                    OutputStream os = c.getOutputStream();
+                    os.write("SSH-2.0-dropbear_2020.81\r\n".getBytes(StandardCharsets.US_ASCII));
+                    os.flush();
+                } catch (Exception ignored) { }
+            });
+            t.start();
+            TcamProbe.Result res = TcamProbe.probeDirect("127.0.0.1", port);
+            t.join(1000);
+            assertFalse(res.detected);
+        }
+    }
+
+    @Test public void parsesRealDx11TmpfsCaptureAndSchemas() {
+        String schemaStdout = "@@SA\n"
+                + "f0\nhvBattSoc\nhvBattUDc\n"
+                + "@@SN\n"
+                + "hvBattT\nhvAuxActPwr\nacEgyDistbn\nthmEgyDistbn\nhvConvPwrAct\n"
+                + "@@SM\n"
+                + "battIRaw\nbattTRaw\nbattSocRaw\nbattRRaw\nbkpOfDstTrvld\nvehBattU\n"
+                + "@@SM15\n"
+                + "battTiInSrvRaw\nbattCpEstimdRaw\nbattCpRel\ntotDstTrvld\n"
+                + "@@SN15\n"
+                + "hvBattEgyAvlDcha1\nhvBattEgyAvlChrg1\nhvBattCap\nhvIsoR\nhvBattBalFlg\n"
+                + "@@SA15\n"
+                + "hvBattCooltT\nhvBattCooltOutletT\nhvBattEgyCdn\n"
+                + "@@END\n";
+        TcamParser.Schemas schemas = TcamParser.parseSchemasOutput(schemaStdout);
+        assertTrue(schemas.hasAny());
+
+        // Build realistic 12-cell subset matching DX11 hvbattVoltage_event_up format
+        StringBuilder cellsLine = new StringBuilder();
+        cellsLine.append("0,1,15,1,12,1,3962,1,1,1,15,1,7,1,4137,1,2,1,15,1,12,1,4120,1");
+        for (int c = 1; c <= 12; c++) {
+            int mv = c == 7 ? 4137 : c == 12 ? 4120 : 4130;
+            cellsLine.append(',').append(c + 2).append(",1,15,1,").append(c).append(",1,").append(mv).append(",1");
+        }
+        cellsLine.append(';');
+
+        String pollStdout = "@@V\n"
+                + "1,1;\n1,1;\n16388,1;\n1,1;\n1,1;\n12,1;\n3962,1;\n7,1;\n4137,1;\n12,1;\n4120,1;\n15\n"
+                + cellsLine + "\n"
+                + "@@T\n"
+                + "1,1;\n1,1;\n4,1;\n1,1;\n1,1;\n4\n"
+                + "1,1,64,1,4,1,61,1,1,1,61,1,2,1,64,1,4,1,61,1,1,1,62,1,3,1,64,1,4,1,61,1,1,1,63,1,4,1,64,1,4,1,61,1,1,1,64,1;\n"
+                + "@@C\n"
+                + "1,1;\n24,1;\n09UPZ93W000011DA91110006,1;\n"
+                + "@@A\n"
+                + "truncated_junk;1796658912;0,1;1719,1;1584,1;1752;\n"
+                + "@@N\n"
+                + "1796658912;240,1,223,1,212,1;15,1;10,1;5,1;15,1;32562;\n"
+                + "@@M\n"
+                + "1796659602;32780,1;310,1;1000,1;56,1;73438,1;140,1,3,1;51829;\n"
+                + "@@M15\n"
+                + "1796659600;412,1;65,1;94,1;734385,1;12345;\n"
+                + "@@N15\n"
+                + "1796659600;1600,1;350,1;1085,1;5000,1;1,1;9999;\n"
+                + "@@A15\n"
+                + "1796659600;820,1;830,1;191,1;7777;\n"
+                + "@@END\n";
+
+        long now = 1_796_659_610_000L;
+        TcamSnapshot snap = TcamParser.parsePollOutput(pollStdout, schemas, now);
+        assertTrue(snap.hasAny());
+        assertEquals(12, snap.cellCount());
+        assertEquals(4.137, snap.cellMaxV(), 1e-6);
+        assertEquals(4.120, snap.cellMinV(), 1e-6);
+        assertEquals(7, snap.cellMaxNo);
+        assertEquals(396.2, snap.packVoltageV, 1e-6);
+        assertEquals(0.8, snap.packCurrentA, 1e-6);
+        assertEquals(4, snap.tempSensorCount());
+        assertEquals(21.0, snap.packTempsC[0], 1e-6);
+        assertEquals(24.0, snap.packTempsC[3], 1e-6);
+        assertEquals(24.0, snap.hvTempMaxC, 1e-6);
+        assertEquals(22.3, snap.hvTempAvgC, 1e-6);
+        assertEquals(21.2, snap.hvTempMinC, 1e-6);
+        assertEquals("09UPZ93W000011DA91110006", snap.batteryCode);
+        assertEquals(85.95, snap.bmsSocPct, 1e-6);
+        assertEquals(300.0, snap.dcdcPowerW, 1e-6);
+        assertEquals(300.0, snap.hvAuxPowerW, 1e-6);
+        assertEquals(200.0, snap.cabinThermW, 1e-6);
+        assertEquals(100.0, snap.battThermW, 1e-6);
+        assertEquals(14.0, snap.lvVoltageV, 1e-6);
+        assertEquals(100.0, snap.lvSocPct, 1e-6);
+        assertEquals(0.19, snap.lvCurrentA, 1e-6);
+        assertEquals(27.0, snap.lvTempC, 1e-6);
+        assertEquals(5.6, snap.lvResistanceMohm, 1e-6);
+        assertEquals(412, snap.lvServiceDays);
+        assertEquals(65.0, snap.lvCapacityAh, 1e-6);
+        assertEquals(0.94, snap.lvRelCapacityCn, 1e-6);
+        assertEquals(73438.5, snap.odometerKm, 1e-6);
+        assertEquals(32000.0, snap.energyLeftWh, 1e-6);
+        assertEquals(7000.0, snap.energyRoomWh, 1e-6);
+        assertEquals(108.5, snap.hvBattCapAh, 1e-6);
+        assertEquals(95.5, snap.sohPct, 1e-6);
+        assertEquals(22.0, snap.hvCoolantInC, 1e-6);
+        assertEquals(23.0, snap.hvCoolantOutC, 1e-6);
+        assertEquals(5000.0, snap.hvIsoRKohm, 1e-6);
+        assertEquals(1, snap.hvBattBalFlg);
+
+        // Slow 15 s fields survive a subsequent fast 5 s poll that omits M15/N15/A15
+        TcamSnapshot fastOnly = new TcamSnapshot.Builder(now + 5_000L).build().mergeSlowFrom(snap);
+        assertEquals(412, fastOnly.lvServiceDays);
+        assertEquals(32000.0, fastOnly.energyLeftWh, 1e-6);
+        assertEquals(95.5, fastOnly.sohPct, 1e-6);
+        assertEquals(22.0, fastOnly.hvCoolantInC, 1e-6);
+        assertEquals("09UPZ93W000011DA91110006", fastOnly.batteryCode);
+    }
+
+    @Test public void fusionEnrichesDx11SnapshotAndNeverOverridesDoipCells() throws Exception {
+        long now = 1_796_659_610_000L;
+        TcamSnapshot.Builder b = new TcamSnapshot.Builder(now);
+        b.bmsSocPct = 85.95;
+        b.packVoltageV = 396.2;
+        b.packCurrentA = 0.8;
+        b.cellVoltagesMv = new int[] { 4130, 4131, 4129, 4132, 4133, 4135, 4137, 4128, 4125, 4120 };
+        b.cellMaxNo = 7;
+        b.packTempsC = new double[] { 21, 22, 23, 24 };
+        b.hvTempAvgC = 22.3;
+        b.hvTempMaxC = 24.0;
+        b.hvTempMinC = 21.2;
+        b.lvVoltageV = 14.0;
+        b.lvSocPct = 100.0;
+        b.lvTempC = 27.0;
+        b.lvResistanceMohm = 5.6;
+        b.lvServiceDays = 412;
+        b.dcdcPowerW = 300.0;
+        b.batteryCode = "09UPZ93W000011DA91110006";
+        TcamSnapshot snap = b.build();
+
+        JSONObject dx11Base = new JSONObject()
+                .put("streamConnected", true)
+                .put("soc", 86.0)
+                .put("cells", new JSONArray())
+                .put("cellTemps", new JSONArray())
+                .put("signals", new JSONObject())
+                .put("vehicle", new JSONObject().put("seenCells", 0));
+
+        TcamFusion.apply(dx11Base, snap, now + 1000L);
+        assertEquals(10, dx11Base.getJSONArray("cells").length());
+        assertEquals(4, dx11Base.getJSONArray("cellTemps").length());
+        assertEquals(396.2, dx11Base.getDouble("battVoltageV"), 1e-6);
+        assertEquals(0.8, dx11Base.getDouble("battCurrentA"), 1e-6);
+        assertEquals(14.0, dx11Base.getDouble("lvBatteryV"), 1e-6);
+        assertEquals(100.0, dx11Base.getDouble("socRaw"), 1e-6);
+        assertEquals(85.95, dx11Base.getJSONObject("signals").getJSONObject("SOC_BMS").getDouble("v"), 1e-6);
+        assertEquals("TCAM SSH", dx11Base.getJSONObject("telemetrySources").getString("cells"));
+
+        // SchematicData picks up 12 V temperature & service days from TCAM
+        SchematicData sd = new SchematicData(dx11Base);
+        assertTrue(sd.showLvSoc);
+        assertEquals(10, sd.cellCount);
+        assertEquals("27.0 °C", sd.lvHealthMain);
+        assertTrue(sd.lvHealthSub.contains("412"));
+
+        // CellsModel renders all TCAM cells & temperature sensors on DX11
+        CellsModel cm = CellsModel.from(dx11Base);
+        assertEquals(4, cm.modules.size());
+        assertEquals(4, cm.sensors.size());
+        assertEquals("21 °C", cm.sensors.get(0).text);
+
+        // StatusFacts upgrades from compact hybrid summary to detailed cell/temp facts
+        StatusFacts sf = StatusFacts.from(dx11Base);
+        assertFalse(sf.hybridSummary);
+        assertEquals("4137 mV", sf.cellMax);
+        assertEquals("4120 mV", sf.cellMin);
+        assertEquals("17 mV", sf.cellDelta);
+        assertEquals("24 °C", sf.tempMax);
+        assertEquals("21 °C", sf.tempMin);
+
+        // DataSheet includes the TCAM group with battery traceability code
+        List<DataSheet.Row> rows = DataSheet.rows(dx11Base, false);
+        boolean foundCode = false;
+        for (DataSheet.Row r : rows) {
+            if ("09UPZ93W000011DA91110006".equals(r.value)) foundCode = true;
+        }
+        assertTrue("DataSheet should include TCAM battery traceability code", foundCode);
+
+        // Existing DoIP cells must NOT be overwritten by TCAM
+        JSONObject withDoip = new JSONObject()
+                .put("streamConnected", true)
+                .put("telemetrySources", new JSONObject().put("cells", "DoIP BECM 4B2B"))
+                .put("cells", new JSONArray().put(new JSONObject().put("cell", 1).put("millivolts", 3310)));
+        TcamFusion.apply(withDoip, snap, now + 1000L);
+        assertEquals(1, withDoip.getJSONArray("cells").length());
+        assertNotNull(withDoip.optJSONObject("tcam"));
+    }
+}

@@ -54,6 +54,10 @@ final class SettingsPage extends FrameLayout {
     private static final long CONNECTION_POLL_MS = 2_000L;
 
     private final LinearLayout chargersBox, prefs, totals, region, pricesBox, vehicle, connection, connectionStatusBox;
+    private LinearLayout tcamCard;
+    private TextView tcamBadge, tcamNote;
+    private EditText tcamUserInput, tcamPassInput;
+    private Button tcamConnectBtn, tcamClearBtn;
     private Spinner connectionModeSpinner, doipModeSpinner;
     private boolean connectionBinding, visibleNow;
     private int currentSection;
@@ -532,11 +536,13 @@ final class SettingsPage extends FrameLayout {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         EvccApiChannel.addListener(evccListener);
+        TcamChannel.addListener(evccListener);
         updateConnectionPolling();
     }
 
     @Override protected void onDetachedFromWindow() {
         EvccApiChannel.removeListener(evccListener);
+        TcamChannel.removeListener(evccListener);
         removeCallbacks(connectionTick);
         if (odometerDialog != null && odometerDialog.isShowing()) odometerDialog.dismiss();
         odometerDialog = null;
@@ -546,6 +552,7 @@ final class SettingsPage extends FrameLayout {
     private void updateConnectionPolling() {
         removeCallbacks(connectionTick);
         if (visibleNow && currentSection == S_CONNECTION) {
+            TcamChannel.probeAsync(false);
             refreshConnection();
             postDelayed(connectionTick, CONNECTION_POLL_MS);
         }
@@ -941,11 +948,151 @@ final class SettingsPage extends FrameLayout {
             configure.setOnClickListener(view -> configureCanOdometer());
             prow(connection, "CAN odometer", "Prefers EVCC CAN for 0.1 km total mileage, falling back to VHAL. Select a signal if automatic detection finds none.", configure);
         }
+        buildTcamCard();
+        LinearLayout.LayoutParams tcamLp = ChargingUi.fillWidth();
+        tcamLp.topMargin = ui.dp(18);
+        connection.addView(tcamCard, tcamLp);
         LinearLayout.LayoutParams boxLp = ChargingUi.fillWidth();
         boxLp.topMargin = ui.dp(18);
         if (connectionStatusBox.getParent() != null) ((ViewGroup) connectionStatusBox.getParent()).removeView(connectionStatusBox);
         connection.addView(connectionStatusBox, boxLp);
         refreshConnection();
+    }
+
+    /**
+     * Persistent TCAM SSH attribute-source card. Shown ONLY when the dynamic probe detects a TCAM SSH endpoint on this
+     * vehicle (198.18.32.17:22 OpenSSH), or credentials were already saved. Hidden completely on non-TCAM vehicles.
+     */
+    private void buildTcamCard() {
+        tcamCard = ui.column();
+        tcamCard.setBackground(ui.box(ui.night ? 0x0AFFFFFF : ui.surface, ui.panelEdge, 18));
+        tcamCard.setPadding(ui.dp(22), ui.dp(18), ui.dp(22), ui.dp(18));
+
+        LinearLayout head = ui.row();
+        LinearLayout titleCol = ui.column();
+        TextView title = ui.text(24, ui.text, 700);
+        ChargingUi.set(title, "TCAM property link (SSH)");
+        titleCol.addView(title);
+        tcamBadge = ui.text(21, ui.muted, 700);
+        tcamBadge.setPadding(0, ui.dp(6), 0, 0);
+        titleCol.addView(tcamBadge);
+        head.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        tcamConnectBtn = ui.button("Connect & probe", 20, true);
+        tcamConnectBtn.setOnClickListener(v -> {
+            String u = tcamUserInput == null ? "" : tcamUserInput.getText().toString().trim();
+            String p = tcamPassInput == null ? "" : tcamPassInput.getText().toString();
+            if (u.isEmpty() || p.isEmpty()) {
+                Toast.makeText(getContext(), I18n.t("Please enter username and password"), Toast.LENGTH_SHORT).show();
+                return;
+            }
+            clearFocus();
+            TcamChannel.connectWithCredentials(getContext(), u, p);
+            updateTcamCard();
+        });
+        head.addView(tcamConnectBtn);
+
+        tcamClearBtn = ui.button("Disconnect", 20, false);
+        tcamClearBtn.setOnClickListener(v -> {
+            clearFocus();
+            TcamChannel.disconnectAndClear(getContext());
+            if (tcamPassInput != null) tcamPassInput.setText("");
+            Toast.makeText(getContext(), I18n.t("TCAM disconnected and credentials cleared"), Toast.LENGTH_SHORT).show();
+            updateTcamCard();
+        });
+        LinearLayout.LayoutParams clearLp = ChargingUi.wrap();
+        clearLp.leftMargin = ui.dp(12);
+        head.addView(tcamClearBtn, clearLp);
+        tcamCard.addView(head, ChargingUi.fillWidth());
+
+        tcamNote = ui.text(19, ui.muted, 400);
+        tcamNote.setPadding(0, ui.dp(10), 0, ui.dp(14));
+        tcamNote.setLineSpacing(ui.dp(4), 1f);
+        ChargingUi.set(tcamNote, "Read-only RAM snapshots (/tmp) polled every 5 s. No credentials are embedded; enter them manually to connect.");
+        tcamCard.addView(tcamNote, ChargingUi.fillWidth());
+
+        LinearLayout inputs = ui.row();
+        TcamChannel.Status st = TcamChannel.status();
+        tcamUserInput = input(st.username, "Username", false);
+        tcamUserInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        tcamUserInput.setContentDescription(I18n.t("Username"));
+        inputs.addView(tcamUserInput, half(0));
+
+        tcamPassInput = input("", "Password", false);
+        tcamPassInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        tcamPassInput.setContentDescription(I18n.t("Password"));
+        inputs.addView(tcamPassInput, half(14));
+        tcamCard.addView(inputs, ChargingUi.fillWidth());
+
+        updateTcamCard();
+    }
+
+    private void updateTcamCard() {
+        if (tcamCard == null) return;
+        boolean show = TcamChannel.isLinkAvailable();
+        tcamCard.setVisibility(show ? VISIBLE : GONE);
+        if (!show) return;
+        TcamChannel.Status st = TcamChannel.status();
+        String badgeText;
+        int badgeColor;
+        switch (st.state) {
+            case CONNECTED: {
+                TcamSnapshot snap = st.latest;
+                if (snap != null && snap.cellCount() > 0 && snap.tempSensorCount() > 0) {
+                    badgeText = I18n.f("Connected · %d cells · %d temps", snap.cellCount(), snap.tempSensorCount());
+                } else {
+                    badgeText = I18n.f("Connected · %d fields", snap == null ? 0 : snap.fieldCount);
+                }
+                badgeColor = ui.good;
+                break;
+            }
+            case CONNECTING:
+                badgeText = I18n.t("Connecting to TCAM…");
+                badgeColor = ui.warn;
+                break;
+            case AUTH_FAILED:
+                badgeText = I18n.t("Authentication failed · check credentials");
+                badgeColor = ui.danger;
+                break;
+            case ERROR:
+                badgeText = I18n.t("Connection interrupted · retrying…");
+                badgeColor = ui.warn;
+                break;
+            case PROBING:
+                badgeText = I18n.t("Probing TCAM…");
+                badgeColor = ui.muted;
+                break;
+            default:
+                badgeText = I18n.t("TCAM detected · not configured");
+                badgeColor = ui.accent;
+                break;
+        }
+        tcamBadge.setText("●  " + badgeText);
+        tcamBadge.setTextColor(badgeColor);
+        tcamClearBtn.setVisibility(st.configured ? VISIBLE : GONE);
+        if (tcamUserInput != null && !tcamUserInput.hasFocus() && tcamUserInput.getText().length() == 0 && !st.username.isEmpty()) {
+            tcamUserInput.setText(st.username);
+        }
+        if (st.state == TcamChannel.State.CONNECTED && st.latest != null) {
+            TcamSnapshot s = st.latest;
+            List<String> parts = new ArrayList<>();
+            parts.add(st.host + ":" + st.port);
+            if (Double.isFinite(s.packVoltageV)) parts.add(UiFormat.fixed(s.packVoltageV, 1, " V"));
+            if (Double.isFinite(s.packCurrentA)) parts.add(UiFormat.fixed(s.packCurrentA, 1, " A"));
+            if (Double.isFinite(s.bmsSocPct)) parts.add("BMS " + UiFormat.fixed(s.bmsSocPct, 1, " %"));
+            if (Double.isFinite(s.sohPct)) parts.add("SOH " + UiFormat.fixed(s.sohPct, 1, " %"));
+            if (Double.isFinite(s.lvVoltageV)) parts.add("12V " + UiFormat.fixed(s.lvVoltageV, 1, " V"));
+            if (Double.isFinite(s.lvTempC)) parts.add(UiFormat.fixed(s.lvTempC, 1, " °C"));
+            tcamNote.setText(String.join(" · ", parts));
+            tcamNote.setTextColor(ui.muted);
+        } else if (!st.banner.isEmpty()) {
+            tcamNote.setText(st.host + ":" + st.port + " (" + st.banner + ") · "
+                    + I18n.t("Read-only RAM snapshots (/tmp) polled every 5 s. No credentials are embedded; enter them manually to connect."));
+            tcamNote.setTextColor(ui.muted);
+        } else {
+            ChargingUi.set(tcamNote, "Read-only RAM snapshots (/tmp) polled every 5 s. No credentials are embedded; enter them manually to connect.");
+            tcamNote.setTextColor(ui.muted);
+        }
     }
 
     private android.app.Dialog odometerDialog;
@@ -1008,6 +1155,7 @@ final class SettingsPage extends FrameLayout {
     private void renderConnection(EvccApiChannel.StatusSnapshot snap) {
         if (snap == null) return;
         ChargingUi.set(summaries[S_CONNECTION], EvccApiChannel.summaryLine());
+        updateTcamCard();
         connectionStatusBox.removeAllViews();
         connectionStatusBox.addView(evccStatusCard(snap), ChargingUi.fillWidth());
         if (VehicleProfile.hasNativeGrpcStreams() || VehicleProfile.hasNativeCanStream() || VehicleProfile.hasNativeCarPropertyReadings()) {
@@ -1156,6 +1304,30 @@ final class SettingsPage extends FrameLayout {
                 doipColor = ui.muted;
             }
             row.addView(channelChip("DoIP (13400)", doipText, doipColor), cell(1f, ui.dp(12)));
+        }
+        if (TcamChannel.isLinkAvailable()) {
+            TcamChannel.Status tst = TcamChannel.status();
+            String tText;
+            int tColor;
+            if (tst.state == TcamChannel.State.CONNECTED && tst.latest != null) {
+                tText = tst.latest.cellCount() > 0
+                        ? I18n.f("Active · %d cells", tst.latest.cellCount())
+                        : I18n.f("Active · %d fields", tst.latest.fieldCount);
+                tColor = ui.good;
+            } else if (tst.state == TcamChannel.State.CONNECTING) {
+                tText = I18n.t("Connecting…");
+                tColor = ui.warn;
+            } else if (tst.state == TcamChannel.State.AUTH_FAILED) {
+                tText = I18n.t("Auth failed");
+                tColor = ui.danger;
+            } else if (tst.state == TcamChannel.State.ERROR) {
+                tText = I18n.t("Retrying…");
+                tColor = ui.warn;
+            } else {
+                tText = I18n.t("Not configured");
+                tColor = ui.muted;
+            }
+            row.addView(channelChip("TCAM (SSH)", tText, tColor), cell(1f, ui.dp(12)));
         }
         card.addView(row, ChargingUi.fillWidth());
         return card;

@@ -284,8 +284,9 @@ final class StatusPage extends FrameLayout {
         capacityBattery.set(x.remainingShare, x.usedShare, x.lossShare);
         if (VehicleProfile.hidesUnavailableReadings()) {
             // what the car does not give (usable and remaining until measured on drives, or absent BMS cells/sensors)
-            // is left out instead of drawing empty "--" panels
-            boolean noBmsFacts = VehicleProfile.bmsDetailNotReported() && !x.hybridSummary;
+            // is left out instead of drawing empty "--" panels; when TCAM supplies live cells/temps, adaptively show them
+            boolean hasLiveCellFacts = !UiFormat.MISSING.equals(x.cellMax) || !UiFormat.MISSING.equals(x.tempMax);
+            boolean noBmsFacts = VehicleProfile.bmsDetailNotReported() && !x.hybridSummary && !hasLiveCellFacts;
             boolean nominal = !UiFormat.MISSING.equals(x.nominal);
             boolean usable = !UiFormat.MISSING.equals(x.usable), remaining = !UiFormat.MISSING.equals(x.remaining);
             shown(cellFactsGroup, !noBmsFacts);

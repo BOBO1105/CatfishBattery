@@ -105,6 +105,7 @@ dependencies {
     implementation 'io.grpc:grpc-okhttp:1.62.2'
     implementation 'io.grpc:grpc-stub:1.62.2'
     implementation 'com.google.zxing:core:3.5.3' // Ko-fi QR in Settings > About
+    implementation 'com.github.mwiede:jsch:0.2.21' // Read-only TCAM SSH telemetry channel (opt-in, no embedded credentials)
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

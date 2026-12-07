@@ -254,9 +254,11 @@ public final class VehicleBatteryReader {
             boolean nativeCanConnected = NativeCanFallback.lastUpdatedMs() > 0;
             boolean evccMode = EvccApiChannel.useEvcc();
             boolean evccConnected = evccMode && EvccApiChannel.isConnected();
-            if (!vhalConnected && !apvpConnected && !evccConnected && !nativeCanConnected
+            TcamSnapshot tcam = TcamChannel.latestFresh();
+            boolean tcamConnected = tcam != null && tcam.hasAny();
+            if (!vhalConnected && !apvpConnected && !evccConnected && !nativeCanConnected && !tcamConnected
                     && (dx11 == null || !dx11.available())) return unavailableSnapshot();
-            if (!VehicleProfile.usesE245Protocols() && dx11 == null) return unavailableSnapshot();
+            if (!VehicleProfile.usesE245Protocols() && dx11 == null && !tcamConnected) return unavailableSnapshot();
             Map<Integer, Float> floats = VhalStream.floats();
             Map<Integer, Integer> integers = VhalStream.ints();
             Double soc;
@@ -326,27 +328,70 @@ public final class VehicleBatteryReader {
             long snapCellAt = !evccCells.isEmpty() ? EvccApiChannel.lastCellUpdateAtMs() : lastCellUpdateAtMs;
             List<CellTemp> evccTemps = evccMode ? EvccApiChannel.cellTemps() : Collections.emptyList();
             List<CellTemp> snapTemps = !evccTemps.isEmpty() ? evccTemps : cellTempSnapshot();
+            Double hvTempMax = readScalar(floats, integers, HV_TEMP_MAX_C, -40d, 120d);
+            Double hvTempMin = readScalar(floats, integers, HV_TEMP_MIN_C, -40d, 120d);
+            Double hvTempAvg = readScalar(floats, integers, HV_TEMP_AVG_C, -40d, 120d);
+            Double battTemp = readScalar(floats, integers, BATTERY_TEMP, -40d, 120d);
+            Double lvVolt = readScalar(floats, integers, LV_BATTERY_V, 6d, 20d);
+            Double lvSocRaw = readScalar(floats, integers, SOC_RAW, 0d, 100d);
+            Boolean dcdcOnVal = dcdcActive == null ? null : dcdcActive != 0d;
+            Double cabinTherm = VehicleProfile.thermalPowerNotReported() ? null : readScalar(floats, integers, cabinThermalKey(), 0d, thermalMaxW());
+            Double battTherm = VehicleProfile.thermalPowerNotReported() ? null : readScalar(floats, integers, batteryThermalKey(), 0d, thermalMaxW());
+            Double dcdcWatts = readScalar(floats, integers, DCDC_W, 0d, 10000d);
+            Double hvCapAh = readScalar(floats, integers, HV_BATT_CAP, 0d, 1000000d);
+            // Supplement missing live signals from the opt-in read-only TCAM SSH snapshot so logger & calculations use them.
+            if (tcamConnected) {
+                if (soc == null && Double.isFinite(tcam.bmsSocPct)) { soc = tcam.bmsSocPct; source = "TCAM SSH hvBattSoc"; }
+                if (battVoltage == null && Double.isFinite(tcam.packVoltageV)) battVoltage = tcam.packVoltageV;
+                if (battCurrent == null && Double.isFinite(tcam.packCurrentA)) battCurrent = tcam.packCurrentA;
+                if (snapCells.size() < tcam.cellCount() && tcam.cellVoltagesMv != null) {
+                    List<CellSample> tcamCells = new ArrayList<>(tcam.cellVoltagesMv.length);
+                    for (int i = 0; i < tcam.cellVoltagesMv.length; i++) {
+                        tcamCells.add(new CellSample(i + 1, 0, 0, tcam.cellVoltagesMv[i], 0));
+                    }
+                    snapCells = tcamCells;
+                    snapCellAt = tcam.timestampMs;
+                    if (cellMax == null && Double.isFinite(tcam.cellMaxV())) cellMax = tcam.cellMaxV();
+                    if (cellMin == null && Double.isFinite(tcam.cellMinV())) cellMin = tcam.cellMinV();
+                }
+                if (snapTemps.size() < tcam.tempSensorCount() && tcam.packTempsC != null) {
+                    List<CellTemp> tcamTemps = new ArrayList<>(tcam.packTempsC.length);
+                    for (int i = 0; i < tcam.packTempsC.length; i++) {
+                        if (Double.isFinite(tcam.packTempsC[i])) tcamTemps.add(new CellTemp(i + 1, (int) Math.round(tcam.packTempsC[i])));
+                    }
+                    if (!tcamTemps.isEmpty()) snapTemps = tcamTemps;
+                }
+                if (hvTempMax == null && Double.isFinite(tcam.hvTempMaxC)) hvTempMax = tcam.hvTempMaxC;
+                if (hvTempMin == null && Double.isFinite(tcam.hvTempMinC)) hvTempMin = tcam.hvTempMinC;
+                if (hvTempAvg == null && Double.isFinite(tcam.hvTempAvgC)) hvTempAvg = tcam.hvTempAvgC;
+                if (battTemp == null && Double.isFinite(tcam.hvTempAvgC)) battTemp = tcam.hvTempAvgC;
+                if (lvVolt == null && Double.isFinite(tcam.lvVoltageV)) lvVolt = tcam.lvVoltageV;
+                if (lvSocRaw == null && Double.isFinite(tcam.lvSocPct)) lvSocRaw = tcam.lvSocPct;
+                if (dcdcWatts == null && Double.isFinite(tcam.dcdcPowerW)) dcdcWatts = tcam.dcdcPowerW;
+                if (dcdcOnVal == null && (Double.isFinite(tcam.dcdcPowerW) || Double.isFinite(tcam.lvVoltageV))) {
+                    dcdcOnVal = (Double.isFinite(tcam.dcdcPowerW) && tcam.dcdcPowerW > 0)
+                            || (Double.isFinite(tcam.lvVoltageV) && tcam.lvVoltageV >= 13.2);
+                }
+                if (cabinTherm == null && !VehicleProfile.thermalPowerNotReported() && Double.isFinite(tcam.cabinThermW)) cabinTherm = tcam.cabinThermW;
+                if (battTherm == null && !VehicleProfile.thermalPowerNotReported() && Double.isFinite(tcam.battThermW)) battTherm = tcam.battThermW;
+                if (hvCapAh == null && Double.isFinite(tcam.hvBattCapAh)) hvCapAh = tcam.hvBattCapAh;
+                if (leftWh == null && Double.isFinite(tcam.energyLeftWh)) { leftWh = tcam.energyLeftWh; leftFrom = "bms"; }
+            }
             int reportedRangeStatus = dx11 == null && !VehicleProfile.prefersElectricEnduranceRange() ? rangeStatus : range == null ? -1 : 0;
             Snapshot result = new Snapshot(true, soc, source, range, reportedRangeStatus, rangeSource, leftWh, leftFrom,
-                    readScalar(floats, integers, BATTERY_TEMP, -40d, 120d), battVoltage, battCurrent,
+                    battTemp, battVoltage, battCurrent,
                     powerKw(battVoltage, battCurrent), cellMax, cellMin, snapCells, analyzing,
                     analysisStartedAtMs, snapCellAt, cellPayloadCount, lastCellPayloadLength,
-                    readScalar(floats, integers, HV_TEMP_MAX_C, -40d, 120d),
-                    readScalar(floats, integers, HV_TEMP_MIN_C, -40d, 120d),
-                    readScalar(floats, integers, HV_TEMP_AVG_C, -40d, 120d),
-                    readScalar(floats, integers, LV_BATTERY_V, 6d, 20d),
-                    readScalar(floats, integers, SOC_RAW, 0d, 100d), snapTemps,
-                    dcdcActive == null ? null : dcdcActive != 0d,
+                    hvTempMax, hvTempMin, hvTempAvg, lvVolt, lvSocRaw, snapTemps,
+                    dcdcOnVal,
                     readScalar(floats, integers, DCDC_HI_A, 0d, 50d), readScalar(floats, integers, DCDC_LO_A, 0d, 300d),
                     dcChargeState == null ? null : dcChargeState.intValue(),
                     readScalar(floats, integers, DC_CHARGE_KW, 0d, 400d),
-                    VehicleProfile.thermalPowerNotReported() ? null : readScalar(floats, integers, cabinThermalKey(), 0d, thermalMaxW()),
-                    VehicleProfile.thermalPowerNotReported() ? null : readScalar(floats, integers, batteryThermalKey(), 0d, thermalMaxW()),
-                    readScalar(floats, integers, DCDC_W, 0d, 10000d),
+                    cabinTherm, battTherm, dcdcWatts,
                     VehicleProfile.usesWhlMotSingleMotor() ? null : readScalar(floats, integers, ISG_CURRENT_A, -1000d, 1000d),
                     VehicleProfile.usesWhlMotSingleMotor() ? null : readScalar(floats, integers, ISG_VOLTAGE_V, 0d, 1000d),
                     readScalar(floats, integers, TOT_DRIVE_PWR, -1000000d, 1000000d),
-                    readScalar(floats, integers, BATT_CAP_ESTIMD, 0d, 1000000d), readScalar(floats, integers, HV_BATT_CAP, 0d, 1000000d),
+                    readScalar(floats, integers, BATT_CAP_ESTIMD, 0d, 1000000d), hvCapAh,
                     (apvpConnected || evccConnected || nativeCanConnected || dx11 != null) ? flowJson(evccMode) : "{}");
             if (dx11 != null) {
                 result.telemetrySources = dx11Sources(evccMode);
@@ -1428,7 +1473,10 @@ public final class VehicleBatteryReader {
         if (dx11 != null) max = Math.max(max, dx11.updatedAt());
         max = Math.max(max, NativeCanFallback.lastUpdatedMs());
         long ev = EvccApiChannel.lastUpdatedMs();
-        return Math.max(max, ev);
+        max = Math.max(max, ev);
+        TcamSnapshot tcam = TcamChannel.latestFresh();
+        if (tcam != null) max = Math.max(max, tcam.timestampMs);
+        return max;
     }
 
     /** An APVP scalar by the app's key (ApvpBatteryStream ids), null when missing, out of range or the stream is down. */

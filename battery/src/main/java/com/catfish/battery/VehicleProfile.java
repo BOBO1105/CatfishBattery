@@ -537,7 +537,10 @@ final class VehicleProfile {
     }
 
     /** The Cells view (cell voltages and sensor temperatures) has something to show on this car. */
-    static boolean showsCellsView() { return !bmsDetailNotReported(); }
+    static boolean showsCellsView() {
+        TcamSnapshot tcam = TcamChannel.latestFresh();
+        return !bmsDetailNotReported() || (tcam != null && (tcam.cellCount() > 0 || tcam.tempSensorCount() > 0));
+    }
 
     /** The Health page (SOH and the BMS's usable energy over time) has something to show on this car. */
     static boolean showsHealthPage() { return !bmsDetailNotReported(); }

@@ -155,7 +155,7 @@ final class DataSheet {
         row("BMS SOC", "BMS SOC", f(bmsSoc, 2, " %"), src(sig, "SOC_BMS"), "The battery's own SOC over its whole window",
                 "电池管理系统自己的 SOC，按整个电量窗口计算");
         row("Car SOC", "车机 SOC", f(n(d, "socCar"), 0, " %"), source("socCar", "VHAL TYPE_EV_BATTERY_PERCENTAGE"), "As reported by the head unit", "取自车机上报值");
-        row("SOC window", "SOC 窗口", VehicleProfile.bmsDetailNotReported() ? "" : join(" – ", f(n(win, "min"), 1, " %"), f(n(win, "max"), 1, " %")),
+        row("SOC window", "SOC 窗口", (VehicleProfile.bmsDetailNotReported() && win == null) ? "" : join(" – ", f(n(win, "min"), 1, " %"), f(n(win, "max"), 1, " %")),
                 source("socWindow", "CAN 0x293 HvBattSocLimMin / Max"),
                 "The part of the BMS SOC the car may use; displayed SOC follows the vehicle's verified signal",
                 "车辆可以使用的 BMS SOC 范围；表显 SOC 使用该车已确认的信号");
@@ -186,7 +186,7 @@ final class DataSheet {
         row("Highest cell", "最高单体", f(hi * 1000, 0, " mV"), source("cellMaxV", "CellUMax"), "BMS's own maximum", "BMS 上报的最高单体电压");
         row("Lowest cell", "最低单体", f(lo * 1000, 0, " mV"), source("cellMinV", "CellUMin"), "BMS's own minimum", "BMS 上报的最低单体电压");
         row("Cell spread", "单体压差", f((hi - lo) * 1000, 0, " mV"), "", "Highest − lowest", "最高 − 最低");
-        if (VehicleProfile.bmsDetailNotReported()) {
+        if (VehicleProfile.bmsDetailNotReported() && !Double.isFinite(n(d, "battTempMaxC")) && !Double.isFinite(n(d, "battTempMinC"))) {
             row("Pack temp avg", "电池包均温", f(n(d, "battTempAvgC"), 1, " °C"),
                     source("battTempAvgC", ""), "Reported by the vehicle", "车辆上报");
         } else {
@@ -240,7 +240,7 @@ final class DataSheet {
 
         group("Energy", "能量");
         double left = n(d, "energyWh"), est = n(d, "energyEstWh");
-        if (VehicleProfile.bmsDetailNotReported()) {
+        if (VehicleProfile.bmsDetailNotReported() && !Double.isFinite(n(bms, "leftWh"))) {
             // No BMS energy on this car: the energy per SOC point measured on drives (pack power integrated against the
             // displayed SOC) gives the rest, each with "≈". The car's reported capacity is the nominal.
             double perSoc = n(v, "measuredWhPerSoc"), reportedKwh = n(v, "reportedKwh");
@@ -258,13 +258,14 @@ final class DataSheet {
                     "Pack energy out − back in ÷ the displayed SOC drop, over the latest drives (at least 5 points)",
                     "最近几次行驶中电池净输出电量 ÷ 表显 SOC 下降量（至少累计 5 %）");
         } else {
+            double denomKwh = VehicleProfile.reportsPackCapacity() && Double.isFinite(n(v, "reportedKwh")) ? n(v, "reportedKwh") : nominalKwh;
             row("Energy left", "剩余电量", Double.isFinite(left) ? f(left / 1000, 2, " kWh") : Double.isFinite(est) ? "≈ " + f(est / 1000, 2, " kWh") : "",
                     src(sig, "ENERGY_LEFT"), "The BMS's energy still available; else window × SOC (≈)",
                     "BMS 计算的当前可放出电量；读不到时用 可用总电量 × SOC 估算（≈）");
             row("Room to full", "可充入电量", f(n(bms, "roomWh") / 1000, 2, " kWh"), source("roomWh", "CAN 0x298 HvBattEgyAvlChrg1"), "Energy the pack can still take", "还能充进去的电量");
             row("Usable energy", "可用总电量", f(usable / 1000, 2, " kWh"), (detailed || !VehicleProfile.usesE245CanLayout()) ? src(sig, "USABLE") : "CAN 0x286 + 0x298", "Energy left + room to full: the BMS's whole window today, with ageing and temperature",
                     "剩余电量 + 可充入电量：BMS 当前的整个可用窗口，已计入衰减和温度");
-            row("Usable vs nominal", "可用 / 标称", f(usable / 10 / nominalKwh, 1, " %"), "",
+            row("Usable vs nominal", "可用 / 标称", f(usable / 10 / denomKwh, 1, " %"), "",
                     "Usable energy ÷ nominal: ageing (SOH), the BMS's reserve and cold all take a share",
                     "可用总电量 ÷ 标称电量：衰减（SOH）、BMS 保留电量和低温都会让它变小");
             row("Energy per 1 % SOC", "每 1 % SOC 电量", f(usable / 100, 0, " Wh"), "", "Usable energy ÷ 100", "可用总电量 ÷ 100");
@@ -388,7 +389,9 @@ final class DataSheet {
         double zcuConvW = n(d, "dcdcW");
         boolean deadZeroZcuConv = on instanceof Boolean && (Boolean) on && zcuConvW == 0 && lv * loA > 20;
         row("Converter power (ZCU)", "DC-DC 功率（ZCU）", deadZeroZcuConv ? "" : f(zcuConvW, 0, " W"), source("dcdcW", "HvConvPwrAct"), "The zone controller's figure, 20 W steps", "区域控制器给出的值，精度 20 W");
-        row("12 V battery SOC", "12 V 蓄电池 SOC", VehicleProfile.lvSocNotReported() ? "" : f(n(d, "socRaw"), 1, " %"), source("socRaw", "BattSocRaw (ZCU battery sensor)"),
+        row("12 V battery SOC", "12 V 蓄电池 SOC",
+                VehicleProfile.lvSocNotReported() && !Double.isFinite(n(d, "socRaw")) ? "" : f(n(d, "socRaw"), 1, " %"),
+                source("socRaw", "BattSocRaw (ZCU battery sensor)"),
                 "From the 12 V battery sensor; sits near 100 % while the DC-DC keeps it charged", "来自 12 V 蓄电池传感器；DC-DC 持续补电时通常接近 100 %");
         if (doip != null) {
             if (Double.isFinite(n(doip, "lvQuiescentMa")))
@@ -595,6 +598,52 @@ final class DataSheet {
                             I18n.f("%d DIDs", doip.optInt("responded", 0)),
                             "Time since the last Park-only read-only DoIP checkup", "距上次 P 挡只读 DoIP 深度体检的间隔秒数");
             }
+        }
+
+        JSONObject tcam = d.optJSONObject("tcam");
+        if (tcam != null && tcam.length() > 0) {
+            group("TCAM telemetry (SSH)", "TCAM 扩展遥测（SSH）");
+            String battCode = tcam.optString("batteryCode", "");
+            if (!battCode.isEmpty())
+                row("Battery traceability code", "动力电池溯源码", battCode, "TCAM SSH /tmp/hvbattCode",
+                        "GB/T 34014 24-character battery pack code", "国标 GB/T 34014 24 位动力电池包溯源编码");
+            if (Double.isFinite(n(tcam, "lvTempC")))
+                row("12 V battery temperature", "12 V 蓄电池温度", f(n(tcam, "lvTempC"), 1, " °C"), "TCAM SSH VMM_1s",
+                        "12 V IBS battery sensor temperature (BattTRaw)", "12 V 蓄电池传感器实测温度（BattTRaw）");
+            if (Double.isFinite(n(tcam, "lvCurrentA")))
+                row("12 V battery current", "12 V 蓄电池电流", f(n(tcam, "lvCurrentA"), 2, " A"), "TCAM SSH VMM_1s",
+                        "12 V IBS live current (BattIRaw)", "12 V 蓄电池实时电流（BattIRaw）");
+            if (Double.isFinite(n(tcam, "lvResistanceMohm")))
+                row("12 V internal resistance", "12 V 蓄电池内阻", f(n(tcam, "lvResistanceMohm"), 1, " mΩ"), "TCAM SSH VMM_1s",
+                        "12 V IBS internal resistance (BattRRaw)", "12 V 蓄电池内阻（BattRRaw）");
+            int lvDays = tcam.optInt("lvServiceDays", -1);
+            if (lvDays >= 0)
+                row("12 V service time", "12 V 蓄电池服役时长", lvDays + t(" days", " 天"), "TCAM SSH VMM_15s",
+                        "12 V battery days in service (BattTiInSrvRaw)", "12 V 蓄电池累计服役天数（BattTiInSrvRaw）");
+            if (Double.isFinite(n(tcam, "lvCapacityAh")))
+                row("12 V estimated capacity", "12 V 蓄电池估算容量", f(n(tcam, "lvCapacityAh"), 0, " Ah"), "TCAM SSH VMM_15s",
+                        "12 V IBS estimated capacity (BattCpEstimdRaw)", "12 V 蓄电池估算容量（BattCpEstimdRaw）");
+            if (Double.isFinite(n(tcam, "hvCoolantInC")) || Double.isFinite(n(tcam, "hvCoolantOutC")))
+                row("HV coolant in / out", "电池冷却液 进水 / 出水",
+                        join(" / ", f(n(tcam, "hvCoolantInC"), 1, " °C"), f(n(tcam, "hvCoolantOutC"), 1, " °C")),
+                        "TCAM SSH AIC_15s",
+                        "HV battery coolant inlet and outlet temperature (HvBattCooltT / OutletT)",
+                        "高压电池冷却液进水与出水温度（HvBattCooltT / OutletT）");
+            if (Double.isFinite(n(tcam, "hvIsoRKohm")))
+                row("HV insulation resistance", "高压绝缘电阻", f(n(tcam, "hvIsoRKohm"), 0, " kΩ"), "TCAM SSH newenergy_15s",
+                        "High-voltage bus insulation resistance (HvIsoR)", "高压母线对地绝缘电阻（HvIsoR）");
+            int bal = tcam.optInt("hvBattBalFlg", -1);
+            if (bal >= 0)
+                row("Cell balancing", "电芯均衡状态", bal > 0 ? t("Active", "均衡中") : t("Idle", "未均衡"), "TCAM SSH newenergy_15s",
+                        "HV battery cell balancing flag (HvBattBalFlg)", "高压电池电芯均衡标志（HvBattBalFlg）");
+            if (Double.isFinite(n(tcam, "hvAuxPowerW")))
+                row("HV auxiliary power", "高压附件总功耗", f(n(tcam, "hvAuxPowerW"), 0, " W"), "TCAM SSH newenergy_1s",
+                        "HV auxiliary power consumption (HvAuxActPwr)", "高压附件实时功耗（HvAuxActPwr）");
+            long tcamAgeMs = tcam.optLong("ageMs", -1L);
+            if (tcamAgeMs >= 0)
+                row("TCAM sample age", "TCAM 采样延迟", f(tcamAgeMs / 1000d, 1, " s"),
+                        tcam.optInt("cellCount", 0) > 0 ? tcam.optInt("cellCount") + t(" cells", " 串") : "TCAM SSH",
+                        "Time since the latest read-only TCAM tmpfs poll", "距上次只读 TCAM 内存快照采样的间隔");
         }
 
         typed();

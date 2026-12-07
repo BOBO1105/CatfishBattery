@@ -64,6 +64,10 @@ final class StatusFacts {
         tempMinNote = tMinNo != null ? I18n.f("Sensor %d", tMinNo) : UiFormat.MISSING;
         tempSpreadNote = sensors > 0 ? I18n.f(sensors == 1 ? "%d sensor" : "%d sensors", sensors) : UiFormat.MISSING;
         Double doipCool = num(doip, "hvCoolantTempHiResC"), doipAmb = num(doip, "ambientTempC");
+        JSONObject tcamObj = data.optJSONObject("tcam");
+        Double tcamCool = num(tcamObj, "hvCoolantInC");
+        JSONObject hyForAmb = data.optJSONObject("hybrid");
+        Double hyAmb = hyForAmb == null ? null : num(hyForAmb, "ambientTempC");
         if (doipAmb != null) {
             tempEnvTitle = I18n.t("Ambient");
             tempEnv = UiFormat.fixed(doipAmb, 1, " \u00b0C");
@@ -71,6 +75,16 @@ final class StatusFacts {
         } else if (doipCool != null) {
             tempEnvTitle = I18n.t("Coolant");
             tempEnv = UiFormat.fixed(doipCool, 1, " \u00b0C");
+            tempEnvNote = I18n.t("HV loop");
+        } else if (hyAmb != null && (cells > 0 || sensors > 0)) {
+            tempEnvTitle = I18n.t("Ambient");
+            tempEnv = UiFormat.fixed(hyAmb, 0, " \u00b0C");
+            Double hyCab = num(hyForAmb, "cabinTempC");
+            tempEnvNote = tcamCool != null ? I18n.f("Coolant %.1f °C", tcamCool)
+                    : hyCab != null ? I18n.t("Cabin") + " " + UiFormat.fixed(hyCab, 0, " \u00b0C") : I18n.t("Vehicle sensor");
+        } else if (tcamCool != null) {
+            tempEnvTitle = I18n.t("Coolant");
+            tempEnv = UiFormat.fixed(tcamCool, 1, " \u00b0C");
             tempEnvNote = I18n.t("HV loop");
         } else {
             tempEnvTitle = "";

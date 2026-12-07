@@ -824,5 +824,31 @@ final class I18nStrings {
             "BCM sensor", "BCM 传感器",
             "HV loop", "高压液路",
             "Out", "出水");
+
+        // ---- TCAM dynamic SSH property link ----
+        put("TCAM property link (SSH)", "TCAM 属性源链路（SSH）",
+            "Read-only RAM snapshots (/tmp) polled every 5 s. No credentials are embedded; enter them manually to connect.",
+            "每 5 秒只读读取 TCAM 内存快照（/tmp），程序不内置任何账号密码，需手动输入后连接。",
+            "Username", "账号",
+            "Password", "密码",
+            "Connect & probe", "连接并探测",
+            "Disconnect", "断开并清除",
+            "Please enter username and password", "请输入账号和密码",
+            "TCAM disconnected and credentials cleared", "已断开 TCAM 并清除本地凭据",
+            "TCAM detected · not configured", "已探测到 TCAM · 未配置",
+            "Connecting to TCAM…", "正在连接并探测 TCAM…",
+            "Connected · %d cells · %d temps", "已连接 · %d 串单体 · %d 路温度",
+            "Connected · %d fields", "已连接 · %d 项数据",
+            "Authentication failed · check credentials", "认证失败，请检查账号或密码",
+            "Connection interrupted · retrying…", "连接中断，稍后自动重试…",
+            "Probing TCAM…", "正在探测 TCAM…",
+            "Active · %d cells", "已生效 · %d 串",
+            "Active · %d fields", "已生效 · %d 项",
+            "Not configured", "未配置",
+            "Auth failed", "认证失败",
+            "Connecting…", "连接中…",
+            "Retrying…", "重连中…",
+            "Cabin", "座舱",
+            "Vehicle sensor", "车辆传感器");
     }
 }
