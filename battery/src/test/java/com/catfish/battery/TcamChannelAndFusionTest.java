@@ -3,6 +3,7 @@ package com.catfish.battery;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.json.JSONArray;
@@ -233,5 +234,65 @@ public class TcamChannelAndFusionTest {
         TcamFusion.apply(withDoip, snap, now + 1000L);
         assertEquals(1, withDoip.getJSONArray("cells").length());
         assertNotNull(withDoip.optJSONObject("tcam"));
+    }
+
+    @Test
+    public void tcamSohRecordsToHealthAndIsolatesFromNonTcam() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("tcam-soh-test").toFile();
+        try {
+            long t0 = 1_796_661_000_000L;
+            SohRecorder rec = new SohRecorder(dir, () -> SohRecorder.GEAR_PARK, () -> Double.NaN);
+            assertTrue(rec.recordTcam(t0, 95.5, 73438.0, 17.0));
+            assertFalse("Same SOH within 24h should not duplicate", rec.recordTcam(t0 + 60_000L, 95.5, 73440.0, 18.0));
+            assertTrue("Changed SOH should record", rec.recordTcam(t0 + 120_000L, 95.0, 73500.0, 19.0));
+
+            // Reload from disk and verify TCAM source tag survives restart
+            SohRecorder reloaded = new SohRecorder(dir, () -> SohRecorder.GEAR_PARK, () -> Double.NaN);
+            assertEquals(2, reloaded.entries().size());
+            assertEquals(SohRecorder.TCAM, reloaded.entries().get(0).source);
+            assertEquals(95.5, reloaded.entries().get(0).pct, 1e-6);
+            assertEquals(73438.0, reloaded.entries().get(0).km, 1e-6);
+            assertEquals(17.0, reloaded.entries().get(0).cellDiffMv, 1e-6);
+
+            // HealthModel isolates TCAM rows from CANSPI rows (no source mixing)
+            java.util.List<SohRecorder.Entry> mixed = new java.util.ArrayList<>();
+            mixed.add(new SohRecorder.Entry(t0 - 86_400_000L, 99.0, SohRecorder.CANSPI, 70000.0, 5.0));
+            mixed.addAll(reloaded.entries());
+            HealthModel hm = HealthModel.from(mixed, t0 + 200_000L, java.util.TimeZone.getTimeZone("UTC"));
+            assertEquals(95.0, hm.latest, 1e-6);
+            assertEquals(2, hm.pctsAll.length);
+            assertEquals("TCAM SSH", hm.source);
+
+            // Storage folders isolate TCAM and non-TCAM histories
+            assertEquals("battery-history-dx11",
+                    BatteryDataHub.historyFolder(VehicleProfile.Route.DX11, "com.catfish.battery", false));
+            assertEquals("battery-history-dx11-tcam",
+                    BatteryDataHub.historyFolder(VehicleProfile.Route.DX11, "com.catfish.battery", true));
+
+            // Adaptive Health & Cells visibility tracks TCAM toggle cleanly on DX11
+            VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_08);
+            TcamChannel.resetForTest();
+            assertFalse(VehicleProfile.showsHealthPage());
+            assertFalse(VehicleProfile.showsCellsView());
+
+            TcamSnapshot.Builder sb = new TcamSnapshot.Builder(System.currentTimeMillis());
+            sb.cellVoltagesMv = new int[] { 4120, 4121, 4122, 4123, 4124, 4125, 4126, 4127, 4128, 4129 };
+            sb.sohPct = 95.5;
+            TcamChannel.setActiveForTest(true, sb.build());
+            assertTrue(TcamChannel.isActive());
+            assertTrue(VehicleProfile.showsHealthPage());
+            assertTrue(VehicleProfile.showsCellsView());
+
+            TcamChannel.setActiveForTest(false, null);
+            assertFalse(TcamChannel.isActive());
+            assertNull(TcamChannel.latestFresh());
+            assertFalse(VehicleProfile.showsHealthPage());
+            assertFalse(VehicleProfile.showsCellsView());
+        } finally {
+            TcamChannel.resetForTest();
+            VehicleProfile.reset();
+            for (java.io.File f : dir.listFiles() == null ? new java.io.File[0] : dir.listFiles()) f.delete();
+            dir.delete();
+        }
     }
 }

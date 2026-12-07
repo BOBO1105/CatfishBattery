@@ -39,6 +39,7 @@ final class HealthPage extends FrameLayout {
     private final LinearLayout table;
     private boolean expertShown, visible;
     private long lastDoipTs;
+    private int lastSohCount = -1;
 
     HealthPage(Context context) {
         super(context);
@@ -206,6 +207,11 @@ final class HealthPage extends FrameLayout {
         if (visible && latest != null && latest.timestampMs > 0 && latest.timestampMs != lastDoipTs) refresh();
     }
 
+    /** Refreshes the Health page when TCAM records a new SOH entry while the page is open. */
+    void refreshIfSohUpdated(int count) {
+        if (visible && count != lastSohCount) refresh();
+    }
+
     /** Reads soh.csv off the UI thread; called when the page is shown (SOH changes at most once a day). */
     void refresh() {
         ChargingUi.background(() -> {
@@ -214,7 +220,11 @@ final class HealthPage extends FrameLayout {
                 HealthModel model = HealthModel.from(rows, System.currentTimeMillis(), TimeZone.getDefault());
                 List<PackEnergy.Entry> usable = BatteryDataHub.usableEntries();
                 DoipSnapshot doip = BatteryDataHub.latestDoip();
-                main.post(() -> { if (visible) { render(model); renderUsable(usable); renderDoip(doip); } });
+                final int count = rows.size();
+                main.post(() -> {
+                    lastSohCount = count;
+                    if (visible) { render(model); renderUsable(usable); renderDoip(doip); }
+                });
             } catch (RuntimeException e) {
                 Log.e(TAG, "Health page load failed", e);
             }
@@ -286,7 +296,9 @@ final class HealthPage extends FrameLayout {
 
     private void updateKicker(Context context) {
         boolean becm = BatteryDataHub.isDoipActiveForVehicle();
+        boolean tcam = !becm && TcamChannel.isActive();
         ChargingUi.set(kicker, becm ? "DoIP SOH & deep checkup on open in Park · tap to read now"
+                : tcam ? "TCAM SSH SOH readings are recorded automatically when available."
                 : "BMS health readings are recorded when available in Park.");
         if (becm) {
             kicker.setOnClickListener(v -> {
@@ -364,7 +376,9 @@ final class HealthPage extends FrameLayout {
         for (int i = 0; i < cells.length; i++) {
             TextView t;
             if (!header && i == 2) {
-                t = ui.tag(cells[i], HealthModel.sourceName(SohRecorder.BECM).equals(cells[i]), false);
+                boolean highlight = HealthModel.sourceName(SohRecorder.BECM).equals(cells[i])
+                        || HealthModel.sourceName(SohRecorder.TCAM).equals(cells[i]);
+                t = ui.tag(cells[i], highlight, false);
                 t.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
                 LinearLayout holder = ui.row();
                 holder.addView(t, ChargingUi.wrap());

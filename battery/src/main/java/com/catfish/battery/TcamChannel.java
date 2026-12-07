@@ -44,6 +44,9 @@ final class TcamChannel {
     private static final String KEY_PORT = "port";
     private static final String KEY_USER = "user";
     private static final String KEY_PASS_ENC = "pass_enc";
+    private static final String KEY_ENABLED = "enabled";
+    private static final String KEY_VERIFIED = "verified";
+    private static final String KEY_CLEANUP_HANDLED = "cleanup_handled";
     private static final String KEY_LAST_SOH = "last_soh_pct";
     private static final String KEY_LAST_SOH_AT = "last_soh_at_ms";
     private static final long CACHED_SOH_MAX_AGE_MS = 7L * 24L * 3600L * 1000L;
@@ -100,6 +103,7 @@ final class TcamChannel {
         PROBING,
         NOT_AVAILABLE,
         AVAILABLE_UNCONFIGURED,
+        DISABLED,
         CONNECTING,
         CONNECTED,
         AUTH_FAILED,
@@ -108,6 +112,7 @@ final class TcamChannel {
 
     static final class Status {
         final State state;
+        final boolean enabled;
         final boolean linkDetected;
         final boolean configured;
         final String host;
@@ -117,9 +122,10 @@ final class TcamChannel {
         final String detail;
         final TcamSnapshot latest;
 
-        Status(State state, boolean linkDetected, boolean configured, String host, int port,
+        Status(State state, boolean enabled, boolean linkDetected, boolean configured, String host, int port,
                String username, String banner, String detail, TcamSnapshot latest) {
             this.state = state;
+            this.enabled = enabled;
             this.linkDetected = linkDetected;
             this.configured = configured;
             this.host = host;
@@ -134,6 +140,9 @@ final class TcamChannel {
     private static final List<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
     private static volatile Context appContext;
     private static volatile State state = State.PROBING;
+    private static volatile boolean enabled;
+    private static volatile boolean verified;
+    private static volatile boolean cleanupHandled;
     private static volatile boolean linkDetected;
     private static volatile String probeBanner = "";
     private static volatile String detail = "";
@@ -197,41 +206,137 @@ final class TcamChannel {
         return username != null && !username.isEmpty() && password != null && !password.isEmpty();
     }
 
+    static boolean isEnabled() {
+        return enabled;
+    }
+
+    /**
+     * True when the driver has TCAM enabled AND a connection has succeeded (now or in a prior session).
+     * Used as the strict boundary isolating TCAM storage/calculations from non-TCAM data.
+     */
+    static boolean isActive() {
+        return enabled && hasCredentials() && (state == State.CONNECTED || verified);
+    }
+
     static boolean isConnected() {
-        return state == State.CONNECTED && latest != null && latest.isFresh(System.currentTimeMillis());
+        return enabled && state == State.CONNECTED && latest != null && latest.isFresh(System.currentTimeMillis());
     }
 
     static TcamSnapshot latestFresh() {
+        if (!enabled) return null;
         TcamSnapshot s = latest;
         return s != null && s.hasAny() && s.isFresh(System.currentTimeMillis()) ? s : null;
     }
 
+    static boolean isCleanupPromptNeeded() {
+        return isActive() && state == State.CONNECTED && !cleanupHandled;
+    }
+
+    static synchronized void markCleanupPromptHandled(Context context) {
+        if (context != null) appContext = context.getApplicationContext();
+        cleanupHandled = true;
+        if (appContext != null) {
+            appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putBoolean(KEY_CLEANUP_HANDLED, true)
+                    .apply();
+        }
+    }
+
     static Status status() {
-        return new Status(state, linkDetected, hasCredentials(), host, port, username, probeBanner, detail, latest);
+        return new Status(state, enabled, linkDetected, hasCredentials(), host, port, username, probeBanner, detail, enabled ? latest : null);
+    }
+
+    /** Test hook: reset in-memory TCAM channel state between pure-JVM unit tests. */
+    static synchronized void resetForTest() {
+        cancelPollLocked();
+        closeSessionLocked();
+        enabled = false;
+        verified = false;
+        cleanupHandled = false;
+        linkDetected = false;
+        username = "";
+        password = "";
+        latest = null;
+        cachedSohPct = Double.NaN;
+        cachedSohAtMs = 0L;
+        state = State.NOT_AVAILABLE;
+        detail = "";
+    }
+
+    /** Test hook: simulate active/inactive TCAM state in pure-JVM tests. */
+    static synchronized void setActiveForTest(boolean on, TcamSnapshot snap) {
+        enabled = on;
+        verified = on;
+        linkDetected = on;
+        username = on ? "test" : "";
+        password = on ? "test" : "";
+        latest = on ? snap : null;
+        state = on ? State.CONNECTED : State.DISABLED;
+    }
+
+    /** Enables or disables the TCAM SSH channel without deleting saved credentials. */
+    static synchronized void setEnabled(Context context, boolean on) {
+        if (context != null) appContext = context.getApplicationContext();
+        boolean wasActive = isActive();
+        enabled = on;
+        if (appContext != null) {
+            appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putBoolean(KEY_ENABLED, on)
+                    .apply();
+        }
+        if (!on) {
+            cancelPollLocked();
+            closeSessionLocked();
+            latest = null;
+            consecutiveErrors = 0;
+            state = State.DISABLED;
+            detail = "";
+            if (wasActive != isActive()) BatteryDataHub.onTcamModeChanged(appContext);
+            notifyListeners();
+            return;
+        }
+        ensureWorker();
+        if (hasCredentials()) {
+            consecutiveErrors = 0;
+            schemas = null;
+            lastCatch15sAtMs = 0L;
+            state = State.CONNECTING;
+            detail = "";
+            if (wasActive != isActive()) BatteryDataHub.onTcamModeChanged(appContext);
+            notifyListeners();
+            startPollingLocked(0);
+        } else {
+            state = linkDetected ? State.AVAILABLE_UNCONFIGURED : State.PROBING;
+            detail = linkDetected ? probeBanner : "";
+            notifyListeners();
+            if (!linkDetected) probeAsync(true);
+        }
     }
 
     /** Triggers an asynchronous zero-auth TCAM SSH banner probe. */
     static synchronized void probeAsync(boolean force) {
         long now = System.currentTimeMillis();
         if (!force && lastProbeAtMs > 0 && (now - lastProbeAtMs) < PROBE_CACHE_MS) {
-            if (linkDetected && hasCredentials() && pollTask == null) startPollingLocked(0);
+            if (linkDetected && enabled && hasCredentials() && pollTask == null) startPollingLocked(0);
             return;
         }
         ensureWorker();
-        if (!hasCredentials()) state = State.PROBING;
+        if (!hasCredentials() && state != State.DISABLED) state = State.PROBING;
         final String targetHost = host;
         final int targetPort = port;
         worker.execute(() -> runProbe(targetHost, targetPort));
     }
 
-    /** Saves user-entered credentials (encrypted locally) and immediately connects + probes TCAM telemetry. */
+    /** Saves user-entered credentials (encrypted locally) and immediately enables + connects + probes TCAM telemetry. */
     static synchronized void connectWithCredentials(Context context, String user, String pass) {
         if (context != null) appContext = context.getApplicationContext();
         String u = user == null ? "" : user.trim();
         String p = pass == null ? "" : pass;
+        boolean wasActive = isActive();
         username = u;
         password = p;
-        saveCredentials(appContext, host, port, u, p);
+        enabled = !u.isEmpty() && !p.isEmpty();
+        saveCredentials(appContext, host, port, u, p, enabled);
         consecutiveErrors = 0;
         if (!hasCredentials()) {
             cancelPollLocked();
@@ -239,6 +344,7 @@ final class TcamChannel {
             latest = null;
             state = linkDetected ? State.AVAILABLE_UNCONFIGURED : State.NOT_AVAILABLE;
             detail = "";
+            if (wasActive != isActive()) BatteryDataHub.onTcamModeChanged(appContext);
             notifyListeners();
             return;
         }
@@ -249,6 +355,7 @@ final class TcamChannel {
         lastCatch15sAtMs = 0L;
         state = State.CONNECTING;
         detail = "";
+        if (wasActive != isActive()) BatteryDataHub.onTcamModeChanged(appContext);
         notifyListeners();
         startPollingLocked(0);
     }
@@ -256,8 +363,12 @@ final class TcamChannel {
     /** Disconnects the SSH session and clears saved credentials. */
     static synchronized void disconnectAndClear(Context context) {
         if (context != null) appContext = context.getApplicationContext();
+        boolean wasActive = isActive();
         cancelPollLocked();
         closeSessionLocked();
+        enabled = false;
+        verified = false;
+        cleanupHandled = false;
         username = "";
         password = "";
         schemas = null;
@@ -269,6 +380,7 @@ final class TcamChannel {
         clearSavedCredentials(appContext);
         state = linkDetected ? State.AVAILABLE_UNCONFIGURED : State.NOT_AVAILABLE;
         detail = "";
+        if (wasActive != isActive()) BatteryDataHub.onTcamModeChanged(appContext);
         notifyListeners();
     }
 
@@ -282,17 +394,25 @@ final class TcamChannel {
                 if (!hasCredentials()) {
                     state = State.NOT_AVAILABLE;
                     detail = res.detail;
+                } else if (!enabled) {
+                    state = State.DISABLED;
+                    detail = "";
                 } else if (state == State.PROBING) {
                     state = State.ERROR;
                     detail = res.detail;
                 }
             } else {
                 if (hasCredentials()) {
-                    if (state != State.CONNECTED && state != State.CONNECTING) {
-                        state = State.CONNECTING;
+                    if (!enabled) {
+                        state = State.DISABLED;
                         detail = "";
+                    } else {
+                        if (state != State.CONNECTED && state != State.CONNECTING) {
+                            state = State.CONNECTING;
+                            detail = "";
+                        }
+                        if (pollTask == null) startPollingLocked(0);
                     }
-                    if (pollTask == null) startPollingLocked(0);
                 } else {
                     state = State.AVAILABLE_UNCONFIGURED;
                     detail = res.banner;
@@ -326,7 +446,7 @@ final class TcamChannel {
     }
 
     private static void pollOnce() {
-        if (!hasCredentials()) return;
+        if (!enabled || !hasCredentials()) return;
         // Simple backoff after repeated connection failures so we never spam SYN_FLOOD (5/s limit on TCAM).
         if (consecutiveErrors > 0) {
             int skip = Math.min(6, consecutiveErrors);
@@ -343,7 +463,9 @@ final class TcamChannel {
             TcamSnapshot parsed = TcamParser.parsePollOutput(pollOut, schemas, now);
             if (parsed.hasAny()) {
                 TcamSnapshot merged;
+                boolean newlyVerified = false;
                 synchronized (TcamChannel.class) {
+                    if (!enabled) return;
                     merged = parsed.mergeSlowFrom(latest);
                     if (!Double.isFinite(merged.sohPct) && Double.isFinite(cachedSohPct)
                             && cachedSohAtMs > 0 && (now - cachedSohAtMs) <= CACHED_SOH_MAX_AGE_MS) {
@@ -356,8 +478,19 @@ final class TcamChannel {
                     consecutiveErrors = 0;
                     state = State.CONNECTED;
                     detail = "";
+                    if (!verified) {
+                        verified = true;
+                        newlyVerified = true;
+                    }
                 }
-                if (Double.isFinite(merged.sohPct)) saveCachedSoh(appContext, merged.sohPct, now);
+                if (newlyVerified) {
+                    saveVerified(appContext, true);
+                    BatteryDataHub.onTcamModeChanged(appContext);
+                }
+                boolean liveSoh = Double.isFinite(parsed.sohPct);
+                boolean liveEnergy = Double.isFinite(parsed.energyLeftWh) && Double.isFinite(parsed.energyRoomWh);
+                if (liveSoh) saveCachedSoh(appContext, parsed.sohPct, now);
+                if (liveSoh || liveEnergy) BatteryDataHub.onTcamTelemetry(merged, true);
                 if (Double.isFinite(merged.cellMaxV())) VehicleProfile.observeCellMax(merged.cellMaxV());
                 maybeStartCatch15s(s, merged, now);
                 notifyListeners();
@@ -435,15 +568,15 @@ final class TcamChannel {
                         + " soh=" + caught.sohPct + " coolIn=" + caught.hvCoolantInC
                         + " eLeft=" + caught.energyLeftWh + " isoR=" + caught.hvIsoRKohm);
                 if (caught.hasAny()) {
+                    TcamSnapshot updated;
                     synchronized (TcamChannel.class) {
+                        if (!enabled) return;
                         TcamSnapshot base = latest;
-                        if (base != null) {
-                            latest = base.mergeSlowFrom(caught);
-                        } else {
-                            latest = caught;
-                        }
+                        updated = base != null ? base.mergeSlowFrom(caught) : caught;
+                        latest = updated;
                     }
                     if (Double.isFinite(caught.sohPct)) saveCachedSoh(appContext, caught.sohPct, ts);
+                    BatteryDataHub.onTcamTelemetry(updated, true);
                     notifyListeners();
                 }
             } catch (Exception e) {
@@ -506,9 +639,21 @@ final class TcamChannel {
         username = sp.getString(KEY_USER, "");
         String enc = sp.getString(KEY_PASS_ENC, "");
         password = enc.isEmpty() ? "" : decryptPassword(enc);
+        boolean hasCred = !username.isEmpty() && !password.isEmpty();
+        enabled = sp.getBoolean(KEY_ENABLED, hasCred);
+        verified = sp.getBoolean(KEY_VERIFIED, false);
+        cleanupHandled = sp.getBoolean(KEY_CLEANUP_HANDLED, false);
+        if (!enabled && hasCred) state = State.DISABLED;
         float sohF = sp.getFloat(KEY_LAST_SOH, Float.NaN);
         cachedSohPct = Float.isFinite(sohF) && sohF > 0 && sohF <= 100 ? sohF : Double.NaN;
         cachedSohAtMs = sp.getLong(KEY_LAST_SOH_AT, 0L);
+    }
+
+    private static void saveVerified(Context app, boolean isVerified) {
+        if (app == null) return;
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_VERIFIED, isVerified)
+                .apply();
     }
 
     private static void saveCachedSoh(Context app, double soh, long atMs) {
@@ -524,13 +669,14 @@ final class TcamChannel {
                 .apply();
     }
 
-    private static void saveCredentials(Context app, String h, int p, String u, String pass) {
+    private static void saveCredentials(Context app, String h, int p, String u, String pass, boolean on) {
         if (app == null) return;
         SharedPreferences.Editor ed = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
         ed.putString(KEY_HOST, h);
         ed.putInt(KEY_PORT, p);
         ed.putString(KEY_USER, u);
         ed.putString(KEY_PASS_ENC, pass.isEmpty() ? "" : encryptPassword(pass));
+        ed.putBoolean(KEY_ENABLED, on);
         ed.apply();
     }
 
@@ -539,6 +685,9 @@ final class TcamChannel {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .remove(KEY_USER)
                 .remove(KEY_PASS_ENC)
+                .putBoolean(KEY_ENABLED, false)
+                .remove(KEY_VERIFIED)
+                .remove(KEY_CLEANUP_HANDLED)
                 .remove(KEY_LAST_SOH)
                 .remove(KEY_LAST_SOH_AT)
                 .apply();

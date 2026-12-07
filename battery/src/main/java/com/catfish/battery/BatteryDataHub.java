@@ -22,9 +22,19 @@ final class BatteryDataHub {
     private static volatile DoipSnapshot latestDoip;
     private static volatile boolean doipEnabled = true;
     private static volatile boolean doipProtocolMismatch;
+    private static volatile boolean activeTcamStorage;
     private static File doipFile;
     private static int users;
     private static Context appContext;
+
+    private static final String[] PRE_TCAM_HISTORY_FILES = {
+            "battery-log.csv", "battery-log.1.csv",
+            "charge-sessions.csv", "charge-sessions.1.csv", "charge-open.csv",
+            "charge-entries.csv", "charge-chargers.csv",
+            "energy-totals.csv",
+            "trips.csv", "parks.csv", "energy-open.csv",
+            "soh.csv", "usable.csv", "odometer-tenth.csv"
+    };
 
     private BatteryDataHub() { }
 
@@ -47,27 +57,70 @@ final class BatteryDataHub {
     }
 
     static File historyDir(Context context) {
-        return new File(context.getFilesDir(), historyFolder(VehicleProfile.route(), context.getPackageName()));
+        return new File(context.getFilesDir(), historyFolder(VehicleProfile.route(), context.getPackageName(), TcamChannel.isActive()));
+    }
+
+    static File baseHistoryDir(Context context) {
+        return new File(context.getFilesDir(), historyFolder(VehicleProfile.route(), context.getPackageName(), false));
     }
 
     // Each existing package retains its original data when updated. A different protocol gets its own open sessions.
     static String historyFolder(VehicleProfile.Route route, String packageName) {
+        return historyFolder(route, packageName, false);
+    }
+
+    /** TCAM mode uses its own sibling folder so TCAM and non-TCAM histories/calculations never mix. */
+    static String historyFolder(VehicleProfile.Route route, String packageName, boolean tcamActive) {
         boolean originalDx11 = "com.catfish.battery.lynk08".equals(packageName);
-        if (route == VehicleProfile.Route.UNMATCHED) return "battery-history-unmatched";
-        if (route == VehicleProfile.Route.E22H) return "battery-history-e22h";
-        if ((route == VehicleProfile.Route.DX11) == originalDx11) return "battery-history";
-        return route == VehicleProfile.Route.DX11 ? "battery-history-dx11" : "battery-history-e245";
+        String base;
+        if (route == VehicleProfile.Route.UNMATCHED) base = "battery-history-unmatched";
+        else if (route == VehicleProfile.Route.E22H) base = "battery-history-e22h";
+        else if ((route == VehicleProfile.Route.DX11) == originalDx11) base = "battery-history";
+        else base = route == VehicleProfile.Route.DX11 ? "battery-history-dx11" : "battery-history-e245";
+        return tcamActive ? base + "-tcam" : base;
+    }
+
+    private static void copySettingsIfMissing(File fromDir, File toDir) {
+        File src = new File(fromDir, "battery-settings.json");
+        File dst = new File(toDir, "battery-settings.json");
+        if (!src.isFile() || dst.isFile()) return;
+        try {
+            toDir.mkdirs();
+            java.nio.file.Files.copy(src.toPath(), dst.toPath());
+        } catch (java.io.IOException ignored) { }
+    }
+
+    private static void mirrorSettingsToSibling(Context app, String settingsJson) {
+        if (app == null || settingsJson == null) return;
+        File sibling = new File(app.getFilesDir(),
+                historyFolder(VehicleProfile.route(), app.getPackageName(), !activeTcamStorage));
+        if (!sibling.isDirectory()) return;
+        try {
+            File target = new File(sibling, "battery-settings.json");
+            File tmp = new File(sibling, "battery-settings.json.tmp");
+            java.nio.file.Files.write(tmp.toPath(), settingsJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.nio.file.Files.move(tmp.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.io.IOException ignored) { }
     }
 
     private static void startChannels(Context app) {
         EvccApiChannel.init(app);
         TcamChannel.init(app);
+        VehicleProfile.reloadPackForCurrentMode();
         reader = new VehicleBatteryReader(app);
         CarSignals.carCurrentGear = VehicleProfile.usesEvccOnlySignals() ? null : SohRecorder.carCurrentGear(app);
         CarSignals.carGear = VehicleProfile.usesEvccOnlySignals() ? null : SohRecorder.carGear(app);
         // the gRPC stream never pushes RANGE_REMAINING: read it through CarPropertyManager every 20 s
         if (VehicleProfile.usesE245Protocols()) reader.setRangeProbe(SohRecorder.carRange(app));
+        startStorageLocked(app);
+    }
+
+    private static void startStorageLocked(Context app) {
+        activeTcamStorage = TcamChannel.isActive();
+        File baseDir = baseHistoryDir(app);
         File dir = historyDir(app);
+        if (activeTcamStorage) copySettingsIfMissing(baseDir, dir);
         doipEnabled = app.getSharedPreferences(PREF_UI, Context.MODE_PRIVATE).getBoolean(PREF_DOIP_ENABLED, true);
         doipProtocolMismatch = false;
         doipFile = new File(dir, "doip-latest.json");
@@ -104,6 +157,85 @@ final class BatteryDataHub {
         if (VehicleProfile.usesE245Protocols()) energy.start();
     }
 
+    private static void stopStorageLocked() {
+        if (logger != null) logger.stop();
+        if (soh != null) soh.stop();
+        if (energy != null) energy.stop();
+        if (ledger != null) ledger.saveOpen();
+        logger = null;
+        soh = null;
+        energy = null;
+        ledger = null;
+        latestDoip = null;
+        doipFile = null;
+    }
+
+    /** Switches storage and learned pack estimates atomically when TCAM mode toggles so TCAM and non-TCAM never mix. */
+    static synchronized void onTcamModeChanged(Context context) {
+        Context app = context != null ? context.getApplicationContext() : appContext;
+        if (app == null || users <= 0 || reader == null) {
+            VehicleProfile.reloadPackForCurrentMode();
+            return;
+        }
+        boolean wantTcam = TcamChannel.isActive();
+        if (wantTcam == activeTcamStorage) return;
+        stopStorageLocked();
+        VehicleProfile.reloadPackForCurrentMode();
+        startStorageLocked(app);
+    }
+
+    /** Records live TCAM SOH and BMS usable window into the isolated TCAM history for the Health page curves. */
+    static synchronized void onTcamTelemetry(TcamSnapshot snap, boolean live15s) {
+        if (snap == null || !TcamChannel.isActive() || !activeTcamStorage) return;
+        if (Double.isFinite(snap.socLimMinPct) && Double.isFinite(snap.socLimMaxPct)) {
+            VehicleProfile.observeSocWindow(snap.socLimMinPct, snap.socLimMaxPct);
+        }
+        if (!live15s) return;
+        long ts = snap.timestampMs > 0 ? snap.timestampMs : System.currentTimeMillis();
+        if (soh != null && Double.isFinite(snap.sohPct)) {
+            double odo = CarSignals.value(CarSignals.Q.ODOMETER);
+            if (!Double.isFinite(odo) && Double.isFinite(snap.odometerKm)) odo = snap.odometerKm;
+            double diff = snap.cellDiffMv();
+            soh.recordTcam(ts, snap.sohPct, odo, diff);
+        }
+        if (energy != null && Double.isFinite(snap.energyLeftWh) && Double.isFinite(snap.energyRoomWh)) {
+            energy.recordTcam(ts, snap.energyLeftWh + snap.energyRoomWh, snap.bmsSocPct, snap.hvTempAvgC);
+        }
+    }
+
+    /** True when pre-TCAM (non-TCAM) history files or learned estimates exist and can be offered for cleanup. */
+    static boolean hasPreTcamHistory(Context context) {
+        Context app = context != null ? context.getApplicationContext() : appContext;
+        if (app == null) return false;
+        if (VehicleProfile.hasNonTcamLearnedPrefs()) return true;
+        File baseDir = baseHistoryDir(app);
+        if (!baseDir.isDirectory()) return false;
+        for (String name : PRE_TCAM_HISTORY_FILES) {
+            File f = new File(baseDir, name);
+            if (f.isFile() && f.length() > 0L) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Deletes pre-TCAM inaccurate history files and non-TCAM learned estimates after explicit user confirmation.
+     * Always preserves battery-settings.json (chargers, prices, currency, alert SOC) and TCAM credentials/data.
+     */
+    static synchronized void clearPreTcamHistory(Context context) {
+        Context app = context != null ? context.getApplicationContext() : appContext;
+        if (app == null) return;
+        boolean wasBaseActive = !activeTcamStorage && users > 0;
+        if (wasBaseActive) stopStorageLocked();
+        File baseDir = baseHistoryDir(app);
+        if (baseDir.isDirectory()) {
+            for (String name : PRE_TCAM_HISTORY_FILES) {
+                new File(baseDir, name).delete();
+            }
+        }
+        VehicleProfile.clearNonTcamLearnedPrefs();
+        if (wasBaseActive && reader != null) startStorageLocked(app);
+    }
+
     /** The charge alert: a toast over whatever is on screen, and a notification that stays until read. */
     private static void announce(Context app, int soc) {
         String text = I18n.f("Battery charged to %d %%", soc);
@@ -127,20 +259,11 @@ final class BatteryDataHub {
     }
 
     private static void stopChannels() {
-        logger.stop();
-        soh.stop();
-        energy.stop();
-        if (ledger != null) ledger.saveOpen();
-        reader.close();
+        stopStorageLocked();
+        if (reader != null) reader.close();
         EvccApiChannel.stop();
         TcamChannel.stop();
-        logger = null;
-        soh = null;
-        energy = null;
-        ledger = null;
         reader = null;
-        latestDoip = null;
-        doipFile = null;
     }
 
     /** Stop old subscriptions before changing the protocol, retaining the service/activity reference count. */
@@ -244,14 +367,14 @@ final class BatteryDataHub {
 
     /** The BMS usable-window history (once per park) for the Health page; empty when nothing holds the hub. */
     static java.util.List<PackEnergy.Entry> usableEntries() {
-        if (!VehicleProfile.usesE245Protocols()) return java.util.Collections.emptyList();
+        if (!VehicleProfile.usesE245Protocols() && !TcamChannel.isActive()) return java.util.Collections.emptyList();
         PackEnergy e = energy();
         return e == null ? new java.util.ArrayList<>() : e.entries();
     }
 
     /** SOH history for the Health page, oldest first; empty when nothing holds the hub. */
     static java.util.List<SohRecorder.Entry> sohEntries() {
-        if (!VehicleProfile.usesE245Protocols()) return java.util.Collections.emptyList();
+        if (!VehicleProfile.usesE245Protocols() && !TcamChannel.isActive()) return java.util.Collections.emptyList();
         SohRecorder s = soh();
         return s == null ? new java.util.ArrayList<>() : s.entries();
     }
@@ -293,7 +416,8 @@ final class BatteryDataHub {
         SohRecorder s = soh();
         if (s == null) return TcamFusion.apply(applyDoipSafe(json, activeDoip, now, false), activeTcam, now);
         Integer gear = s.gearNow(now);
-        String out = json.substring(0, json.length() - 1) + ",\"soh\":" + (VehicleProfile.usesE245Protocols() ? s.json() : "null") + ",\"gear\":" + gear
+        boolean includeSoh = VehicleProfile.usesE245Protocols() || TcamChannel.isActive();
+        String out = json.substring(0, json.length() - 1) + ",\"soh\":" + (includeSoh ? s.json() : "null") + ",\"gear\":" + gear
                 + ",\"leftParkMs\":" + s.trip.leftParkMs() + "}";
         boolean parked = gear != null && gear == SohRecorder.GEAR_PARK;
         return TcamFusion.apply(applyDoipSafe(out, activeDoip, now, parked), activeTcam, now);
@@ -340,7 +464,13 @@ final class BatteryDataHub {
     static String saveSettings(String raw) {
         BatteryLogger l = logger();
         if (l == null) throw new IllegalStateException("The battery logger is not running.");
-        return l.saveSettings(raw);
+        String reply = l.saveSettings(raw);
+        try {
+            org.json.JSONObject parsed = new org.json.JSONObject(reply);
+            org.json.JSONObject clean = parsed.optJSONObject("settings");
+            if (clean != null) mirrorSettingsToSibling(appContext, clean.toString());
+        } catch (org.json.JSONException ignored) { }
+        return reply;
     }
 
     /** What the driver typed for a charge: the amount paid and the kWh the charger showed (NaN = left empty). */

@@ -126,6 +126,16 @@ final class TcamSnapshot {
         return min / 1000d;
     }
 
+    double cellDiffMv() {
+        if (cellVoltagesMv == null || cellVoltagesMv.length < 2) return Double.NaN;
+        int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
+        for (int mv : cellVoltagesMv) {
+            if (mv < min) min = mv;
+            if (mv > max) max = mv;
+        }
+        return max >= min ? (double) (max - min) : Double.NaN;
+    }
+
     /** Carries slow 15 s / static fields from an earlier snapshot when a fast 5 s poll did not observe them. */
     TcamSnapshot mergeSlowFrom(TcamSnapshot prev) {
         if (prev == null) return this;

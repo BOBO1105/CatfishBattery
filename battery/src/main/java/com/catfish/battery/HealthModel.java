@@ -41,10 +41,11 @@ final class HealthModel {
     final List<String[]> table = new ArrayList<>(); // date, SOH, source, km, V diff; newest first
 
     private HealthModel(List<SohRecorder.Entry> table, long now, TimeZone zone) {
-        // the trend, day count and rates use one source: BECM (0.01 %) when there is any, else canspi (0.5 % steps).
-        // Mixing them turns the step between sources into a fake rate (96.5 canspi vs 96.44 BECM read -16 %/year).
+        // the trend, day count and rates use one source: BECM (0.01 %) when there is any, else TCAM SSH (0.5 %),
+        // else canspi (0.5 % steps). Mixing sources turns the step between sources into a fake rate.
         List<SohRecorder.Entry> rows = new ArrayList<>();
         for (SohRecorder.Entry e : table) if (SohRecorder.BECM.equals(e.source)) rows.add(e);
+        if (rows.isEmpty()) for (SohRecorder.Entry e : table) if (SohRecorder.TCAM.equals(e.source)) rows.add(e);
         if (rows.isEmpty()) rows = table;
         int n = rows.size();
         SohRecorder.Entry last = n == 0 ? null : rows.get(n - 1);
@@ -133,9 +134,11 @@ final class HealthModel {
         return new Fit(slope, my - slope * mx, syy == 0 ? 1 : sxy * sxy / (sxx * syy), n);
     }
 
-    /** Where a SOH reading came from, for the page: "BECM diagnostics" (DID 496D) or "CAN bus" (HvBattEgyCdn). */
+    /** Where a SOH reading came from, for the page: "BECM diagnostics" (DID 496D), "TCAM SSH" or "CAN bus" (HvBattEgyCdn). */
     static String sourceName(String source) {
-        return I18n.t(SohRecorder.BECM.equals(source) ? "BECM diagnostics" : "CAN bus");
+        if (SohRecorder.BECM.equals(source)) return I18n.t("BECM diagnostics");
+        if (SohRecorder.TCAM.equals(source)) return I18n.t("TCAM SSH");
+        return I18n.t("CAN bus");
     }
 
     static String verdict(double pct) {

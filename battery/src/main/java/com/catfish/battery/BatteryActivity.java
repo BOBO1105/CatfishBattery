@@ -48,6 +48,8 @@ public final class BatteryActivity extends Activity {
     private volatile boolean resumed;
     private EvccAuthorizationCheck authorizationCheck;
     private android.app.Dialog evccPrompt;
+    private android.app.Dialog tcamCleanupDialog;
+    private boolean lastTcamActive;
     private DisplayScale.Snapshot displaySnapshot;
     private int appliedUiModeNight;
     private boolean layoutChecked;
@@ -117,6 +119,7 @@ public final class BatteryActivity extends Activity {
                 findViewById(R.id.battery_tab_history), findViewById(R.id.battery_tab_health), findViewById(R.id.battery_tab_data),
                 findViewById(R.id.battery_tab_settings) };
         displayedRoute = VehicleProfile.route();
+        lastTcamActive = TcamChannel.isActive();
         status = new StatusPage(this);
         if (state == null && requestedPage(getIntent(), null) == null && status.cellsShown()) page = "cells";
         energy = new EnergyPage(this);
@@ -231,10 +234,55 @@ public final class BatteryActivity extends Activity {
     private final Runnable tcamTabListener = () -> main.post(this::syncDynamicTabs);
 
     private void syncDynamicTabs() {
-        if (tabs == null || tabs.length < 2) return;
+        if (tabs == null || tabs.length < 6) return;
         boolean showCells = VehicleProfile.showsCellsView();
         tabs[1].setVisibility(showCells ? View.VISIBLE : View.GONE);
         if (!showCells && "cells".equals(page)) select("status");
+        boolean showHealth = VehicleProfile.showsHealthPage();
+        tabs[5].setVisibility(showHealth ? View.VISIBLE : View.GONE);
+        if (!showHealth && "health".equals(page)) select("status");
+        boolean nowTcam = TcamChannel.isActive();
+        if (nowTcam != lastTcamActive) {
+            lastTcamActive = nowTcam;
+            reloadAfterDataScopeChange();
+        }
+        maybePromptTcamCleanup();
+    }
+
+    private void reloadAfterDataScopeChange() {
+        if (charging != null) charging.reload();
+        if (history != null) history.reload();
+        if (health != null && "health".equals(page)) health.refresh();
+        if (energy != null && "energy".equals(page)) energy.setVisibleNow(true);
+        if (dataPage != null && "data".equals(page)) dataPage.setVisibleNow(true);
+    }
+
+    private void maybePromptTcamCleanup() {
+        if (!resumed || isFinishing() || isDestroyed()) return;
+        if (tcamCleanupDialog != null && tcamCleanupDialog.isShowing()) return;
+        if (!TcamChannel.isCleanupPromptNeeded()) return;
+        if (!BatteryDataHub.hasPreTcamHistory(this)) {
+            TcamChannel.markCleanupPromptHandled(this);
+            return;
+        }
+        tcamCleanupDialog = BatteryDialog.showTcamCleanupPrompt(this,
+                () -> {
+                    TcamChannel.markCleanupPromptHandled(this);
+                    ChargingUi.background(() -> {
+                        BatteryDataHub.clearPreTcamHistory(this);
+                        main.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            reloadAfterDataScopeChange();
+                            android.widget.Toast.makeText(this, I18n.t("Pre-TCAM historical data cleared"),
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                        });
+                    });
+                },
+                () -> {
+                    TcamChannel.markCleanupPromptHandled(this);
+                    android.widget.Toast.makeText(this, I18n.t("History kept (isolated from TCAM data)"),
+                            android.widget.Toast.LENGTH_SHORT).show();
+                });
     }
 
     @Override protected void onResume() {
@@ -320,6 +368,7 @@ public final class BatteryActivity extends Activity {
     @Override protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
         if (evccPrompt != null && evccPrompt.isShowing()) evccPrompt.dismiss();
+        if (tcamCleanupDialog != null && tcamCleanupDialog.isShowing()) tcamCleanupDialog.dismiss();
         BatteryDataHub.release();
         super.onDestroy();
     }
@@ -369,6 +418,7 @@ public final class BatteryActivity extends Activity {
             main.post(() -> {
                 if (!resumed || displayedRoute == VehicleProfile.route()) return;
                 displayedRoute = VehicleProfile.route();
+        lastTcamActive = TcamChannel.isActive();
                 requestUiRecreation("vehicle route");
             });
             return;
@@ -383,6 +433,7 @@ public final class BatteryActivity extends Activity {
             if (!resumed || !now.equals(page)) return;
             if ("health".equals(now)) {
                 health.refreshIfDoipUpdated(BatteryDataHub.latestDoip());
+                health.refreshIfSohUpdated(BatteryDataHub.sohEntries().size());
                 return;
             }
             if (++ticks < SLOW_REFRESH_S) return;

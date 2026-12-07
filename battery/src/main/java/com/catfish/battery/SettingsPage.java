@@ -57,7 +57,7 @@ final class SettingsPage extends FrameLayout {
     private LinearLayout tcamCard;
     private TextView tcamBadge, tcamNote;
     private EditText tcamUserInput, tcamPassInput;
-    private Button tcamConnectBtn, tcamClearBtn;
+    private Button tcamToggleBtn, tcamConnectBtn, tcamClearBtn;
     private Spinner connectionModeSpinner, doipModeSpinner;
     private boolean connectionBinding, visibleNow;
     private int currentSection;
@@ -978,6 +978,29 @@ final class SettingsPage extends FrameLayout {
         titleCol.addView(tcamBadge);
         head.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        tcamToggleBtn = ui.button("Off", 20, false);
+        tcamToggleBtn.setOnClickListener(v -> {
+            clearFocus();
+            boolean wantOn = !TcamChannel.isEnabled();
+            if (wantOn && !TcamChannel.hasCredentials()) {
+                String u = tcamUserInput == null ? "" : tcamUserInput.getText().toString().trim();
+                String p = tcamPassInput == null ? "" : tcamPassInput.getText().toString();
+                if (!u.isEmpty() && !p.isEmpty()) {
+                    TcamChannel.connectWithCredentials(getContext(), u, p);
+                } else {
+                    TcamChannel.setEnabled(getContext(), true);
+                    Toast.makeText(getContext(), I18n.t("Please enter username and password"), Toast.LENGTH_SHORT).show();
+                }
+            } else {
+                TcamChannel.setEnabled(getContext(), wantOn);
+                Toast.makeText(getContext(), I18n.t(wantOn ? "TCAM enabled" : "TCAM disabled (credentials kept)"),
+                        Toast.LENGTH_SHORT).show();
+            }
+            updateTcamCard();
+            refreshConnection();
+        });
+        head.addView(tcamToggleBtn);
+
         tcamConnectBtn = ui.button("Connect & probe", 20, true);
         tcamConnectBtn.setOnClickListener(v -> {
             String u = tcamUserInput == null ? "" : tcamUserInput.getText().toString().trim();
@@ -990,15 +1013,18 @@ final class SettingsPage extends FrameLayout {
             TcamChannel.connectWithCredentials(getContext(), u, p);
             updateTcamCard();
         });
-        head.addView(tcamConnectBtn);
+        LinearLayout.LayoutParams connectLp = ChargingUi.wrap();
+        connectLp.leftMargin = ui.dp(12);
+        head.addView(tcamConnectBtn, connectLp);
 
-        tcamClearBtn = ui.button("Disconnect", 20, false);
+        tcamClearBtn = ui.button("Clear credentials", 20, false);
         tcamClearBtn.setOnClickListener(v -> {
             clearFocus();
             TcamChannel.disconnectAndClear(getContext());
             if (tcamPassInput != null) tcamPassInput.setText("");
             Toast.makeText(getContext(), I18n.t("TCAM disconnected and credentials cleared"), Toast.LENGTH_SHORT).show();
             updateTcamCard();
+            refreshConnection();
         });
         LinearLayout.LayoutParams clearLp = ChargingUi.wrap();
         clearLp.leftMargin = ui.dp(12);
@@ -1058,6 +1084,10 @@ final class SettingsPage extends FrameLayout {
                 badgeText = I18n.t("Connection interrupted · retrying…");
                 badgeColor = ui.warn;
                 break;
+            case DISABLED:
+                badgeText = I18n.t(st.configured ? "Disabled · credentials kept" : "Disabled");
+                badgeColor = ui.muted;
+                break;
             case PROBING:
                 badgeText = I18n.t("Probing TCAM…");
                 badgeColor = ui.muted;
@@ -1069,6 +1099,15 @@ final class SettingsPage extends FrameLayout {
         }
         tcamBadge.setText("●  " + badgeText);
         tcamBadge.setTextColor(badgeColor);
+        if (tcamToggleBtn != null) {
+            boolean on = st.enabled;
+            tcamToggleBtn.setText((on ? "●  " : "○  ") + I18n.t(on ? "Enabled" : "Off"));
+            tcamToggleBtn.setTextColor(on ? ui.good : ui.muted);
+            tcamToggleBtn.setBackground(ui.box(
+                    on ? (ui.night ? 0x1F22C55E : 0x1A16A34A) : 0,
+                    on ? (ui.night ? 0x6622C55E : 0x6616A34A) : (ui.night ? 0x2E4CC9F0 : ui.panelEdge),
+                    14));
+        }
         tcamClearBtn.setVisibility(st.configured ? VISIBLE : GONE);
         if (tcamUserInput != null && !tcamUserInput.hasFocus() && tcamUserInput.getText().length() == 0 && !st.username.isEmpty()) {
             tcamUserInput.setText(st.username);
@@ -1309,7 +1348,10 @@ final class SettingsPage extends FrameLayout {
             TcamChannel.Status tst = TcamChannel.status();
             String tText;
             int tColor;
-            if (tst.state == TcamChannel.State.CONNECTED && tst.latest != null) {
+            if (!tst.enabled) {
+                tText = I18n.t("Off");
+                tColor = ui.muted;
+            } else if (tst.state == TcamChannel.State.CONNECTED && tst.latest != null) {
                 tText = tst.latest.cellCount() > 0
                         ? I18n.f("Active · %d cells", tst.latest.cellCount())
                         : I18n.f("Active · %d fields", tst.latest.fieldCount);

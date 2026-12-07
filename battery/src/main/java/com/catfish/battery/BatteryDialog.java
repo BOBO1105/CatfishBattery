@@ -176,6 +176,76 @@ final class BatteryDialog {
         return modal.dialog;
     }
 
+    /**
+     * Shown once after TCAM SSH connects successfully when pre-TCAM history exists: offers to clear inaccurate
+     * non-TCAM history while assuring the driver that TCAM and non-TCAM data stay strictly isolated either way.
+     */
+    static Dialog showTcamCleanupPrompt(Context context, Runnable onClear, Runnable onKeep) {
+        ChargingUi ui = new ChargingUi(context);
+        Modal modal = createModal(context, ui, DIALOG_WIDTH_DP, false);
+        LinearLayout card = modal.card;
+
+        LinearLayout head = ui.row();
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(iconBadge(context, ui, ICON_SHIELD), new LinearLayout.LayoutParams(ui.dp(64), ui.dp(64)));
+
+        LinearLayout titles = ui.column();
+        TextView title = ui.text(32, ui.text, 750);
+        ChargingUi.set(title, "TCAM connected · clear pre-TCAM history?");
+        titles.addView(title);
+        TextView sub = ui.oneLine(ui.text(21, ui.muted, 500));
+        sub.setPadding(0, ui.dp(6), 0, 0);
+        ChargingUi.set(sub, "TCAM and non-TCAM data are kept strictly separate");
+        titles.addView(sub);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.leftMargin = ui.dp(20);
+        head.addView(titles, titleLp);
+        card.addView(head, ChargingUi.fillWidth());
+
+        TextView desc = ui.text(23, ui.night ? 0xFFC7D9E8 : 0xFF334A60, 400);
+        desc.setLineSpacing(ui.dp(6), 1f);
+        ChargingUi.set(desc, "Historical records collected before TCAM was connected may rely on coarse estimates. Would you like to clear those pre-TCAM records?");
+        LinearLayout.LayoutParams descLp = ChargingUi.fillWidth();
+        descLp.topMargin = ui.dp(24);
+        card.addView(desc, descLp);
+
+        LinearLayout steps = innerPanel(ui);
+        LinearLayout.LayoutParams stepsLp = ChargingUi.fillWidth();
+        stepsLp.topMargin = ui.dp(20);
+        steps.addView(stepRow(ui, "1", I18n.t("Clearing removes pre-TCAM driving logs, charging history, totals, and estimated capacity calibration"), false));
+        steps.addView(stepRow(ui, "2", I18n.t("Your settings, charger prices, and TCAM credentials are always preserved"), true));
+        steps.addView(stepRow(ui, "3", I18n.t("Even if kept, pre-TCAM records are isolated and never mixed into TCAM calculations or charts"), true));
+        card.addView(steps, stepsLp);
+
+        LinearLayout actions = ui.row();
+        LinearLayout.LayoutParams actionsLp = ChargingUi.fillWidth();
+        actionsLp.topMargin = ui.dp(28);
+        actions.addView(ui.grow());
+
+        Button keep = ui.button("Keep history", 24, false);
+        keep.setMinWidth(ui.dp(190));
+        keep.setOnClickListener(v -> {
+            modal.dialog.dismiss();
+            if (onKeep != null) onKeep.run();
+        });
+        actions.addView(keep, ChargingUi.wrap());
+
+        Button clear = ui.button("Clear pre-TCAM data", 25, true);
+        clear.setMinWidth(ui.dp(240));
+        clear.setOnClickListener(v -> {
+            modal.dialog.dismiss();
+            if (onClear != null) onClear.run();
+        });
+        LinearLayout.LayoutParams clearLp = ChargingUi.wrap();
+        clearLp.leftMargin = ui.dp(16);
+        actions.addView(clear, clearLp);
+
+        modal.frame.addView(actions, actionsLp);
+        modal.dialog.setOnCancelListener(d -> { if (onKeep != null) onKeep.run(); });
+        modal.dialog.show();
+        return modal.dialog;
+    }
+
     private static final class Modal {
         final Dialog dialog;
         final LinearLayout card;

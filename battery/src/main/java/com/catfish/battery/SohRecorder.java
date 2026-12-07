@@ -33,7 +33,7 @@ import java.util.function.Supplier;
 final class SohRecorder {
     private static final String TAG = "CatfishSoh";
     static final int GEAR_PARK = 4;
-    static final String BECM = "becm", CANSPI = "canspi";
+    static final String BECM = "becm", CANSPI = "canspi", TCAM = "tcam";
     private static final long DAY_MS = 24L * 3600L * 1000L;
     private static final int BROKER_PORT = 1883;
     // nanomq listens on IPv4 127.0.0.1 only; Android's InetAddress.getLoopbackAddress() is ::1, which is refused.
@@ -310,19 +310,39 @@ final class SohRecorder {
         append(now, pct, CANSPI);
     }
 
+    /** Records a live TCAM SSH SOH reading (HvBattEgyCdn, 0.5 % steps) into soh.csv with its own isolated source tag. */
+    synchronized boolean recordTcam(long now, double pct, double km, double cellDiffMv) {
+        if (!(pct > 0 && pct <= 100)) return false;
+        Entry last = null;
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            if (TCAM.equals(entries.get(i).source)) { last = entries.get(i); break; }
+        }
+        if (!shouldRecord(last, now, pct)) return false;
+        state = "ok";
+        note("TCAM SOH " + pct + " %");
+        double validKm = Double.isFinite(km) && km >= 0 && km < 2_000_000 ? km : Double.NaN;
+        double validDiff = Double.isFinite(cellDiffMv) && cellDiffMv >= 0 && cellDiffMv < 1000 ? cellDiffMv : Double.NaN;
+        appendEntry(new Entry(now, pct, TCAM, validKm, validDiff));
+        return true;
+    }
+
     private void append(long now, double pct, String source) {
         Double read = odometer.get();
         double km = read != null && read >= 0 && read < 2_000_000 ? read : Double.NaN;
         Double spread = cellDiff.get();
         double diff = spread != null && spread >= 0 && spread < 1000 ? spread : Double.NaN;
-        entries.add(new Entry(now, pct, source, km, diff));
+        appendEntry(new Entry(now, pct, source, km, diff));
+    }
+
+    private void appendEntry(Entry entry) {
+        entries.add(entry);
         try {
             if (!file.exists()) {
                 File parent = file.getParentFile();
                 if (parent != null) parent.mkdirs();
                 Files.write(file.toPath(), (HEADER + "\n").getBytes(StandardCharsets.UTF_8));
             }
-            Files.write(file.toPath(), (row(entries.get(entries.size() - 1)) + "\n").getBytes(StandardCharsets.UTF_8),
+            Files.write(file.toPath(), (row(entry) + "\n").getBytes(StandardCharsets.UTF_8),
                     StandardOpenOption.APPEND);
         } catch (IOException e) {
             Log.w(TAG, "SOH history not saved", e);
@@ -379,7 +399,8 @@ final class SohRecorder {
                 String[] parts = line.split(",", -1);
                 if (parts.length < 2 || parts.length > 5) continue;
                 try {
-                    String source = parts.length >= 3 && BECM.equals(parts[2].trim()) ? BECM : CANSPI;
+                    String rawSource = parts.length >= 3 ? parts[2].trim() : "";
+                    String source = BECM.equals(rawSource) ? BECM : TCAM.equals(rawSource) ? TCAM : CANSPI;
                     entries.add(new Entry(Long.parseLong(parts[0].trim()), Double.parseDouble(parts[1].trim()), source,
                             optional(parts, 3), optional(parts, 4)));
                 } catch (NumberFormatException skip) { } // header or a damaged line

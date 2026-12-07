@@ -232,10 +232,43 @@ final class VehicleProfile {
 
     // Keep the original keys for existing installations. An 08 may already have run the older
     // app as a generic vehicle; its old E245-derived SOC window is not evidence about this pack.
-    private static String packKey(String key) {
+    // When TCAM SSH is active, keep TCAM learned values under a separate "tcam." prefix so TCAM and non-TCAM never mix.
+    private static String basePackKey(String key) {
         if (uses800vPackSignals()) return "e371." + key;
         if (usesE245Protocols()) return key;
         return (usesLynk08Signals() ? "lynk08." : usesE22hCapiSignals() ? "e22h." : "unmatched.") + key;
+    }
+
+    private static String packKey(String key) {
+        String base = basePackKey(key);
+        return TcamChannel.isActive() ? "tcam." + base : base;
+    }
+
+    /** Reloads per-pack learned state when switching between TCAM and non-TCAM modes so they never mix. */
+    static synchronized void reloadPackForCurrentMode() {
+        restorePack();
+    }
+
+    /** Clears non-TCAM learned pack estimates (usableWh, socWindow, ratedRangePoints) after user confirms cleanup. */
+    static synchronized boolean hasNonTcamLearnedPrefs() {
+        android.content.SharedPreferences p = store;
+        if (p == null) return false;
+        return p.contains(basePackKey(KEY_USABLE))
+                || p.contains(basePackKey(KEY_SOC_WINDOW))
+                || p.contains(basePackKey(KEY_RATED_POINTS));
+    }
+
+    static synchronized void clearNonTcamLearnedPrefs() {
+        android.content.SharedPreferences p = store;
+        if (p != null) {
+            p.edit()
+                    .remove(basePackKey(KEY_USABLE))
+                    .remove(basePackKey(KEY_SOC_WINDOW))
+                    .remove(basePackKey(KEY_RATED_POINTS))
+                    .remove(basePackKey(KEY_CHEMISTRY))
+                    .apply();
+        }
+        if (!TcamChannel.isActive()) restorePack();
     }
 
     private static void restorePack() {
@@ -256,7 +289,7 @@ final class VehicleProfile {
         nmc = usesE245Protocols() && p.getBoolean(packKey(KEY_CHEMISTRY), false);
         usableWh = p.getInt(packKey(KEY_USABLE), 0);
         String[] w = p.getString(packKey(KEY_SOC_WINDOW), "").split(",");
-        if (usesE245Protocols() && w.length == 2) try {
+        if ((usesE245Protocols() || TcamChannel.isActive()) && w.length == 2) try {
             double min = Double.parseDouble(w[0]), max = Double.parseDouble(w[1]);
             if (min >= 0 && min < max && max <= 100) { socMin = min; socMax = max; }
         } catch (NumberFormatException ignored) { }
@@ -361,7 +394,7 @@ final class VehicleProfile {
      * (the other one off by 1 %, a reading taken mid-change). Saved so it is known while the CAN frame is not forwarded.
      */
     static synchronized void observeSocWindow(double min, double max) {
-        if (!usesE245Protocols() || !(min >= 0 && min < max && max <= 100)) return;
+        if ((!usesE245Protocols() && !TcamChannel.isActive()) || !(min >= 0 && min < max && max <= 100)) return;
         boolean changed = Math.abs(min - socMin) > 0.01 || Math.abs(max - socMax) > 0.01 || Double.isNaN(socMin);
         socMin = min; socMax = max;
         android.content.SharedPreferences p = store;
@@ -539,11 +572,11 @@ final class VehicleProfile {
     /** The Cells view (cell voltages and sensor temperatures) has something to show on this car. */
     static boolean showsCellsView() {
         TcamSnapshot tcam = TcamChannel.latestFresh();
-        return !bmsDetailNotReported() || (tcam != null && (tcam.cellCount() > 0 || tcam.tempSensorCount() > 0));
+        return !bmsDetailNotReported() || (TcamChannel.isActive() && tcam != null && (tcam.cellCount() > 0 || tcam.tempSensorCount() > 0));
     }
 
     /** The Health page (SOH and the BMS's usable energy over time) has something to show on this car. */
-    static boolean showsHealthPage() { return !bmsDetailNotReported(); }
+    static boolean showsHealthPage() { return !bmsDetailNotReported() || TcamChannel.isActive(); }
 
     /** The car has no 12 V battery sensor SOC (DX11 and E22H report the 12 V system voltage only). */
     static boolean lvSocNotReported() {

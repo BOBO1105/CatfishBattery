@@ -245,6 +245,18 @@ final class PackEnergy {
 
     static boolean shouldRecord(Entry last, long now) { return last == null || now - last.ts >= MIN_GAP_MS; }
 
+    /** Records a live TCAM BMS usable window (HvBattEgyAvlDcha1 + Chrg1) into usable.csv on the isolated TCAM history. */
+    synchronized boolean recordTcam(long now, double usableWh, double socPct, double tempC) {
+        if (!Double.isFinite(usableWh) || usableWh < 5000 || usableWh > 300_000) return false;
+        VehicleProfile.observeUsableEnergy(usableWh);
+        Entry last = entries.isEmpty() ? null : entries.get(entries.size() - 1);
+        if (!shouldRecord(last, now)) return false;
+        double s = Double.isFinite(socPct) && socPct >= 0 && socPct <= 100 ? socPct : Double.NaN;
+        double t = Double.isFinite(tempC) && tempC > -40 && tempC < 80 ? tempC : Double.NaN;
+        append(new Entry(now, usableWh, s, t));
+        return true;
+    }
+
     private void append(Entry e) {
         entries.add(e);
         try {
