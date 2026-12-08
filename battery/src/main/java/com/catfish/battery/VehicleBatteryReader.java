@@ -288,7 +288,7 @@ public final class VehicleBatteryReader {
             Double cellMin = readScalar(floats, integers, CELL_MIN_V, 2d, 5d);
             if (cellMax == null) cellMax = readApvpScalar(ApvpBatteryStream.CELL_U_MAX, 2d, 5d);
             if (cellMin == null) cellMin = readApvpScalar(ApvpBatteryStream.CELL_U_MIN, 2d, 5d);
-            if (cellMax != null && cellMin != null && (cellMax < cellMin || cellMax - cellMin > 1d)) {
+            if (cellMax != null && cellMin != null && (cellMax < cellMin || cellMax - cellMin > CellChemistry.MAX_SCALAR_SPREAD_V)) {
                 cellMax = null;
                 cellMin = null;
             }
@@ -376,6 +376,11 @@ public final class VehicleBatteryReader {
                 if (battTherm == null && !VehicleProfile.thermalPowerNotReported() && Double.isFinite(tcam.battThermW)) battTherm = tcam.battThermW;
                 if (hvCapAh == null && Double.isFinite(tcam.hvBattCapAh)) hvCapAh = tcam.hvBattCapAh;
                 if (leftWh == null && Double.isFinite(tcam.energyLeftWh)) { leftWh = tcam.energyLeftWh; leftFrom = "bms"; }
+            }
+            if (!snapCells.isEmpty()) {
+                int expected = VehicleProfile.seenCells() > 0 ? VehicleProfile.seenCells()
+                        : (tcamConnected && tcam.cellCount() > 0 ? tcam.cellCount() : VehicleProfile.cellCount());
+                if (expected > 0) VehicleProfile.observeCellSamples(snapCells, expected);
             }
             int reportedRangeStatus = dx11 == null && !VehicleProfile.prefersElectricEnduranceRange() ? rangeStatus : range == null ? -1 : 0;
             Snapshot result = new Snapshot(true, soc, source, range, reportedRangeStatus, rangeSource, leftWh, leftFrom,

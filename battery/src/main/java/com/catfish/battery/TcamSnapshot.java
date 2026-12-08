@@ -150,6 +150,11 @@ final class TcamSnapshot {
 
     double cellDiffMv() {
         if (cellVoltagesMv == null || cellVoltagesMv.length < 2) return Double.NaN;
+        CellChemistry chem = CellChemistry.analyze(cellVoltagesMv, VehicleProfile.mixedNmcMask(cellVoltagesMv.length));
+        if (chem.mixed) {
+            Integer eff = chem.effectiveSpreadMv();
+            return eff == null ? Double.NaN : eff.doubleValue();
+        }
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
         for (int mv : cellVoltagesMv) {
             if (mv < min) min = mv;

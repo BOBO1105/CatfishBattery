@@ -898,6 +898,16 @@ final class I18nStrings {
             "Connecting…", "连接中…",
             "Retrying…", "重连中…",
             "Cabin", "座舱",
-            "Vehicle sensor", "车辆传感器");
+            "Vehicle sensor", "车辆传感器",
+
+            // ---- Mixed-chemistry (AB) battery packs ----
+            "LFP", "铁锂",
+            "NCM", "三元",
+            "Mixed", "混搭",
+            "Raw · BMS", "总极差 · BMS",
+            "Cell chemistry", "电芯体系",
+            "Re-detect", "重新识别",
+            "Mixed pack (%d LFP + %d NCM). Reset to re-detect from cell voltages.",
+            "混合电池（%d 铁锂 + %d 三元）。重置后将根据单体电压重新识别。");
     }
 }

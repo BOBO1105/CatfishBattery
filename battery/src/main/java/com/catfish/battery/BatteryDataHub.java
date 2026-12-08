@@ -148,7 +148,8 @@ final class BatteryDataHub {
         soh.setCellDiff(() -> {
             VehicleBatteryReader.Snapshot s = cellsFrom.read();
             Long max = BatteryLogger.cellMv(s.cells, s.cellMaxV, true), min = BatteryLogger.cellMv(s.cells, s.cellMinV, false);
-            return max == null || min == null ? Double.NaN : (double) (max - min);
+            Long diff = BatteryLogger.cellDiffMv(s.cells, max, min);
+            return diff == null ? Double.NaN : diff.doubleValue();
         });
         if (VehicleProfile.usesE245Protocols()) soh.start();
         // the BMS's energy left and usable window from EVCC (when enabled) or CAN (canspi, subscribe-only)
@@ -338,6 +339,7 @@ final class BatteryDataHub {
             if (!doipEnabled) return;
             doipProtocolMismatch = false;
             latestDoip = snap;
+            observeDoipChemistry(snap);
             if (file != null) snap.save(file);
         }, false);
     }
@@ -351,8 +353,17 @@ final class BatteryDataHub {
             if (!doipEnabled) return;
             doipProtocolMismatch = false;
             latestDoip = snap;
+            observeDoipChemistry(snap);
             if (file != null) snap.save(file);
         }, true);
+    }
+
+    private static void observeDoipChemistry(DoipSnapshot snap) {
+        if (snap == null || snap.cellVoltagesMv == null || snap.cellVoltagesMv.length < CellChemistry.MIN_TOTAL_CELLS) return;
+        int seen = VehicleProfile.seenCells();
+        if (seen <= 0 || snap.cellVoltagesMv.length == seen) {
+            VehicleProfile.observeCellVoltages(snap.cellVoltagesMv);
+        }
     }
 
     static DoipSnapshot latestDoip() {

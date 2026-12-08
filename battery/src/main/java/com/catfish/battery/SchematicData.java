@@ -6,10 +6,12 @@ import org.json.JSONObject;
 
 /** Snapshot of the source readings used by the schematic. */
 final class SchematicData {
-    final double[] cells, temperatures, shares;
+    final double[] cells, cellDeviations, temperatures, shares;
+    final boolean[] cellNmc;
     final String[] loadPower, sensorReadings;
     final SchematicReadings.Band[] cellBands, sensorBands;
     final SchematicReadings.Cells extremes;
+    final CellChemistry cellChemistry;
     final boolean hvOn, dcOn, plugged, dcPlug, charging, streamLive;
     final String soc, soh, packPower, range, packVA, loadsTitle, dcState, dcHigh, dcLow, dcInPower, dcOutPower, dcEfficiency,
             dcInVA, dcOutVA, lvVoltNote,
@@ -68,9 +70,14 @@ final class SchematicData {
         // the twelve anchors carry the places of the 12-sensor packs (EX5, Galaxy E5); another pack shows S1..S12 only
         namedSensors = VehicleProfile.hasEx5PackDrawing() && sensors == CellsModel.SENSORS;
         extremes = SchematicReadings.Cells.of(cells);
+        cellChemistry = CellChemistry.analyze(cells, VehicleProfile.mixedNmcMask(cellCount));
         cellBands = new SchematicReadings.Band[cells.length];
+        cellNmc = new boolean[cells.length];
+        cellDeviations = new double[cells.length];
         for (int i = 0; i < cells.length; i++) {
-            cellBands[i] = SchematicReadings.cellBand(cells[i],extremes.median());
+            cellNmc[i] = cellChemistry.isNmc(i + 1);
+            cellDeviations[i] = cellChemistry.deviation(i + 1, cells[i]);
+            cellBands[i] = SchematicReadings.cellBand(i + 1, cells[i], cellChemistry);
         }
         sensorReadings = new String[temperatures.length];
         sensorBands = new SchematicReadings.Band[temperatures.length];

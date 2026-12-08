@@ -1,7 +1,6 @@
 package com.catfish.battery;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,21 +28,28 @@ final class CellsModel {
     static final class Tile {
         final String label, text, mark;
         final int band;
-        /** Cell number 1-118, 0 for a sensor tile; mV from the pack median, NaN when unknown (drives the lift). */
+        /** Cell number 1-118, 0 for a sensor tile; mV from the cell's chemistry median, NaN when unknown (drives the lift). */
         final int cell;
         final double deviation;
+        /** True for NCM/ternary cells in a mixed-chemistry (AB) pack; false for single-chemistry packs and sensors. */
+        final boolean nmc;
 
         Tile(String label, String text, int band, String mark) {
-            this(label, text, band, mark, 0, Double.NaN);
+            this(label, text, band, mark, 0, Double.NaN, false);
         }
 
         Tile(String label, String text, int band, String mark, int cell, double deviation) {
+            this(label, text, band, mark, cell, deviation, false);
+        }
+
+        Tile(String label, String text, int band, String mark, int cell, double deviation, boolean nmc) {
             this.label = label;
             this.text = text;
             this.band = band;
             this.mark = mark;
             this.cell = cell;
             this.deviation = deviation;
+            this.nmc = nmc;
         }
     }
 
@@ -60,10 +66,15 @@ final class CellsModel {
 
     final List<Module> modules;
     final List<Tile> sensors;
+    final boolean mixed;
+    final int lfpCount, nmcCount;
 
-    private CellsModel(List<Module> modules, List<Tile> sensors) {
+    private CellsModel(List<Module> modules, List<Tile> sensors, boolean mixed, int lfpCount, int nmcCount) {
         this.modules = modules;
         this.sensors = sensors;
+        this.mixed = mixed;
+        this.lfpCount = lfpCount;
+        this.nmcCount = nmcCount;
     }
 
     static CellsModel from(JSONObject data) {
@@ -78,32 +89,65 @@ final class CellsModel {
             if (Math.abs(d - Math.rint(d)) > 0.005) fractionalTemps = true;
             temps.put(e.getKey(), (int) Math.round(d));
         }
-        List<Integer> sorted = new ArrayList<>(cells.values());
-        Collections.sort(sorted);
-        int n = sorted.size();
-        double median = n == 0 ? 0 : (sorted.get((n - 1) / 2) + sorted.get(n / 2)) / 2.0;
-        Marks cellMarks = new Marks(cells);
+        CellChemistry chem = CellChemistry.analyze(cells, cellCount, VehicleProfile.mixedNmcMask(cellCount));
+        Marks cellMarks = null, lfpMarks = null, nmcMarks = null;
+        if (chem.mixed) {
+            Map<Integer, Integer> lfpVals = new LinkedHashMap<>(), nmcVals = new LinkedHashMap<>();
+            for (Map.Entry<Integer, Integer> e : cells.entrySet()) {
+                if (chem.isNmc(e.getKey())) nmcVals.put(e.getKey(), e.getValue());
+                else lfpVals.put(e.getKey(), e.getValue());
+            }
+            lfpMarks = new Marks(lfpVals);
+            nmcMarks = new Marks(nmcVals);
+        } else {
+            cellMarks = new Marks(cells);
+        }
         List<Module> modules = new ArrayList<>();
         int[][] ranges = moduleRanges(cellCount);
         for (int m = 0; m < MODULE_NAMES.length; m++) {
             int first = ranges[m][0], count = ranges[m][1];
             if (count == 0) continue;
+            int last = first + count - 1;
             List<Tile> tiles = new ArrayList<>();
             int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE, seen = 0;
-            long sum = 0;
-            for (int c = first; c < first + count; c++) {
+            int lMin = Integer.MAX_VALUE, lMax = Integer.MIN_VALUE, lSeen = 0;
+            int nMin = Integer.MAX_VALUE, nMax = Integer.MIN_VALUE, nSeen = 0;
+            long sum = 0, lSum = 0, nSum = 0;
+            for (int c = first; c <= last; c++) {
                 Integer v = cells.get(c);
+                boolean isNmc = chem.isNmc(c);
                 if (v != null) {
                     seen++;
                     sum += v;
                     min = Math.min(min, v);
                     max = Math.max(max, v);
+                    if (chem.mixed) {
+                        if (isNmc) { nSeen++; nSum += v; nMin = Math.min(nMin, v); nMax = Math.max(nMax, v); }
+                        else { lSeen++; lSum += v; lMin = Math.min(lMin, v); lMax = Math.max(lMax, v); }
+                    }
                 }
+                String mark = chem.mixed ? (isNmc ? nmcMarks.of(v) : lfpMarks.of(v)) : cellMarks.of(v);
                 tiles.add(new Tile(String.valueOf(c), v == null ? UiFormat.MISSING : String.valueOf(v),
-                        v == null ? WAIT : cellBand(v, median), cellMarks.of(v), c, v == null ? Double.NaN : v - median));
+                        v == null ? WAIT : cellBand(c, v, chem), mark, c,
+                        v == null ? Double.NaN : chem.deviation(c, v), isNmc));
             }
-            String head = I18n.t("cells") + " " + first + "\u2013" + (first + count - 1)
-                    + (seen == 0 ? "" : " \u00b7 " + min + "\u2013" + max + " mV \u00b7 " + I18n.t("avg") + " " + Math.round((double) sum / seen));
+            String head;
+            if (!chem.mixed) {
+                head = I18n.t("cells") + " " + first + "\u2013" + last
+                        + (seen == 0 ? "" : " \u00b7 " + min + "\u2013" + max + " mV \u00b7 " + I18n.t("avg") + " " + Math.round((double) sum / seen));
+            } else if (lSeen > 0 && nSeen > 0) {
+                head = first + "\u2013" + last
+                        + " \u00b7 " + I18n.t("LFP") + " " + lMin + "\u2013" + lMax
+                        + " \u00b7 " + I18n.t("NCM") + " " + nMin + "\u2013" + nMax + " mV";
+            } else if (lSeen > 0) {
+                head = I18n.t("cells") + " " + first + "\u2013" + last + " \u00b7 " + I18n.t("LFP") + " "
+                        + lMin + "\u2013" + lMax + " mV \u00b7 " + I18n.t("avg") + " " + Math.round((double) lSum / lSeen);
+            } else if (nSeen > 0) {
+                head = I18n.t("cells") + " " + first + "\u2013" + last + " \u00b7 " + I18n.t("NCM") + " "
+                        + nMin + "\u2013" + nMax + " mV \u00b7 " + I18n.t("avg") + " " + Math.round((double) nSum / nSeen);
+            } else {
+                head = I18n.t("cells") + " " + first + "\u2013" + last;
+            }
             modules.add(new Module(MODULE_NAMES[m], head, tiles));
         }
         DoubleMarks tempMarks = new DoubleMarks(exactTemps);
@@ -117,7 +161,7 @@ final class CellsModel {
             sensors.add(new Tile("S" + s + name, text,
                     dv == null ? WAIT : tempBand((int) Math.round(dv)), tempMarks.of(dv)));
         }
-        return new CellsModel(modules, sensors);
+        return new CellsModel(modules, sensors, chem.mixed, chem.maskLfpCount(), chem.maskNmcCount());
     }
 
     /** Out of the LFP cell bounds (below 2.8 V or above 3.65 V), as CELL_BAD in the WebView. */
@@ -129,6 +173,12 @@ final class CellsModel {
     static int cellBand(int mv, double median) {
         double d = Math.abs(mv - median);
         return cellBad(mv) || d > 8 ? DANGER : d > 2 ? WARN : GOOD;
+    }
+
+    /** Chemistry-aware traffic light: compares against the cell's own chemistry median and safety bounds. */
+    static int cellBand(int cell, int mv, CellChemistry chem) {
+        double d = Math.abs(chem.deviation(cell, mv));
+        return chem.outOfBounds(cell, mv, VehicleProfile.hasLfpReference()) || d > 8 ? DANGER : d > 2 ? WARN : GOOD;
     }
 
     /** Sensor bands: warn from 35 °C, danger above 42 °C. */

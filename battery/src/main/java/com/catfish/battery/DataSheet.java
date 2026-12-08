@@ -161,12 +161,31 @@ final class DataSheet {
                 "车辆可以使用的 BMS SOC 范围；表显 SOC 使用该车已确认的信号");
 
         group("Battery pack", "电池包");
+        int packCellCount = SchematicData.cellCount(d);
+        CellChemistry chem = CellChemistry.analyze(CellsModel.cellSamples(d, packCellCount), packCellCount,
+                VehicleProfile.mixedNmcMask(packCellCount));
         row("Cells in series", "串数", n(v, "seenCells") > 0 ? f(n(v, "seenCells"), 0, "") : "", source("seenCells", "PA_HvBattCellUIInfo_Res frame 0"), "Reported by the BMS", "BMS 上报");
+        if (chem.mixed || VehicleProfile.isMixedPack()) {
+            int lfpN = chem.mixed ? chem.maskLfpCount() : VehicleProfile.mixedLfpCount();
+            int nmcN = chem.mixed ? chem.maskNmcCount() : VehicleProfile.mixedNmcCount();
+            boolean[] mask = chem.mixed ? chem.copyMask() : VehicleProfile.mixedNmcMask(VehicleProfile.mixedCellCount());
+            int maskTotal = chem.mixed ? chem.cellCount : VehicleProfile.mixedCellCount();
+            String nmcIds = CellChemistry.formatCellList(mask, maskTotal);
+            row("Battery chemistry", "电池体系",
+                    t("Mixed (" + lfpN + " LFP + " + nmcN + " NCM)", "混合（" + lfpN + " 铁锂 + " + nmcN + " 三元）"), "",
+                    nmcIds.isEmpty() ? "Detected from bimodal cell voltages" : "Detected from cell voltages · NCM cells: " + nmcIds,
+                    nmcIds.isEmpty() ? "由单体双峰电压自动识别" : "由单体电压自动识别 · 三元串号：" + nmcIds);
+        }
         row("Capacity", "容量", f(n(v, "ah"), 1, " Ah"), source("hvBattCap", "HvBattCap"), "Reported by the BMS (rated, not aged)", "BMS 上报的额定容量，不含衰减");
         if (VehicleProfile.reportsPackCapacity()) {
             row("Reported pack capacity", "车机报告容量", f(n(v, "reportedKwh"), 2, " kWh"), source("nominalWh", ""),
                     "Capacity reported by the head unit, converted from Wh (may vary with pack voltage)",
                     "车机上报的容量，由 Wh 换算（可能随电池包电压浮动）");
+        } else if (VehicleProfile.isMixedPack()) {
+            int lfpN = VehicleProfile.mixedLfpCount(), nmcN = VehicleProfile.mixedNmcCount();
+            row("Nominal energy", "标称电量", f(nominalKwh, 2, " kWh"), "",
+                    "(" + lfpN + " LFP × 3.2 V + " + nmcN + " NCM × 3.65 V) × capacity",
+                    "（" + lfpN + " 串铁锂 × 3.2 V + " + nmcN + " 串三元 × 3.65 V）× 容量");
         } else {
             boolean nmc = VehicleProfile.nmcPack();
             row("Nominal energy", "标称电量", f(nominalKwh, 2, " kWh"), "",
@@ -185,7 +204,37 @@ final class DataSheet {
         double hi = n(d, "cellMaxV"), lo = n(d, "cellMinV");
         row("Highest cell", "最高单体", f(hi * 1000, 0, " mV"), source("cellMaxV", "CellUMax"), "BMS's own maximum", "BMS 上报的最高单体电压");
         row("Lowest cell", "最低单体", f(lo * 1000, 0, " mV"), source("cellMinV", "CellUMin"), "BMS's own minimum", "BMS 上报的最低单体电压");
-        row("Cell spread", "单体压差", f((hi - lo) * 1000, 0, " mV"), "", "Highest − lowest", "最高 − 最低");
+        if (chem.mixed && chem.all.count > 0) {
+            Integer eff = chem.effectiveSpreadMv(), lSp = chem.lfp.spreadOrNull(), nSp = chem.nmc.spreadOrNull();
+            row("Cell spread", "单体压差", eff == null ? "" : f(eff, 0, " mV"), "",
+                    lSp != null && nSp != null ? "Same-chemistry max spread (LFP " + lSp + " · NCM " + nSp + " mV)" : "Same-chemistry max spread",
+                    lSp != null && nSp != null ? "同体系最大压差（铁锂 " + lSp + " · 三元 " + nSp + " mV）" : "同体系最大压差");
+            double rawDiff = Double.isFinite(hi) && Double.isFinite(lo) ? (hi - lo) * 1000
+                    : (chem.rawSpreadMv() == null ? Double.NaN : chem.rawSpreadMv());
+            row("Raw pack spread", "全包原始极差", f(rawDiff, 0, " mV"), "",
+                    "Highest − lowest across both chemistries (not imbalance)",
+                    "跨化学体系总极差（最高 − 最低，不代表电芯失衡）");
+            if (chem.lfp.count > 0) {
+                row("LFP cells", "磷酸铁锂单体",
+                        chem.lfp.min + "–" + chem.lfp.max + " mV" + (lSp != null ? " (Δ " + lSp + ")" : ""),
+                        source("cells", "PA_HvBattCellUIInfo_Res"),
+                        chem.lfp.count + " cells · median " + Math.round(chem.lfp.median) + " mV",
+                        chem.lfp.count + " 串 · 中位数 " + Math.round(chem.lfp.median) + " mV");
+            }
+            if (chem.nmc.count > 0) {
+                row("NCM cells", "三元锂单体",
+                        chem.nmc.min + "–" + chem.nmc.max + " mV" + (nSp != null ? " (Δ " + nSp + ")" : ""),
+                        source("cells", "PA_HvBattCellUIInfo_Res"),
+                        chem.nmc.count + " cells · median " + Math.round(chem.nmc.median) + " mV",
+                        chem.nmc.count + " 串 · 中位数 " + Math.round(chem.nmc.median) + " mV");
+            }
+        } else if (VehicleProfile.isMixedPack()) {
+            row("Raw pack spread", "全包原始极差", f((hi - lo) * 1000, 0, " mV"), "",
+                    "Cross-chemistry raw spread (waiting for per-cell data)",
+                    "跨化学体系总极差（等待单体电压数据，不代表电芯失衡）");
+        } else {
+            row("Cell spread", "单体压差", f((hi - lo) * 1000, 0, " mV"), "", "Highest − lowest", "最高 − 最低");
+        }
         if (VehicleProfile.bmsDetailNotReported() && !Double.isFinite(n(d, "battTempMaxC")) && !Double.isFinite(n(d, "battTempMinC"))) {
             row("Pack temp avg", "电池包均温", f(n(d, "battTempAvgC"), 1, " °C"),
                     source("battTempAvgC", ""), "Reported by the vehicle", "车辆上报");

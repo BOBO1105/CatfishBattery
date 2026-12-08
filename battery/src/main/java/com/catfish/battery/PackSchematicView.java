@@ -738,15 +738,14 @@ final class PackSchematicView extends View {
 
     /** New lift and colour targets from the current readings; the ripple starts at the most deviating cell. */
     private void retargetCells() {
-        double median = data.extremes.median();
         int hot = 0;
         double worst = -1;
         for (int i = 0; i < lifts.length; i++) {
-            if (i >= data.cellBands.length) { lifts[i] = 0; liftColors[i] = cellColor(SchematicReadings.Band.WAIT); dangers[i] = false; continue; }
+            if (i >= data.cellBands.length) { lifts[i] = 0; liftColors[i] = cellColor(SchematicReadings.Band.WAIT, false); dangers[i] = false; continue; }
             SchematicReadings.Band band = data.cellBands[i];
-            double deviation = data.cells[i] - median;
+            double deviation = data.cellDeviations[i];
             lifts[i] = CellMotion.lift(band,deviation);
-            liftColors[i] = cellColor(band);
+            liftColors[i] = cellColor(band, data.cellNmc[i]);
             dangers[i] = band == SchematicReadings.Band.DANGER;
             if (Double.isFinite(deviation) && Math.abs(deviation) > worst) { worst = Math.abs(deviation); hot = i; }
         }
@@ -1461,7 +1460,10 @@ final class PackSchematicView extends View {
         label(canvas,tip,x+10,y+18,13,palette.text,NORMAL,Paint.Align.LEFT);
     }
 
-    private int cellColor(SchematicReadings.Band band) {
+    private int cellColor(SchematicReadings.Band band, boolean nmc) {
+        if (band == SchematicReadings.Band.GOOD && nmc) {
+            return tone(0xff42b8e8, 0xff3b82f6); // calm sky/blue accent for healthy NCM cells in mixed packs
+        }
         return switch (band) {
             case GOOD -> tone(0xff35d47c,0xff34cf96); // neon jade at night, glass mint by day
             case WARN -> tone(0xffeb9a04,0xfff5b73c);
@@ -1725,7 +1727,8 @@ final class PackSchematicView extends View {
 
 
         String text(SchematicData data) {
-            return cell != 0 ? SchematicReadings.cellTip(cell,data.cells[cell-1])
+            return cell != 0 ? SchematicReadings.cellTip(cell, data.cells[cell - 1],
+                    data.cellChemistry.mixed, cell - 1 < data.cellNmc.length && data.cellNmc[cell - 1])
                     : SchematicReadings.sensorTip(sensor.number(),data.namedSensors ? I18n.t(sensor.name()) : "S" + sensor.number(),data.temperatures[sensor.number()-1]);
         }
     }

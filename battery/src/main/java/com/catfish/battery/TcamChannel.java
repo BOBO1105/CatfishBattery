@@ -517,8 +517,9 @@ final class TcamChannel {
                 boolean liveSoh = Double.isFinite(parsed.sohPct);
                 boolean liveEnergy = Double.isFinite(parsed.energyLeftWh) && Double.isFinite(parsed.energyRoomWh);
                 if (liveSoh) saveCachedSoh(appContext, parsed.sohPct, now);
-                if (liveSoh || liveEnergy) BatteryDataHub.onTcamTelemetry(merged, true);
+                if (merged.cellVoltagesMv != null) VehicleProfile.observeCellVoltages(merged.cellVoltagesMv);
                 if (Double.isFinite(merged.cellMaxV())) VehicleProfile.observeCellMax(merged.cellMaxV());
+                if (liveSoh || liveEnergy) BatteryDataHub.onTcamTelemetry(merged, true);
                 maybeStartCatch15s(s, merged, now);
                 notifyListeners();
             } else {
@@ -639,6 +640,7 @@ final class TcamChannel {
                         latest = updated;
                     }
                     if (Double.isFinite(caught.sohPct)) saveCachedSoh(appContext, caught.sohPct, ts);
+                    if (caught.cellVoltagesMv != null) VehicleProfile.observeCellVoltages(caught.cellVoltagesMv);
                     if (Double.isFinite(caught.cellMaxV())) VehicleProfile.observeCellMax(caught.cellMaxV());
                     BatteryDataHub.onTcamTelemetry(updated, true);
                     notifyListeners();

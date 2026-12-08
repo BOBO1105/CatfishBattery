@@ -27,7 +27,8 @@ final class CellsView extends View {
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint label = new TextPaint(Paint.ANTI_ALIAS_FLAG), value = new TextPaint(Paint.ANTI_ALIAS_FLAG),
             mark = new TextPaint(Paint.ANTI_ALIAS_FLAG), head = new TextPaint(Paint.ANTI_ALIAS_FLAG),
-            small = new TextPaint(Paint.ANTI_ALIAS_FLAG), front = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            small = new TextPaint(Paint.ANTI_ALIAS_FLAG), front = new TextPaint(Paint.ANTI_ALIAS_FLAG),
+            chip = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final DashPathEffect dash;
     private final RectF r = new RectF(), r2 = new RectF(), tileBox = new RectF(), inset = new RectF();
     private CellsModel model;
@@ -51,6 +52,7 @@ final class CellsView extends View {
         front.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         front.setTextAlign(Paint.Align.CENTER);
         front.setLetterSpacing(0.14f);
+        chip.setTypeface(StatusStyle.weight(600));
         setContentDescription(I18n.t("Cell voltages in four modules and the temperature sensors"));
     }
 
@@ -163,7 +165,7 @@ final class CellsView extends View {
         small.setTextSize(s.px(19));
         small.setColor(s.muted2);
         float hx = x + padX + head.measureText(m.name) + s.px(18);
-        c.drawText(TextUtils.ellipsize(m.head, small, x + w - padX - hx, TextUtils.TruncateAt.END).toString(), hx, base, small);
+        c.drawText(TextUtils.ellipsize(m.head, small, Math.max(0f, x + w - padX - hx), TextUtils.TruncateAt.END).toString(), hx, base, small);
         float gy = base + s.px(8) + s.px(10), gw = w - 2 * padX, gh = y + h - padY - gy;
         int[] mg = moduleGrid(m.tiles.size());
         int rows = mg[0], cols = mg[1];
@@ -221,13 +223,18 @@ final class CellsView extends View {
 
     private void tile(Canvas c, CellsModel.Tile t, RectF box, boolean sensor) {
         int band = t.band;
+        boolean nmc = !sensor && t.nmc;
         int bg = sensor ? s.bgDeep : s.surface;
-        int border = band == CellsModel.WARN ? s.warn : band == CellsModel.DANGER ? s.danger : s.line;
+        int border = band == CellsModel.WARN ? s.warn : band == CellsModel.DANGER ? s.danger
+                : nmc ? StatusStyle.alpha(s.accent, band == CellsModel.WAIT ? 0.35f : (s.night ? 0.55f : 0.45f)) : s.line;
         RectF b = tileBox;
         b.set(box);
         if (band == CellsModel.DANGER) {
             box(c, b, s.px(12), bg, 0, 0, false);
             box(c, b, s.px(12), StatusStyle.alpha(s.danger, 0.14f), s.danger, 2, false);
+        } else if (nmc && band == CellsModel.GOOD) {
+            box(c, b, s.px(12), bg, 0, 0, false);
+            box(c, b, s.px(12), StatusStyle.alpha(s.accent, s.night ? 0.14f : 0.08f), border, 1.2f, false);
         } else {
             box(c, b, s.px(12), bg, border, 1, band == CellsModel.WAIT);
         }
@@ -244,14 +251,36 @@ final class CellsView extends View {
         value.setColor(sensor ? valueColor(band) : motion.color(t.cell - 1)); // cells blend toward the new band colour
         float block = labelSize + s.px(4) + valueSize;
         float top = b.centerY() - block / 2;
-        c.drawText(TextUtils.ellipsize(t.label, label, inner, TextUtils.TruncateAt.END).toString(),
-                b.left + padX, top + labelSize * 0.8f, label);
-        c.drawText(TextUtils.ellipsize(t.text, value, inner, TextUtils.TruncateAt.END).toString(),
-                b.left + padX, top + labelSize + s.px(4) + valueSize * 0.8f, value);
+        float markW = 0f;
         if (!t.mark.isEmpty()) {
             mark.setTextSize(Math.min(s.px(17), b.height() * 0.24f));
             mark.setColor(s.text);
-            c.drawText(t.mark, b.right - padX, b.top + s.px(8) + mark.getTextSize() * 0.8f, mark);
+            markW = mark.measureText(t.mark) + s.px(3);
+        }
+        float labelAvail = Math.max(0f, inner - markW);
+        String drawnLabel = TextUtils.ellipsize(t.label, label, labelAvail, TextUtils.TruncateAt.END).toString();
+        float labelBase = top + labelSize * 0.8f;
+        c.drawText(drawnLabel, b.left + padX, labelBase, label);
+        if (nmc && inner > 0) {
+            float labelW = label.measureText(drawnLabel);
+            float tagGap = Math.max(s.px(3), labelSize * 0.24f);
+            float tagAvail = inner - labelW - markW - tagGap;
+            String tag = I18n.t("NCM");
+            chip.setTextSize(Math.min(s.px(13), labelSize * 0.78f));
+            chip.setColor(s.accent);
+            if (chip.measureText(tag) <= tagAvail) {
+                c.drawText(tag, b.left + padX + labelW + tagGap, labelBase, chip);
+            } else if (tagAvail >= s.px(6)) {
+                float rDot = Math.min(s.px(2.5f), labelSize * 0.16f);
+                fill.setColor(s.accent);
+                c.drawCircle(b.left + padX + labelW + tagGap + rDot, top + labelSize * 0.45f, rDot, fill);
+            }
+        }
+        c.drawText(TextUtils.ellipsize(t.text, value, inner, TextUtils.TruncateAt.END).toString(),
+                b.left + padX, top + labelSize + s.px(4) + valueSize * 0.8f, value);
+        if (!t.mark.isEmpty()) {
+            float markBase = Math.min(b.top + s.px(8) + mark.getTextSize() * 0.8f, labelBase);
+            c.drawText(t.mark, b.right - padX, markBase, mark);
         }
     }
 

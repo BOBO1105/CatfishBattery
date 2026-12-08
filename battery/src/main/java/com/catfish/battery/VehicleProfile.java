@@ -187,15 +187,23 @@ final class VehicleProfile {
         return null;
     }
 
-    /** Nominal kWh: cells x Ah x the chemistry's nominal cell voltage; NaN unless both are known. */
+    /** Nominal kWh: cells x Ah x nominal cell voltage (weighted for mixed LFP + NCM packs); NaN unless both are known. */
     static double nominalKwh(int cells, double ah) {
-        return usesE245Protocols() && cells > 0 && Double.isFinite(ah) && ah > 0 ? cells * ah * nominalCellVolts() / 1000 : Double.NaN;
+        if (!usesE245Protocols() || cells <= 0 || !Double.isFinite(ah) || ah <= 0) return Double.NaN;
+        if (isMixedPack() && cells == mixedCellCount) {
+            int lfp = cells - mixedNmcCount;
+            return (lfp * CELL_V + mixedNmcCount * NMC_NOMINAL_V) * ah / 1000d;
+        }
+        return cells * ah * nominalCellVolts() / 1000d;
     }
 
-    /** A cell above this is no LFP (its charge limit is 3.65 V): the pack is an NMC one. */
+    /** A cell above this is no LFP (its charge limit is 3.65 V): the pack is an NMC one (unless mixed-chemistry). */
     static final double NMC_CELL_V = 3.75, NMC_NOMINAL_V = 3.65;
     static final String KEY_CHEMISTRY = "packChemistry";
+    static final String KEY_MIXED_CELLS = "packMixedNmcCells";
     private static volatile boolean nmc;
+    private static volatile int mixedCellCount, mixedNmcCount;
+    private static volatile boolean[] mixedNmcMask;
 
     /**
      * The nominal cell voltage: 3.2 V (LFP, the Galaxy E5 and EX5) unless a cell was ever seen above NMC_CELL_V, then
@@ -203,14 +211,64 @@ final class VehicleProfile {
      */
     static double nominalCellVolts() { return nmc ? NMC_NOMINAL_V : CELL_V; }
 
-    static boolean nmcPack() { return nmc; }
+    static boolean nmcPack() { return nmc && !isMixedPack(); }
 
-    /** The highest cell now (V): one above NMC_CELL_V marks the pack NMC for good. */
+    /** True when a clean bimodal LFP + NCM (AB) pack has been observed and persisted for the active route/mode. */
+    static boolean isMixedPack() {
+        boolean[] m = mixedNmcMask;
+        int total = mixedCellCount, hi = mixedNmcCount;
+        return m != null && total >= CellChemistry.MIN_TOTAL_CELLS && m.length == total + 1 && hi > 0 && hi < total;
+    }
+
+    static int mixedCellCount() { return isMixedPack() ? mixedCellCount : 0; }
+    static int mixedNmcCount() { return isMixedPack() ? mixedNmcCount : 0; }
+    static int mixedLfpCount() { return isMixedPack() ? mixedCellCount - mixedNmcCount : 0; }
+
+    /** Returns a copy of the persisted 1-based NCM cell mask when it matches {@code cellCount}, else null. */
+    static boolean[] mixedNmcMask(int cellCount) {
+        boolean[] m = mixedNmcMask;
+        if (m == null || cellCount < CellChemistry.MIN_TOTAL_CELLS || m.length != cellCount + 1) return null;
+        return java.util.Arrays.copyOf(m, m.length);
+    }
+
+    /** The highest cell now (V): one above NMC_CELL_V marks the pack NMC for good (superseded if a mixed pack is detected). */
     static void observeCellMax(double volts) {
-        if (!usesE245Protocols() || nmc || !(volts > NMC_CELL_V && volts < 4.5)) return;
+        if (!usesE245Protocols() || nmc || isMixedPack() || !(volts > NMC_CELL_V && volts < 4.5)) return;
         nmc = true;
         android.content.SharedPreferences p = store;
         if (p != null) p.edit().putBoolean(packKey(KEY_CHEMISTRY), true).apply();
+    }
+
+    /** Learns and persists a clean mixed-chemistry (AB) NCM cell mask from a full cell voltage array (mV). */
+    static synchronized void observeCellVoltages(int[] cellVoltagesMv) {
+        if (cellVoltagesMv == null || cellVoltagesMv.length < CellChemistry.MIN_TOTAL_CELLS) return;
+        applyMixedMask(CellChemistry.detectPersistableMask(cellVoltagesMv), cellVoltagesMv.length);
+    }
+
+    /** Learns and persists a clean mixed-chemistry (AB) NCM cell mask from complete live cell samples. */
+    static synchronized void observeCellSamples(java.util.List<VehicleBatteryReader.CellSample> samples, int expectedCellCount) {
+        if (samples == null || expectedCellCount < CellChemistry.MIN_TOTAL_CELLS) return;
+        applyMixedMask(CellChemistry.detectPersistableMask(samples, expectedCellCount), expectedCellCount);
+    }
+
+    private static void applyMixedMask(boolean[] detected, int cellCount) {
+        if (!CellChemistry.isValidMask(detected, cellCount)) return;
+        if (cellCount == mixedCellCount && java.util.Arrays.equals(detected, mixedNmcMask)) return;
+        mixedCellCount = cellCount;
+        mixedNmcCount = CellChemistry.countMask(detected, cellCount);
+        mixedNmcMask = java.util.Arrays.copyOf(detected, detected.length);
+        android.content.SharedPreferences p = store;
+        if (p != null) p.edit().putString(packKey(KEY_MIXED_CELLS), CellChemistry.encodeMask(cellCount, detected)).apply();
+    }
+
+    /** Clears persisted mixed/NMC chemistry detection for the active route/mode so it is re-detected live. */
+    static synchronized void clearMixedPack() {
+        mixedCellCount = 0;
+        mixedNmcCount = 0;
+        mixedNmcMask = null;
+        nmc = false;
+        android.content.SharedPreferences p = store;
+        if (p != null) p.edit().remove(packKey(KEY_MIXED_CELLS)).remove(packKey(KEY_CHEMISTRY)).apply();
     }
 
     /** P1 P2 P3 P4 cell counts: the larger halves first, so 118 = 30 30 29 29 (the EX5 drawing) and 134 = 34 34 33 33. */
@@ -290,6 +348,7 @@ final class VehicleProfile {
                     .remove(basePackKey(KEY_SOC_WINDOW))
                     .remove(basePackKey(KEY_RATED_POINTS))
                     .remove(basePackKey(KEY_CHEMISTRY))
+                    .remove(basePackKey(KEY_MIXED_CELLS))
                     .apply();
         }
         if (!TcamChannel.isActive()) restorePack();
@@ -297,6 +356,9 @@ final class VehicleProfile {
 
     private static void restorePack() {
         nmc = false;
+        mixedCellCount = 0;
+        mixedNmcCount = 0;
+        mixedNmcMask = null;
         flowWhPerSoc = Double.NaN;
         seenCells = 0;
         seenSensors = 0;
@@ -311,6 +373,14 @@ final class VehicleProfile {
         android.content.SharedPreferences p = store;
         if (p == null) return;
         nmc = usesE245Protocols() && p.getBoolean(packKey(KEY_CHEMISTRY), false);
+        String rawMixed = p.getString(packKey(KEY_MIXED_CELLS), "");
+        boolean[] restoredMixed = CellChemistry.decodeMask(rawMixed);
+        if (restoredMixed != null) {
+            int n = CellChemistry.decodeCellCount(rawMixed);
+            mixedCellCount = n;
+            mixedNmcCount = CellChemistry.countMask(restoredMixed, n);
+            mixedNmcMask = restoredMixed;
+        }
         usableWh = p.getInt(packKey(KEY_USABLE), 0);
         String[] w = p.getString(packKey(KEY_SOC_WINDOW), "").split(",");
         if ((usesE245Protocols() || TcamChannel.isActive()) && w.length == 2) try {
@@ -577,7 +647,7 @@ final class VehicleProfile {
     /** Positive pack current = discharge out of the pack, negative = charge/regen in (verified live on E245, DX11 and E22H AC charge). */
     static boolean hasVerifiedCurrentDirection() { return usesE245Protocols() || usesLynk08Signals() || usesE22hCapiSignals(); }
 
-    static boolean hasLfpReference() { return usesE245Protocols() && !nmc; }
+    static boolean hasLfpReference() { return usesE245Protocols() && !nmc && !isMixedPack(); }
 
     /** Whether to draw the 3D pack schematic and live energy-flow overlay. */
     static boolean showsPackSchematic() { return usesE245Protocols() || usesLynk08Signals() || usesE22hCapiSignals(); }

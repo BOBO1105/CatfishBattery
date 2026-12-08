@@ -272,7 +272,13 @@ final class StatusPage extends FrameLayout {
             setFactWeights(showSocDiff, showTempEnv);
             cellsSwatches.setVisibility(View.VISIBLE);
             sensorsSwatches.setVisibility(View.VISIBLE);
-            legendCells.setText(scaleText(I18n.t("Cells"), x.legendVmin, x.legendVmax));
+            if (x.mixedCells) {
+                String lo = x.legendVmin.endsWith(" mV") && x.legendVmax.endsWith(" mV")
+                        ? x.legendVmin.substring(0, x.legendVmin.length() - 3) : x.legendVmin;
+                legendCells.setText(scaleText(I18n.t("Mixed"), lo, x.legendVmax));
+            } else {
+                legendCells.setText(scaleText(I18n.t("Cells"), x.legendVmin, x.legendVmax));
+            }
             legendSensors.setText(scaleText(I18n.t("Sensors"), x.legendTmin, x.legendTmax));
         }
         set(capNominal, x.nominal);

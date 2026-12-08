@@ -865,6 +865,19 @@ final class SettingsPage extends FrameLayout {
                     : "Reported by the BMS; nominal energy = cells × Ah × nominal cell voltage (3.2 V LFP, 3.65 V NMC)",
                     readOnly(summary.isEmpty() ? I18n.t("waiting for the BMS") : summary));
         }
+        if (VehicleProfile.isMixedPack()) {
+            Button reDetect = ui.button("Re-detect", 22, false);
+            reDetect.setSingleLine();
+            reDetect.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            reDetect.setOnClickListener(view -> {
+                VehicleProfile.clearMixedPack();
+                buildVehicle();
+            });
+            prow(vehicle, "Cell chemistry",
+                    I18n.f("Mixed pack (%d LFP + %d NCM). Reset to re-detect from cell voltages.",
+                            VehicleProfile.mixedLfpCount(), VehicleProfile.mixedNmcCount()),
+                    reDetect);
+        }
         // the BMS's own usable window (CAN 0x286 + 0x298) and SOH (0x293): ageing, reserve and temperature included
         PackEnergy.Reading bms = PackEnergy.latest();
         int usable = VehicleProfile.usableWh();

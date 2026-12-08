@@ -26,18 +26,25 @@ final class StatusFacts {
     final double remainingShare, usedShare, lossShare;
     final String cellCount, sensorCount;
     final String legendVmin, legendVmax, legendTmin, legendTmax;
+    /** True when per-cell voltages are split into LFP + NCM (AB mixed-chemistry) groups. */
+    final boolean mixedCells;
     /** True when the car exposes live hybrid/trip/chassis telemetry instead of per-cell / pack-sensor arrays. */
     final boolean hybridSummary;
     final String hyBadgeTop, hyBadgeBottom, hyLegendLeft, hyLegendMid;
     final String[] hyTitle = new String[6], hyVal = new String[6], hyNote = new String[6];
 
     private StatusFacts(Integer vMax, Integer vMin, Integer vMaxNo, Integer vMinNo, Double tMax, Double tMin, Integer tMaxNo,
-                        Integer tMinNo, boolean fractionalTemps, int cells, int sensors, int cellTotal, int sensorTotal, JSONObject data) {
-        Integer delta = vMax != null && vMin != null && vMax >= vMin ? vMax - vMin : null;
+                        Integer tMinNo, boolean fractionalTemps, int cells, int sensors, int cellTotal, int sensorTotal,
+                        CellChemistry chem, JSONObject data) {
+        boolean mixed = chem != null && chem.mixed && cells > 0;
+        boolean mixedScalarFallback = !mixed && cells == 0 && VehicleProfile.isMixedPack() && vMax != null && vMin != null;
+        mixedCells = mixed;
+        Integer rawDelta = vMax != null && vMin != null && vMax >= vMin ? vMax - vMin : null;
+        Integer delta = mixed ? chem.effectiveSpreadMv() : rawDelta;
         cellMax = StatusFormat.whole(vMax, " mV");
         cellMin = StatusFormat.whole(vMin, " mV");
         cellDelta = StatusFormat.whole(delta, " mV");
-        deltaLevel = StatusFormat.deltaLevel(delta);
+        deltaLevel = mixedScalarFallback ? StatusFormat.GOOD : StatusFormat.deltaLevel(delta);
         Double spread = tMax == null || tMin == null ? null : tMax - tMin;
         tempMax = tMax == null ? UiFormat.MISSING : fractionalTemps ? UiFormat.fixed(tMax, 1, " \u00b0C") : StatusFormat.whole((int) Math.round(tMax), " \u00b0C");
         tempMaxLevel = StatusFormat.tempLevel(tMax == null ? null : (int) Math.round(tMax));
@@ -46,9 +53,25 @@ final class StatusFacts {
         tempSpread = spread == null ? UiFormat.MISSING : fractionalTemps ? UiFormat.fixed(spread, 1, " \u00b0C") : StatusFormat.whole((int) Math.round(spread), " \u00b0C");
         JSONObject doip = data.optJSONObject("doip"), sources = data.optJSONObject("telemetrySources");
         String bms = vMax == null ? UiFormat.MISSING : "BMS";
-        cellMaxNote = vMaxNo != null ? I18n.f("Cell %d", vMaxNo) : bms;
-        cellMinNote = vMinNo != null ? I18n.f("Cell %d", vMinNo) : bms;
-        cellDeltaNote = cells > 0 ? I18n.f(cells == 1 ? "%d cell" : "%d cells", cells) : bms;
+        if (mixed) {
+            cellMaxNote = vMaxNo != null ? I18n.t(chem.isNmc(vMaxNo) ? "NCM" : "LFP") + " \u00b7 " + I18n.f("Cell %d", vMaxNo) : bms;
+            cellMinNote = vMinNo != null ? I18n.t(chem.isNmc(vMinNo) ? "NCM" : "LFP") + " \u00b7 " + I18n.f("Cell %d", vMinNo) : bms;
+            Integer lSp = chem.lfp.spreadOrNull(), nSp = chem.nmc.spreadOrNull();
+            if (lSp != null && nSp != null) {
+                cellDeltaNote = I18n.t("LFP") + " " + lSp + " \u00b7 " + I18n.t("NCM") + " " + nSp;
+            } else if (lSp != null) {
+                cellDeltaNote = I18n.t("LFP") + " \u00b7 " + I18n.f("%d cells", chem.lfp.count);
+            } else if (nSp != null) {
+                cellDeltaNote = I18n.t("NCM") + " \u00b7 " + I18n.f("%d cells", chem.nmc.count);
+            } else {
+                cellDeltaNote = cells > 0 ? I18n.f(cells == 1 ? "%d cell" : "%d cells", cells) : bms;
+            }
+        } else {
+            cellMaxNote = vMaxNo != null ? I18n.f("Cell %d", vMaxNo) : bms;
+            cellMinNote = vMinNo != null ? I18n.f("Cell %d", vMinNo) : bms;
+            cellDeltaNote = mixedScalarFallback ? I18n.t("Raw · BMS")
+                    : cells > 0 ? I18n.f(cells == 1 ? "%d cell" : "%d cells", cells) : bms;
+        }
         Double socMax = num(doip, "cellSocMaxPct"), socMin = num(doip, "cellSocMinPct");
         if (socMax != null && socMin != null && socMax >= socMin) {
             double socDiff = socMax - socMin;
@@ -288,9 +311,11 @@ final class StatusFacts {
             if (tMax == null || v > tMax) { tMax = v; tMaxNo = e.getKey(); }
             if (tMin == null || v < tMin) { tMin = v; tMinNo = e.getKey(); }
         }
+        int cellTotal = SchematicData.cellCount(data);
+        CellChemistry chem = CellChemistry.analyze(cells, cellTotal, VehicleProfile.mixedNmcMask(cellTotal));
         int sensorTotal = CellsModel.sensorCount(data);
         return new StatusFacts(max, min, maxNo, minNo, tMax, tMin, tMaxNo, tMinNo, fractionalTemps, cells.size(), temps.size(),
-                SchematicData.cellCount(data), sensorTotal, data);
+                cellTotal, sensorTotal, chem, data);
     }
 
     private static Double num(JSONObject o, String key) {

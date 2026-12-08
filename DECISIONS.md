@@ -1,5 +1,17 @@
 # Decisions
 
+## 2026-12-08 · 混合电池（AB 混搭：磷酸铁锂 + 三元锂）自动分组适配
+
+- **背景**：实车反馈领克 08（`DX11` / 112 串 · 60.3 Ah）等搭载宁德时代 AB 混搭包的车型（每个 28 串模组首尾各 1 节共 8 节三元锂 `3918–3923 mV`，其余 104 节磷酸铁锂 `3275–3278 mV`）在按单一全包中位数着色时，8 节健康三元电芯（组内压差仅 5 mV）全部被标红 `DANGER` 抬起并持续呼吸重绘，且压差/日志/SOH 趋势被拉高成跨体系极差（`648 mV`）。
+- **设计（纯实时观测，零车型硬编码）**：
+  - 新增纯 Java 模块 `CellChemistry`：对单体电压排序做最大间隙二分，仅在两组各 `≥ 4` 节、总有效采样 `≥ 16` 节、间隙 `≥ 200 mV`（持久化 `≥ 250 mV`）、高组中位数 `3680–4350 mV`（低组 `> 3400 mV` 满充态时要求高组 `≥ 3980 mV`）且两组内部去极值紧凑（`≤ 60 mV`）时判定为混合电池，避免将 1–3 节真实故障或散乱衰减误判为混搭包。
+  - `VehicleProfile` 按 `packKey`（区分路由与 TCAM 模式）持久化完整无异常帧学到的三元串号掩码（`packMixedNmcCells`），解决低 SOC（`<15%`）三元电压跌近或低于铁锂时的交叉问题，并支持在 E245 协议混搭包上按 `(lfp × 3.2 + nmc × 3.65) × Ah / 1000` 加权计算标称电量。
+  - **UI 与防溢出**：`CellsModel` / `CellsView` 与 `SchematicData` / `PackSchematicView` 改按各自化学体系中位数计算偏差、沿用统一的 `≤2 / ≤8 / >8 mV` 档位与各自安全上下限（铁锂 `2800–3650 mV`、三元 `2800–4350 mV`）；健康三元单体采用冷色柔边+微底色区分，`CellsView` 经宽度测算后仅在有余量时绘制 `三元`/`NCM` 微标（窄瓦片自动退化为圆点或纯描边，避免与串号和 `▲`/`▼` 重叠）；模组标题、底栏 `最高/最低/压差`（同体系最大压差）及 `混搭` 图例均保持紧凑不截断；`DataSheet` 同步保留原始全包极差与分体系极值/中位数；`SettingsPage` 仅在已识别混合电池时提供「重新识别」重置按钮。
+  - **日志与 SOH**：`BatteryLogger.cellDiffMv`、`TcamSnapshot.cellDiffMv` 及 `SohRecorder` 采样在混合包上记录同体系最大压差（`cell_max_mv` / `cell_min_mv` 仍保留原始全包极值；已知混合包尚未收到单体帧时暂不写入跨体系标量极差）；`VehicleBatteryReader` 将标量 `cellMaxV - cellMinV` 保护上限放宽至 `1.8 V`。
+- **验证分级**：
+  - 本地验证：`:battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease` 通过（含 `CellChemistryTest`、`ReadOnlyPolicyTest`、`I18nStringsTest`）。
+  - 模拟器 / 固件 VM UI 巡检与实车验证：未执行（本机未安装 Android emulator；未触碰任何实车连接）。
+
 ## 2026-12-07 · 1.9.18 / 45：修复 `canspi` 保留包导致剩余电量/真实续航跳变并去除估算 `≈ ` 前缀
 
 - **根因**：行车实测复现剩余电量与真实续航在 `CAN 0x286` 实测值与 `可用总电量 × SOC` 估算值之间反复跳变（如 `102 km / 17.9 kWh` ↔ `≈ 103 km / ≈ 18.2 kWh`）。追踪发现 `NativeCanFallback` 每秒调用 `SohRecorder.fetchSnapshot()` 新建一次 MQTT 订阅并在收到首包 `canspi` 后立刻断开；当 `canspi` 发送间隔略慢于 1 秒时，broker 立即下发上一帧保留包（时间戳相同），`NativeCanSignals.Cache.accept()` 判定 `timestampMs <= lastTimestamp` 后清空缓存并将 `PackEnergy.latest` 置空，导致 `energyWh` 周期性回退到 `energyEstWh`。

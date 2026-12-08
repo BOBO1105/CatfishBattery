@@ -486,11 +486,12 @@ public final class BatteryLogger {
     private static String row(VehicleBatteryReader.Snapshot s, long ts) {
         Long max = cellMv(s.cells, s.cellMaxV, true);
         Long min = cellMv(s.cells, s.cellMinV, false);
+        Long diff = cellDiffMv(s.cells, max, min);
         Double tempC = s.batteryTempC != null ? s.batteryTempC : s.battTempAvgC;
         return ts + "," + field(s.soc) + "," + field(s.rangeKm) + "," + field(s.energyWh) + "," + field(tempC) +
                 "," + field(s.battVoltageV) + "," + field(s.battCurrentA) + "," + field(s.battPowerKw) +
                 "," + (max == null ? "" : max) + "," + (min == null ? "" : min) +
-                "," + (max == null || min == null ? "" : String.valueOf(max - min)) +
+                "," + (diff == null ? "" : String.valueOf(diff)) +
                 "," + field(s.battTempMaxC) + "," + field(s.battTempMinC) + "," + field(s.lvBatteryV) + "," + field(s.socRaw) +
                 "," + (s.dcdcOn == null ? "" : s.dcdcOn ? "1" : "0") + "," + field(s.dcdcHiA) + "," + field(s.dcdcLoA) + "," + field(s.dcChargeKw) +
                 "," + field(s.cabinThermW) + "," + field(s.battThermW) + "," + field(s.dcdcW) + "," + field(s.isgVoltageV) + "," + field(s.isgCurrentA) + "," + field(s.totDrivePwr) + "," + field(s.hvBattCap);
@@ -507,6 +508,39 @@ public final class BatteryLogger {
             if (best == null || (highest ? c.millivolts > best : c.millivolts < best)) best = (long) c.millivolts;
         }
         return best != null ? best : vhalV == null ? null : Long.valueOf(Math.round(vhalV * 1000d));
+    }
+
+    /**
+     * Effective cell spread in mV for logging and SOH trends: on mixed-chemistry (AB) packs, returns the
+     * same-chemistry worst spread so cross-chemistry gaps never pollute history or {@code cellDiffMax}; on a
+     * persisted mixed pack before per-cell samples arrive, returns null rather than recording raw scalar spread.
+     */
+    static Long cellDiffMv(List<VehicleBatteryReader.CellSample> cells, Long rawMax, Long rawMin) {
+        int expected = VehicleProfile.seenCells() > 0 ? VehicleProfile.seenCells() : VehicleProfile.cellCount();
+        if (cells != null && !cells.isEmpty()) {
+            int maskCount = expected;
+            if (maskCount <= 0) {
+                for (VehicleBatteryReader.CellSample c : cells) {
+                    if (c != null && c.cell > maskCount) maskCount = c.cell;
+                }
+            }
+            boolean[] mask = VehicleProfile.mixedNmcMask(maskCount);
+            if (mask == null && expected <= 0 && VehicleProfile.isMixedPack()) {
+                int savedCount = VehicleProfile.mixedCellCount();
+                if (maskCount <= savedCount) {
+                    maskCount = savedCount;
+                    mask = VehicleProfile.mixedNmcMask(savedCount);
+                }
+            }
+            CellChemistry chem = CellChemistry.analyzeSamples(cells, maskCount, mask);
+            if (chem.mixed) {
+                Integer eff = chem.effectiveSpreadMv();
+                return eff == null ? null : Long.valueOf(eff);
+            }
+        } else if (VehicleProfile.isMixedPack()) {
+            return null;
+        }
+        return rawMax == null || rawMin == null || rawMax < rawMin ? null : Long.valueOf(rawMax - rawMin);
     }
 
     static void append(File file, String header, String line, long rotateBytes) throws IOException {

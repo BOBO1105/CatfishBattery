@@ -44,6 +44,14 @@ final class SchematicReadings {
         return delta > 2 ? Band.WARN : Band.GOOD;
     }
 
+    /** Chemistry-aware band: compares against the cell's own chemistry median and safety bounds. */
+    static Band cellBand(int cell, double value, CellChemistry chem) {
+        if (!Double.isFinite(value)) return Band.WAIT;
+        double delta = Math.abs(chem.deviation(cell, value));
+        if (chem.outOfBounds(cell, value, VehicleProfile.hasLfpReference()) || delta > 8) return Band.DANGER;
+        return delta > 2 ? Band.WARN : Band.GOOD;
+    }
+
     static Band sensorBand(double value) {
         if (!Double.isFinite(value)) return Band.WAIT;
         if (value > 42) return Band.DANGER;
@@ -58,7 +66,12 @@ final class SchematicReadings {
     }
 
     static String cellTip(int cell, double mv) {
-        return I18n.t("Cell") + " " + UiFormat.fixed(cell,0,"") + " · "
+        return cellTip(cell, mv, false, false);
+    }
+
+    static String cellTip(int cell, double mv, boolean mixed, boolean nmc) {
+        String chem = mixed ? " \u00b7 " + I18n.t(nmc ? "NCM" : "LFP") : "";
+        return I18n.t("Cell") + " " + UiFormat.fixed(cell,0,"") + chem + " · "
                 + (Double.isFinite(mv) ? UiFormat.fixed(mv / 1000,3," V") : I18n.t("waiting"));
     }
 
