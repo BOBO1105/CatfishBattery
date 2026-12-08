@@ -16,6 +16,7 @@ final class NativeCanFallback implements AutoCloseable {
     private final VehicleProfile.Route route = VehicleProfile.route();
     private final LongFunction<CanSpiDecoder.Snapshot> fetch;
     private ScheduledExecutorService worker;
+    private java.util.concurrent.ScheduledFuture<?> nextPoll;
     private boolean closed;
     private volatile String reason = "CAN awaiting data";
     private volatile long receivedAt;
@@ -42,7 +43,28 @@ final class NativeCanFallback implements AutoCloseable {
         worker = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "CatfishNativeCAN"); t.setDaemon(true); return t;
         });
-        worker.scheduleWithFixedDelay(this::poll, 0, 600, TimeUnit.MILLISECONDS);
+        scheduleNextLocked(0L);
+    }
+
+    private void scheduleNextLocked(long delayMs) {
+        if (closed || worker == null || worker.isShutdown()) return;
+        if (nextPoll != null) nextPoll.cancel(false);
+        nextPoll = worker.schedule(this::poll, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
+    }
+
+    private static boolean evccCoversNativeCan(long now) {
+        if (!EvccApiChannel.useEvcc() || !EvccApiChannel.isConnected()) return false;
+        return VehicleProfile.usesE245CanLayout() && EvccApiChannel.bmsEnergyReading(now) != null;
+    }
+
+    /** Wakes the worker promptly when returning to foreground or after a system STR wake. */
+    static void onForegroundChanged(boolean visible) {
+        NativeCanFallback owner = active;
+        if (owner == null) return;
+        synchronized (owner) {
+            if (owner.closed || active != owner || owner.worker == null || owner.worker.isShutdown()) return;
+            if (visible) owner.scheduleNextLocked(0L);
+        }
     }
 
     private static java.util.Map<Integer, NativeCanSignals.Entry> entries() {
@@ -71,6 +93,8 @@ final class NativeCanFallback implements AutoCloseable {
             receivedAt = valid ? Math.min(now, snapshot.timestampMs) : 0;
             reason = valid ? "CAN receiving" : "CAN no fresh data";
             PackEnergy.acceptNative(valid ? snapshot : null, now);
+            long delay = BackgroundMonitor.nativeCanDelayMs(BackgroundMonitor.isUiVisible(), evccCoversNativeCan(now));
+            scheduleNextLocked(delay);
         }
     }
 
@@ -116,6 +140,7 @@ final class NativeCanFallback implements AutoCloseable {
 
     @Override public synchronized void close() {
         closed = true;
+        if (nextPoll != null) { nextPoll.cancel(false); nextPoll = null; }
         if (worker != null) worker.shutdownNow();
         cache.clear();
         receivedAt = 0;

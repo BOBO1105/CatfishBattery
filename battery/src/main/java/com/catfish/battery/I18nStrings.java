@@ -917,6 +917,14 @@ final class I18nStrings {
             "Cell chemistry", "电芯体系",
             "Re-detect", "重新识别",
             "Mixed pack (%d LFP + %d NCM). Reset to re-detect from cell voltages.",
-            "混合电池（%d 铁锂 + %d 三元）。重置后将根据单体电压重新识别。");
+            "混合电池（%d 铁锂 + %d 三元）。重置后将根据单体电压重新识别。",
+
+            // ---- Auto-start & background keep-alive ----
+            "Auto-start & keep alive", "开机自启并保活",
+            "Starts after boot or deep sleep and logs lightly in the background. When off, only runs while open.",
+            "开机或深度休眠恢复后自动启动，后台低频低占用监测；关闭后仅打开应用时启用。",
+            "Foreground only", "仅前台",
+            "Background keep-alive off · only logs while open",
+            "后台保活已关闭 · 仅打开时监测，数据可能不连续");
     }
 }

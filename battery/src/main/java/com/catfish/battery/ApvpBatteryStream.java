@@ -378,19 +378,22 @@ final class ApvpBatteryStream implements AutoCloseable {
             if (!current(attempt, active)) return;
             ch = channel;
         }
-        for (int key : POLLED) for (int i = 0; i < IDS.length; i++) {
-            if (IDS[i] != key || active.names[i] == null || ch == null) continue;
-            try {
-                byte[] reply = ClientCalls.blockingUnaryCall(ch, READ, CallOptions.DEFAULT.withDeadlineAfter(3, TimeUnit.SECONDS),
-                        identify(active.ids[i], active.names[i]));
-                synchronized (this) {
-                    if (!current(attempt, active)) return;
-                    decodeSignal(reply, active, listener, null);
-                }
-            } catch (RuntimeException e) { Log.d(TAG, "APVP read of " + active.names[i] + " failed: " + e.getMessage()); }
+        if (BackgroundMonitor.shouldPollRangeMode(BackgroundMonitor.isUiVisible())) {
+            for (int key : POLLED) for (int i = 0; i < IDS.length; i++) {
+                if (IDS[i] != key || active.names[i] == null || ch == null) continue;
+                try {
+                    byte[] reply = ClientCalls.blockingUnaryCall(ch, READ, CallOptions.DEFAULT.withDeadlineAfter(3, TimeUnit.SECONDS),
+                            identify(active.ids[i], active.names[i]));
+                    synchronized (this) {
+                        if (!current(attempt, active)) return;
+                        decodeSignal(reply, active, listener, null);
+                    }
+                } catch (RuntimeException e) { Log.d(TAG, "APVP read of " + active.names[i] + " failed: " + e.getMessage()); }
+            }
         }
         synchronized (this) {
-            if (current(attempt, active)) worker.schedule(() -> poll(attempt, active), POLL_S, TimeUnit.SECONDS);
+            long delayS = BackgroundMonitor.isUiVisible() ? POLL_S : POLL_S * 2;
+            if (current(attempt, active)) worker.schedule(() -> poll(attempt, active), delayS, TimeUnit.SECONDS);
         }
     }
 

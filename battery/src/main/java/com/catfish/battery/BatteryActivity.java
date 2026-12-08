@@ -54,6 +54,7 @@ public final class BatteryActivity extends Activity {
     private int appliedUiModeNight;
     private boolean layoutChecked;
     private boolean recreatePending;
+    private boolean hubHeld;
     private ScheduledExecutorService poller;
     private ScheduledFuture<?> tick;
     private int ticks;
@@ -86,8 +87,8 @@ public final class BatteryActivity extends Activity {
         // Some Flyme ROMs expose the window background behind their transparent status bar instead of
         // drawing statusBarColor. Keep that backdrop continuous with the page without hiding system controls.
         getWindow().setBackgroundDrawableResource(R.color.app_background);
-        BatteryService.start(this);
-        BatteryDataHub.acquire(this);
+        if (BackgroundMonitor.isEnabled(this)) BatteryService.start(this);
+        acquireHub();
         // range (RANGE_REMAINING) needs the car's energy permission; ask once, the range probe picks it up when granted
         if (!VehicleProfile.usesEvccOnlySignals() && checkSelfPermission(CAR_ENERGY) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] { CAR_ENERGY }, 1);
@@ -285,9 +286,40 @@ public final class BatteryActivity extends Activity {
                 });
     }
 
+    private void acquireHub() {
+        if (hubHeld) return;
+        BatteryDataHub.acquire(this);
+        hubHeld = true;
+    }
+
+    private void releaseHub() {
+        if (!hubHeld) return;
+        hubHeld = false;
+        BatteryDataHub.release();
+    }
+
+    /** Called by Settings when the driver toggles "Auto-start & keep alive". */
+    void keepAliveChanged(boolean enabled) {
+        refreshKeepAliveNotices();
+    }
+
+    private void refreshKeepAliveNotices() {
+        if (energy != null) energy.updateKeepAliveNotice();
+        if (charging != null) charging.updateKeepAliveNotice();
+        if (history != null) history.updateKeepAliveNotice();
+        if (health != null) health.updateKeepAliveNotice();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        acquireHub();
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (BackgroundMonitor.onActivityResumed()) BatteryDataHub.onForegroundChanged(true);
+        refreshKeepAliveNotices();
         EvccApiChannel.onAppResume();
         TcamChannel.addListener(tcamTabListener);
         TcamChannel.probeAsync(false);
@@ -325,6 +357,7 @@ public final class BatteryActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        if (BackgroundMonitor.onActivityPaused()) BatteryDataHub.onForegroundChanged(false);
         TcamChannel.removeListener(tcamTabListener);
         ChargePrompt.front = null;
         if (tick != null) tick.cancel(false);
@@ -332,6 +365,13 @@ public final class BatteryActivity extends Activity {
         poller = null;
         setPageVisible(page, false);
         super.onPause();
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        if (!BackgroundMonitor.isEnabled(this) && !isChangingConfigurations() && !recreatePending) {
+            releaseHub();
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -369,7 +409,7 @@ public final class BatteryActivity extends Activity {
         main.removeCallbacksAndMessages(null);
         if (evccPrompt != null && evccPrompt.isShowing()) evccPrompt.dismiss();
         if (tcamCleanupDialog != null && tcamCleanupDialog.isShowing()) tcamCleanupDialog.dismiss();
-        BatteryDataHub.release();
+        releaseHub();
         super.onDestroy();
     }
 

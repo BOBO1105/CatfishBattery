@@ -32,7 +32,7 @@ final class ChargingPage extends FrameLayout {
     private final SharedPreferences prefs;
     private String range;
     private final List<TextView> rangeButtons = new ArrayList<>();
-    private final TextView kicker, sideTitle, badge, costLine;
+    private final TextView kicker, bgNotice, sideTitle, badge, costLine;
     private final List<TextView[]> tiles = new ArrayList<>();
     private final TextView kwNow, soc, kwhIn, peak, eta80, eta100;
     private final LinearLayout liveBox, sessions;
@@ -59,6 +59,8 @@ final class ChargingPage extends FrameLayout {
         titles.addView(ui.title(I18n.zh() ? "充电" : "Charging")); // "Charging" alone is the state 充电中
         kicker = ui.kicker();
         titles.addView(kicker);
+        bgNotice = ui.bgOffNotice();
+        titles.addView(bgNotice);
         head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(rangeRail());
         LinearLayout.LayoutParams headLp = ChargingUi.fillWidth();
@@ -188,7 +190,7 @@ final class ChargingPage extends FrameLayout {
     void setVisibleNow(boolean visible) {
         this.visible = visible;
         removeCallbacks(tick);
-        if (visible) { load(); postDelayed(tick, RELOAD_MS); }
+        if (visible) { updateKeepAliveNotice(); load(); postDelayed(tick, RELOAD_MS); }
     }
 
     private void tick() {
@@ -201,6 +203,8 @@ final class ChargingPage extends FrameLayout {
         removeCallbacks(tick);
         super.onDetachedFromWindow();
     }
+
+    void updateKeepAliveNotice() { ChargingUi.syncBgOffNotice(bgNotice); }
 
     private void setRange(String r) {
         range = ChargingModel.range(r);
@@ -249,6 +253,7 @@ final class ChargingPage extends FrameLayout {
             v[1].setTextColor("good".equals(t.get(i).tone) ? ui.good : ui.text);
         }
         ChargingUi.set(kicker, ChargingModel.kicker(range, history.optJSONArray("points"), tz));
+        updateKeepAliveNotice();
         chart.setData(history);
 
         JSONObject live = history.optJSONObject("live");

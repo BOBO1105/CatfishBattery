@@ -262,9 +262,36 @@ final class BatteryDataHub {
     private static void stopChannels() {
         stopStorageLocked();
         if (reader != null) reader.close();
+        VhalStream.shutdownShared();
         EvccApiChannel.stop();
         TcamChannel.stop();
         reader = null;
+    }
+
+    /** Switches vehicle polling/decoding between responsive foreground mode and lightweight background cadence. */
+    static void onForegroundChanged(boolean visible) {
+        VehicleBatteryReader r;
+        synchronized (BatteryDataHub.class) {
+            if (users <= 0) return;
+            r = reader;
+        }
+        EvccApiChannel.onForegroundChanged(visible);
+        TcamChannel.onForegroundChanged(visible);
+        NativeCanFallback.onForegroundChanged(visible);
+        if (r != null) r.onForegroundChanged(visible);
+    }
+
+    /** Debounced wake hook after head-unit STR deep sleep / screen-on / power-connected events. */
+    static void onSystemWake(String reason) {
+        if (!BackgroundMonitor.claimWakeNudge(android.os.SystemClock.elapsedRealtime())) return;
+        synchronized (BatteryDataHub.class) {
+            if (users <= 0) return;
+        }
+        android.util.Log.i("CatfishBattery", "System wake check (" + reason + ")");
+        EvccApiChannel.onSystemWake();
+        TcamChannel.onSystemWake();
+        VhalStream.onSystemWake();
+        NativeCanFallback.onForegroundChanged(BackgroundMonitor.isUiVisible());
     }
 
     /** Stop old subscriptions before changing the protocol, retaining the service/activity reference count. */

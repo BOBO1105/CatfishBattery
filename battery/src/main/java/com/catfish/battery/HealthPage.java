@@ -31,7 +31,7 @@ final class HealthPage extends FrameLayout {
     private final TextView simpleTab, expertTab;
     private final View simple, expert;
     private final HealthChartView.Ring ring;
-    private final TextView soh, verdict, meta, sohAux, rateKm, rateYear, projection, collectHead, collectBody, sinceNew, kicker;
+    private final TextView soh, verdict, meta, sohAux, rateKm, rateYear, projection, collectHead, collectBody, sinceNew, kicker, bgNotice;
     private final View rates, collect, sinceKicker, sinceRule, doipCard, tcamCard, tcamCodeRule, tcamCodeRow;
     private final TextView doipMeta, doipVal1, doipNote1, doipVal2, doipNote2, doipVal3, doipNote3, doipVal4, doipNote4;
     private final TextView tcamMeta, tcamCodeVal;
@@ -57,6 +57,8 @@ final class HealthPage extends FrameLayout {
         kicker = ui.kicker();
         updateKicker(context);
         titles.addView(kicker);
+        bgNotice = ui.bgOffNotice();
+        titles.addView(bgNotice);
         head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout rail = ui.row();
         rail.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6));
@@ -240,7 +242,12 @@ final class HealthPage extends FrameLayout {
         showExpert("expert".equals(prefs.getString(PREF_VIEW, "simple")));
     }
 
-    void setVisibleNow(boolean visible) { this.visible = visible; }
+    void updateKeepAliveNotice() { ChargingUi.syncBgOffNotice(bgNotice); }
+
+    void setVisibleNow(boolean visible) {
+        this.visible = visible;
+        if (visible) updateKeepAliveNotice();
+    }
 
     /** Refreshes the Health page once a background open-time or manual DoIP checkup completes. */
     void refreshIfDoipUpdated(DoipSnapshot latest) {

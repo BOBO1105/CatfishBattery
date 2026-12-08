@@ -109,6 +109,22 @@ final class ChargingUi {
         return oneLine(t);
     }
 
+    /** Quiet single-line reminder shown under page kickers only when background keep-alive is turned off. */
+    TextView bgOffNotice() {
+        TextView t = oneLine(text(I18n.zh() ? 16 : 15, muted2, 400));
+        t.setAlpha(0.82f);
+        t.setPadding(0, dp(3), 0, 0);
+        ChargingUi.set(t, "Background keep-alive off · only logs while open");
+        syncBgOffNotice(t);
+        return t;
+    }
+
+    static void syncBgOffNotice(TextView notice) {
+        if (notice == null) return;
+        int want = BackgroundMonitor.isEnabled() ? View.GONE : View.VISIBLE;
+        if (notice.getVisibility() != want) notice.setVisibility(want);
+    }
+
     /** Small label above a big number (stats tiles, KPIs); muted capitals at night. */
     TextView label(float daySp) {
         boolean caps = night && !I18n.zh();

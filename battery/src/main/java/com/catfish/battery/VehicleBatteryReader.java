@@ -136,6 +136,9 @@ public final class VehicleBatteryReader {
     private int cellPayloadCount;
     private int lastCellPayloadLength;
     private ScheduledExecutorService rangeExecutor;
+    private java.util.concurrent.ScheduledFuture<?> rangeTask;
+    private Callable<String> activeRangeProbe;
+    private final BackgroundMonitor.CellDecodeGate cellGate = new BackgroundMonitor.CellDecodeGate();
     private Double probedRangeKm;
     /** VehiclePropertyStatus 0/1/2 from the probe; -1 probe failed; -2 no probe configured. */
     private int rangeStatus = -2;
@@ -181,10 +184,49 @@ public final class VehicleBatteryReader {
             apvp = null;
         }
         if (dx11 != null) {
-            rangeExecutor = Executors.newSingleThreadScheduledExecutor();
-            rangeExecutor.scheduleWithFixedDelay(() -> dx11.poll(this.context), 0, 5, TimeUnit.SECONDS);
+            rangeExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "CFDx11Poll"); t.setDaemon(true); return t;
+            });
+            scheduleDx11PollLocked(0L);
         }
         beginAnalysis();
+    }
+
+    private void scheduleDx11PollLocked(long delayMs) {
+        if (dx11 == null || rangeExecutor == null || rangeExecutor.isShutdown()) return;
+        if (rangeTask != null) rangeTask.cancel(false);
+        rangeTask = rangeExecutor.schedule(() -> {
+            try { dx11.poll(this.context); }
+            catch (Throwable t) { Log.w(TAG, "DX11 poll failed", t); }
+            synchronized (VehicleBatteryReader.this) {
+                scheduleDx11PollLocked(BackgroundMonitor.dx11PollIntervalMs(BackgroundMonitor.isUiVisible()));
+            }
+        }, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
+    }
+
+    private void scheduleRangeProbeLocked(long delayMs) {
+        final Callable<String> probe = activeRangeProbe;
+        if (probe == null || rangeExecutor == null || rangeExecutor.isShutdown()) return;
+        if (rangeTask != null) rangeTask.cancel(false);
+        rangeTask = rangeExecutor.schedule(() -> {
+            double[] parsed;
+            try { parsed = parseRangeProbe(probe.call()); }
+            catch (Throwable t) { Log.w(TAG, "Range probe failed", t); parsed = new double[]{-1, Double.NaN}; }
+            synchronized (VehicleBatteryReader.this) {
+                rangeStatus = (int) parsed[0];
+                probedRangeKm = Double.isNaN(parsed[1]) ? null : parsed[1];
+                scheduleRangeProbeLocked(BackgroundMonitor.rangeProbeIntervalMs(BackgroundMonitor.isUiVisible()));
+            }
+        }, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
+    }
+
+    /** Resets cell-array background gating and triggers immediate slow-poll refresh on foreground resume. */
+    synchronized void onForegroundChanged(boolean visible) {
+        if (visible) {
+            cellGate.reset();
+            if (dx11 != null) scheduleDx11PollLocked(0L);
+            else if (activeRangeProbe != null) scheduleRangeProbeLocked(0L);
+        }
     }
 
     /**
@@ -194,19 +236,13 @@ public final class VehicleBatteryReader {
      */
     public synchronized void setRangeProbe(final Callable<String> probe) {
         if (rangeExecutor != null) rangeExecutor.shutdownNow();
+        rangeTask = null;
+        activeRangeProbe = probe;
         rangeStatus = -1;
         rangeExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "CFRangeProbe"); t.setDaemon(true); return t;
         });
-        rangeExecutor.scheduleWithFixedDelay(() -> {
-            double[] parsed;
-            try { parsed = parseRangeProbe(probe.call()); }
-            catch (Throwable t) { Log.w(TAG, "Range probe failed", t); parsed = new double[]{-1, Double.NaN}; }
-            synchronized (VehicleBatteryReader.this) {
-                rangeStatus = (int) parsed[0];
-                probedRangeKm = Double.isNaN(parsed[1]) ? null : parsed[1];
-            }
-        }, 3, 20, TimeUnit.SECONDS);
+        scheduleRangeProbeLocked(3_000L);
     }
 
     /**
@@ -713,6 +749,7 @@ public final class VehicleBatteryReader {
     }
 
     private synchronized void acceptCellTempArray(int[] raw) {
+        if (!BackgroundMonitor.shouldDecodeCellTemps(BackgroundMonitor.isUiVisible())) return;
         if (VehicleProfile.uses32960CellTelemetry()) {
             DecodedCellTemps decoded = decodeCellTemps32960(raw);
             if (decoded.sensorCount > 0) VehicleProfile.observeSensorCount(decoded.sensorCount);
@@ -740,6 +777,7 @@ public final class VehicleBatteryReader {
      * air, so no pack min/max bound applies; cellTempPair already limits it to -40..120.
      */
     private synchronized void acceptPlainCellTemp(int sensor, int tempC) {
+        if (!BackgroundMonitor.shouldDecodeCellTemps(BackgroundMonitor.isUiVisible())) return;
         if (VehicleProfile.uses32960CellTelemetry()) return; // legacy plain signals carry shifted frame fields on E371-A2
         Integer previous = cellTemps.put(sensor, tempC);
         VehicleProfile.observeSensorNumber(sensor);
@@ -808,6 +846,9 @@ public final class VehicleBatteryReader {
 
     private synchronized void acceptCellArray(int[] raw) {
         if (!VehicleProfile.usesE245Protocols()) return;
+        int expected = VehicleProfile.seenCells();
+        boolean haveFull = expected > 0 && observedCells.size() >= expected;
+        if (!cellGate.allow(BackgroundMonitor.isUiVisible(), haveFull, System.currentTimeMillis())) return;
         DecodedCells struct = VehicleProfile.uses32960CellTelemetry()
                 ? (raw != null && raw.length == 32 ? decodeCells32960(raw) : decodeCells4Header(raw))
                 : decodeCells(raw);

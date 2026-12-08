@@ -36,7 +36,7 @@ final class HistoryPage extends FrameLayout {
     private static final long RELOAD_MS = 30000L;
 
     private final ChargingUi ui;
-    private final TextView badge;
+    private final TextView badge, bgNotice;
     private final LinearLayout kpis, list;
     private HistoryModel model;
     private boolean visible, loading;
@@ -56,6 +56,8 @@ final class HistoryPage extends FrameLayout {
         TextView kicker = ui.kicker();
         ChargingUi.set(kicker, "Every charge, newest first");
         titles.addView(kicker);
+        bgNotice = ui.bgOffNotice();
+        titles.addView(bgNotice);
         head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         badge = ui.badge();
         ui.badge(badge, false);
@@ -103,10 +105,12 @@ final class HistoryPage extends FrameLayout {
         if (visible) load();
     }
 
+    void updateKeepAliveNotice() { ChargingUi.syncBgOffNotice(bgNotice); }
+
     void setVisibleNow(boolean visible) {
         this.visible = visible;
         removeCallbacks(tick);
-        if (visible) { load(); postDelayed(tick, RELOAD_MS); }
+        if (visible) { updateKeepAliveNotice(); load(); postDelayed(tick, RELOAD_MS); }
     }
 
     private void tick() {

@@ -1,5 +1,23 @@
 # Decisions
 
+## 2026-12-08 · 1.9.25 / 52：适度后台保活、STR 休眠恢复、前后台分级降频与设置开关
+
+- **适度保活与深度休眠（STR）恢复（无静音播放/1px/常驻 WakeLock 等激进手段）**：
+  - 新增 `BackgroundMonitor`（纯 Java 策略 + CE/DE 双写 Direct-Boot 安全偏好 `auto_start_keep_alive`，默认开启）与 `KeepAliveJobService`（Android 原生 `JobScheduler` 15 分钟持久化周期守护 + 划卡/意外销毁 3–15 s 一次性轻度恢复，辅以非精确 `AlarmManager.setAndAllowWhileIdle` 兜底，零额外敏感权限）。
+  - 升级 `BootReceiver`：支持 `BOOT_COMPLETED`、`LOCKED_BOOT_COMPLETED`、`USER_UNLOCKED`、`MY_PACKAGE_REPLACED`、`QUICKBOOT_POWERON` 与常见车机 `STR_WAKEUP` 广播，严格白名单校验，并在 `LOCKED_BOOT_COMPLETED` 期间检测 `UserManager.isUserUnlocked()` 避免 FBE 解锁前读 CE 存储崩溃；关闭开关时同步禁用组件、取消全部任务/闹钟并停止服务。
+  - 升级 `BatteryService`（`android:stopWithTask="false"`）：通知渠道静默 `IMPORTANCE_LOW`（API 31+ `FOREGROUND_SERVICE_IMMEDIATE`），运行期动态监听亮屏/解锁/插电/时间跳变/STR 唤醒并触发防抖 `BatteryDataHub.onSystemWake()`（仅在连接断开或超过 45 s 无新数据时静默重连 `EvccApiChannel` / `TcamChannel` / `VhalStream`，不打断健康连接）。
+- **前后台分级降频与关闭彻底释放**：
+  - `BatteryService` 冷启动直接进入低功耗后台态；`BatteryActivity` 在 `onResume`/`onPause` 切换前后台状态并在返回前台时立即刷新。
+  - 后台态自动降频：`NativeCanFallback` `600 ms → 2,500 ms`（仍低于 `FRESH_MS = 3500 ms` 保障日志不断档；EVCC 已提供 CAN BMS 电量时放宽至 `15 s`）、`TcamChannel` SSH 轮询 `5 s → 15 s`（精简 `CMD_POLL_BG` 跳过单体/温感/溯源码文件）且跳过 28 s `CMD_CATCH_15S` 10 ms 忙等循环（仅每 10 分钟刷新一次 SOH/电量窗口）、`dx11.poll` `5 s → 15 s`、`rangeExecutor` `20 s → 60 s`、`EvccApiChannel` 回退读 `10 s → 20 s`；纯 UI 信号（`ShowTypOfDTESet` / `ApvpBatteryStream` `POLLED` / `CELL_TEMP_ARRAY` 逐点温感）后台直接跳过；`CELL_UI_ARRAY` 首次采满后按 `每 120 s 采样 15 s` 占空比门控（约减少 87.5% 解码与锁竞争）。
+  - 关闭「开机自启并保活」后：`BootReceiver` 与 `BatteryActivity.onCreate` 均不启动前台服务，`BatteryActivity.onStop`（排除 `recreate` 配置变更）释放 `BatteryDataHub` 并调用 `VhalStream.shutdownShared()`，彻底停止所有后台线程与连接。
+- **设置开关与关闭态轻量提醒**：
+  - **设置 › 车辆与语言** 新增即时生效的「开机自启并保活」开关（默认 `开`；关闭时侧栏摘要附 `仅前台`）。
+  - 关闭状态下，**电耗 / 充电 / 历史 / 健康** 四页标题副标下方展示低存在感单行灰字提醒 `后台保活已关闭 · 仅打开时监测，数据可能不连续`（开启时 `View.GONE`，零像素改动；`oneLine` + `END` 省略防溢出）。
+- **验证分级**：
+  - 本地验证：`:battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease` 全部通过（含 `BackgroundMonitorTest`、`ReadOnlyPolicyTest`、`I18nStringsTest`）。
+  - 模拟器 / 固件 VM UI 巡检与实车验证：未执行（本机无 Android emulator，未触碰实车连接）。
+- 按用户授权递增版本至 `1.9.25`（`versionCode 52`），推送 `main` 与 `v1.9.25` 标签触发 GitHub Actions 官方签名发布与 EVCC 商店上传。
+
 ## 2026-12-08 · 1.9.24 / 51：全通道 SOH-P 功率衰减、等效满充循环与示意图页联动改造
 
 - **`HvBattPwrCdn`（SOH-P）跨车实证与统一通道接入**：

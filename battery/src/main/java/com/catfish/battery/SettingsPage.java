@@ -896,6 +896,16 @@ final class SettingsPage extends FrameLayout {
         int rated = VehicleProfile.ratedRangeKm();
         if (rated > 0) prow(vehicle, "Rated range", "Estimated from the car's rated remaining range across SOC", readOnly("≈ " + rated + " km"));
 
+        boolean keepAlive = BackgroundMonitor.isEnabled(getContext());
+        prow(vehicle, "Auto-start & keep alive",
+                "Starts after boot or deep sleep and logs lightly in the background. When off, only runs while open.",
+                spinner(new String[] { "On", "Off" }, keepAlive ? 0 : 1, i -> {
+                    boolean on = i == 0;
+                    BackgroundMonitor.setEnabled(getContext(), on);
+                    vehicleSummary();
+                    if (getContext() instanceof BatteryActivity) ((BatteryActivity) getContext()).keepAliveChanged(on);
+                }));
+
         String[] languages = { "中文", "English" };
         prow(vehicle, "Language", "中文 / English", spinner(languages, I18n.zh() ? 0 : 1, i -> {
             I18n.save(getContext(), i == 0 ? I18n.ZH : I18n.EN);
@@ -917,7 +927,8 @@ final class SettingsPage extends FrameLayout {
     }
 
     private void vehicleSummary() {
-        ChargingUi.set(summaries[S_VEHICLE], VehicleProfile.title() + " · " + (I18n.zh() ? "中文" : "English"));
+        String base = VehicleProfile.title() + " · " + (I18n.zh() ? "中文" : "English");
+        ChargingUi.set(summaries[S_VEHICLE], BackgroundMonitor.isEnabled(getContext()) ? base : base + " · " + I18n.t("Foreground only"));
     }
 
     // ---- Data connection: built-in channels vs EVCC Open API (with per-property fallback), applied at once ----

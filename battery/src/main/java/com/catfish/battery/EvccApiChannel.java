@@ -63,6 +63,7 @@ final class EvccApiChannel {
     private static final long BIND_TIMEOUT_MS = 15_000L;
     private static final long RANGE_MODE_POLL_S = 60L;
     private static final long READ_FALLBACK_POLL_S = 10L;
+    private static final BackgroundMonitor.CellDecodeGate CELL_GATE = new BackgroundMonitor.CellDecodeGate();
 
     /** Dedicated internal keys for CAN-only BMS signals (outside APVP / VHAL id ranges). */
     static final int CAN_ENERGY_LEFT = 0x7F010001;
@@ -929,6 +930,55 @@ final class EvccApiChannel {
         }
     }
 
+    /** Clears cell-array background gating and refreshes UI-only range mode when returning to foreground. */
+    static void onForegroundChanged(boolean visible) {
+        if (!visible) return;
+        CELL_GATE.reset();
+        onAppResume();
+        SessionProxy s;
+        long myEpoch;
+        synchronized (LOCK) {
+            if (!started || mode != Mode.EVCC || activeSession == null || worker == null || worker.isShutdown()) return;
+            if (!VehicleProfile.usesE245Protocols() && !VehicleProfile.usesLynk08Signals()) return;
+            s = activeSession;
+            myEpoch = epoch;
+            worker.execute(() -> readRangeModeOnce(myEpoch, s));
+        }
+    }
+
+    /** Gently reconnects EVCC Open API after head-unit deep sleep (STR) when disconnected or stale. */
+    static void onSystemWake() {
+        boolean needReconnect = false;
+        synchronized (LOCK) {
+            if (!started || mode != Mode.EVCC || appContext == null) return;
+            if (state == State.DISCONNECTED || state == State.WAITING_TO_RETRY) {
+                needReconnect = true;
+            } else if (state == State.CONNECTED
+                    && BackgroundMonitor.isStreamStaleAfterWake(lastDataAtMs, System.currentTimeMillis())) {
+                needReconnect = true;
+            }
+        }
+        if (needReconnect) {
+            Log.i(TAG, "EVCC session stale/disconnected after wake; reconnecting");
+            reconnect();
+        }
+    }
+
+    private static void readRangeModeOnce(long myEpoch, SessionProxy s) {
+        if (s == null || !BackgroundMonitor.shouldPollRangeMode(BackgroundMonitor.isUiVisible())) return;
+        synchronized (LOCK) {
+            if (epoch != myEpoch || activeSession != s) return;
+        }
+        Reading cur = reading(ApvpBatteryStream.RANGE_MODE, 1, 2);
+        if (cur != null && !Source.APVP.equals(cur.source)) return;
+        PropertySelector sel = VehicleProfile.usesLynk08Signals()
+                ? apvp("ShowTypOfDTESet") : PropertySelector.byName("ShowTypOfDTESet");
+        try {
+            PropertyRecord rec = s.readProperty(sel, true);
+            if (rec != null) acceptRecord(rec, System.currentTimeMillis());
+        } catch (RemoteException ignored) { }
+    }
+
     /**
      * EVCC Open API is the data channel (the default, or the driver's pick) and EVCC refuses it for want of the
      * driver's authorization: an explicit denial or a session without property.read.
@@ -1600,20 +1650,14 @@ final class EvccApiChannel {
             if (epoch != myEpoch || worker == null || worker.isShutdown()
                     || (!VehicleProfile.usesE245Protocols() && !VehicleProfile.usesLynk08Signals())) return;
             pollTask = worker.scheduleWithFixedDelay(() -> {
+                if (!BackgroundMonitor.shouldPollRangeMode(BackgroundMonitor.isUiVisible())) return;
                 SessionProxy s;
                 synchronized (LOCK) {
                     if (epoch != myEpoch || activeSession == null) return;
                     s = activeSession;
                 }
-                // ShowTypOfDTESet is an APVP control signal that is not pushed on change; read promptly and refresh every minute.
-                Reading cur = reading(ApvpBatteryStream.RANGE_MODE, 1, 2);
-                if (cur != null && !Source.APVP.equals(cur.source)) return;
-                PropertySelector sel = VehicleProfile.usesLynk08Signals()
-                        ? apvp("ShowTypOfDTESet") : PropertySelector.byName("ShowTypOfDTESet");
-                try {
-                    PropertyRecord rec = s.readProperty(sel, true);
-                    if (rec != null) acceptRecord(rec, System.currentTimeMillis());
-                } catch (RemoteException ignored) { }
+                // ShowTypOfDTESet is an APVP control signal that is not pushed on change; refresh while UI is visible.
+                readRangeModeOnce(myEpoch, s);
             }, 2L, RANGE_MODE_POLL_S, TimeUnit.SECONDS);
         }
     }
@@ -1622,7 +1666,8 @@ final class EvccApiChannel {
         synchronized (LOCK) {
             cancelTask(pollTask);
             if (epoch != myEpoch || worker == null || worker.isShutdown()) return;
-            pollTask = worker.scheduleWithFixedDelay(() -> {
+            long delayS = BackgroundMonitor.evccFallbackPollSeconds(BackgroundMonitor.isUiVisible());
+            pollTask = worker.schedule(() -> {
                 SessionProxy s;
                 List<PropertySelector> sels;
                 synchronized (LOCK) {
@@ -1631,7 +1676,8 @@ final class EvccApiChannel {
                     sels = activeSelectors;
                 }
                 pollReadBatch(myEpoch, s, sels);
-            }, READ_FALLBACK_POLL_S, READ_FALLBACK_POLL_S, TimeUnit.SECONDS);
+                scheduleReadFallbackPoll(myEpoch);
+            }, delayS, TimeUnit.SECONDS);
         }
     }
 
@@ -1949,6 +1995,9 @@ final class EvccApiChannel {
 
         // Special array/multiplex decoders
         if (key == ApvpBatteryStream.CELL_UI_ARRAY) {
+            int expected = VehicleProfile.seenCells();
+            boolean haveFull = expected > 0 && CELLS.size() >= expected;
+            if (!CELL_GATE.allow(BackgroundMonitor.isUiVisible(), haveFull, now)) return;
             int[] parsed = EvccApiProtocol.parseIntArray(rec.value);
             VehicleBatteryReader.DecodedCells decoded;
             if (VehicleProfile.uses32960CellTelemetry()) {
@@ -1975,6 +2024,7 @@ final class EvccApiChannel {
             return;
         }
         if (key == ApvpBatteryStream.CELL_TEMP_ARRAY) {
+            if (!BackgroundMonitor.shouldDecodeCellTemps(BackgroundMonitor.isUiVisible())) return;
             if (VehicleProfile.uses32960CellTelemetry()) {
                 int[] raw = extractStructPayload(EvccApiProtocol.parseIntArray(rec.value), 16);
                 VehicleBatteryReader.DecodedCellTemps decoded = raw == null ? null
@@ -2723,6 +2773,7 @@ final class EvccApiChannel {
     // ---- Test hooks (pure JVM unit tests without Android Context) ----
 
     static void resetForTest() {
+        CELL_GATE.reset();
         synchronized (LOCK) {
             cancelTask(retryTask); retryTask = null;
             cancelTask(bindTimeoutTask); bindTimeoutTask = null;

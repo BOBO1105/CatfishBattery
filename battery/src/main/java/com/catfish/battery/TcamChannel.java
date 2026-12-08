@@ -82,6 +82,15 @@ final class TcamChannel {
             + "echo '@@A15'; tail -c 3200 /tmp/AIC_15s_up 2>/dev/null; echo ''; "
             + "echo '@@END'";
 
+    private static final String CMD_POLL_BG =
+            "echo '@@A'; tail -c 1500 /tmp/AIC_1s_up 2>/dev/null; echo ''; "
+            + "echo '@@N'; tail -c 9000 /tmp/newenergy_1s_up 2>/dev/null; echo ''; "
+            + "echo '@@M'; tail -c 2000 /tmp/VMM_1s_up 2>/dev/null; echo ''; "
+            + "echo '@@M15'; tail -c 2600 /tmp/VMM_15s_up 2>/dev/null; echo ''; "
+            + "echo '@@N15'; tail -c 3200 /tmp/newenergy_15s_up 2>/dev/null; echo ''; "
+            + "echo '@@A15'; tail -c 3200 /tmp/AIC_15s_up 2>/dev/null; echo ''; "
+            + "echo '@@END'";
+
     /**
      * AIC_15s_up (SOH HvBattEgyCdn + HV coolant temps), newenergy_15s_up (BMS energy left/room, SOC window,
      * insulation resistance, cell balancing), and on vehicles like Lynk & Co Z20 also hvbattVoltage_event_up /
@@ -461,8 +470,36 @@ final class TcamChannel {
 
     private static void startPollingLocked(long initialDelayMs) {
         cancelPollLocked();
-        if (worker == null || worker.isShutdown()) return;
-        pollTask = worker.scheduleWithFixedDelay(TcamChannel::pollOnce, initialDelayMs, POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
+        if (worker == null || worker.isShutdown() || !enabled || !hasCredentials()) return;
+        pollTask = worker.schedule(TcamChannel::pollOnce, Math.max(0L, initialDelayMs), TimeUnit.MILLISECONDS);
+    }
+
+    /** Reschedules SSH polling immediately on foreground resume, or relaxes cadence in background. */
+    static void onForegroundChanged(boolean visible) {
+        synchronized (TcamChannel.class) {
+            if (!enabled || !hasCredentials() || state == State.AUTH_FAILED || state == State.NEEDS_SHELL_PERMISSION) return;
+            if (worker == null || worker.isShutdown()) return;
+            if (visible) {
+                startPollingLocked(0L);
+            } else {
+                startPollingLocked(BackgroundMonitor.tcamPollIntervalMs(false));
+            }
+        }
+    }
+
+    /** Gently resets a stale/half-open TCAM SSH session after head-unit deep sleep (STR). */
+    static void onSystemWake() {
+        synchronized (TcamChannel.class) {
+            if (!enabled || !hasCredentials() || state == State.AUTH_FAILED || state == State.NEEDS_SHELL_PERMISSION) return;
+            if (worker == null || worker.isShutdown()) return;
+            long now = System.currentTimeMillis();
+            boolean stale = latest != null && BackgroundMonitor.isStreamStaleAfterWake(latest.timestampMs, now);
+            if (stale || state == State.ERROR || session == null || !session.isConnected()) {
+                closeSessionLocked();
+                consecutiveErrors = 0;
+                startPollingLocked(500L);
+            }
+        }
     }
 
     private static void cancelPollLocked() {
@@ -474,18 +511,23 @@ final class TcamChannel {
 
     private static void pollOnce() {
         if (!enabled || !hasCredentials()) return;
-        // Simple backoff after repeated connection failures so we never spam SYN_FLOOD (5/s limit on TCAM).
-        if (consecutiveErrors > 0) {
-            int skip = Math.min(6, consecutiveErrors);
-            if ((System.currentTimeMillis() / POLL_INTERVAL_MS) % skip != 0) return;
-        }
+        boolean keepPolling = true;
         try {
+            // Simple backoff after repeated connection failures so we never spam SYN_FLOOD (5/s limit on TCAM).
+            long cadenceMs = BackgroundMonitor.tcamPollIntervalMs(BackgroundMonitor.isUiVisible());
+            if (consecutiveErrors > 0) {
+                int skip = Math.min(6, consecutiveErrors);
+                if ((System.currentTimeMillis() / Math.max(1L, cadenceMs)) % skip != 0) return;
+            }
             Session s = ensureSession();
             if (schemas == null || !schemas.hasAny()) {
                 String schemaOut = execReadOnly(s, CMD_SCHEMAS);
                 schemas = TcamParser.parseSchemasOutput(schemaOut);
             }
-            String pollOut = execReadOnly(s, CMD_POLL);
+            boolean fg = BackgroundMonitor.isUiVisible();
+            TcamSnapshot prevSnap = latest;
+            String cmd = (fg || prevSnap == null || prevSnap.cellCount() == 0) ? CMD_POLL : CMD_POLL_BG;
+            String pollOut = execReadOnly(s, cmd);
             long now = System.currentTimeMillis();
             TcamSnapshot parsed = TcamParser.parsePollOutput(pollOut, schemas, now);
             if (parsed.hasAny()) {
@@ -531,6 +573,7 @@ final class TcamChannel {
                 }
             }
         } catch (MissingShellPermissionException e) {
+            keepPolling = false;
             synchronized (TcamChannel.class) {
                 closeSessionLocked();
                 cancelPollLocked();
@@ -542,6 +585,7 @@ final class TcamChannel {
             String msg = e.getMessage() == null ? "" : e.getMessage();
             boolean authFail = msg.toLowerCase(java.util.Locale.US).contains("auth fail")
                     || msg.toLowerCase(java.util.Locale.US).contains("auth cancel");
+            if (authFail) keepPolling = false;
             synchronized (TcamChannel.class) {
                 closeSessionLocked();
                 schemas = null;
@@ -565,6 +609,14 @@ final class TcamChannel {
                 detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             }
             notifyListeners();
+        } finally {
+            if (keepPolling) {
+                synchronized (TcamChannel.class) {
+                    if (enabled && hasCredentials() && state != State.AUTH_FAILED && state != State.NEEDS_SHELL_PERMISSION) {
+                        startPollingLocked(BackgroundMonitor.tcamPollIntervalMs(BackgroundMonitor.isUiVisible()));
+                    }
+                }
+            }
         }
     }
 
@@ -616,8 +668,7 @@ final class TcamChannel {
         boolean hasFresh15s = cur != null && Double.isFinite(cur.hvCoolantInC) && Double.isFinite(cur.sohPct);
         boolean cellsStale = cur == null || cur.cellCount() == 0
                 || (cur.cellsAtMs > 0 && (nowMs - cur.cellsAtMs) > CATCH_15S_CELL_REFRESH_MS);
-        long interval = !hasFresh15s ? CATCH_15S_RETRY_MS
-                : cellsStale ? CATCH_15S_CELL_REFRESH_MS : CATCH_15S_REFRESH_MS;
+        long interval = BackgroundMonitor.tcamCatch15sIntervalMs(BackgroundMonitor.isUiVisible(), hasFresh15s, cellsStale);
         if (lastCatch15sAtMs > 0 && (nowMs - lastCatch15sAtMs) < interval) return;
         catch15sRunning = true;
         lastCatch15sAtMs = nowMs;

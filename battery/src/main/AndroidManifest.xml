@@ -41,14 +41,28 @@
             </intent-filter>
         </activity>
 
-        <!-- Keeps the reader and the charge logger running while no page is open. -->
-        <service android:name=".BatteryService" android:exported="false" />
+        <!-- Keeps the reader and the charge logger running at low cadence while no page is open (when enabled). -->
+        <service
+            android:name=".BatteryService"
+            android:exported="false"
+            android:stopWithTask="false" />
+
+        <!-- Moderate persisted JobScheduler watchdog (15 min) for reboot / STR recovery when keep-alive is enabled. -->
+        <service
+            android:name=".KeepAliveJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="ecarx.intent.action.STR_WAKEUP" />
+                <action android:name="com.ecarx.power.action.STR_WAKEUP" />
             </intent-filter>
         </receiver>
     </application>

@@ -32,7 +32,7 @@ final class EnergyPage extends FrameLayout {
     private final SharedPreferences prefs;
     private String range;
     private final List<TextView> rangeButtons = new ArrayList<>();
-    private final TextView kicker;
+    private final TextView kicker, bgNotice;
     private final List<TextView[]> tiles = new ArrayList<>();
     private final LinearLayout tripRows;
     private boolean visible;
@@ -54,6 +54,8 @@ final class EnergyPage extends FrameLayout {
         titles.addView(ui.title("Energy use"));
         kicker = ui.kicker();
         titles.addView(kicker);
+        bgNotice = ui.bgOffNotice();
+        titles.addView(bgNotice);
         head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(rangeRail());
         LinearLayout.LayoutParams headLp = ChargingUi.fillWidth();
@@ -96,10 +98,12 @@ final class EnergyPage extends FrameLayout {
         ChargingUi.set(kicker, ChargingModel.rangeLabel(range));
     }
 
+    void updateKeepAliveNotice() { ChargingUi.syncBgOffNotice(bgNotice); }
+
     void setVisibleNow(boolean visible) {
         this.visible = visible;
         removeCallbacks(tick);
-        if (visible) { load(); postDelayed(tick, RELOAD_MS); }
+        if (visible) { updateKeepAliveNotice(); load(); postDelayed(tick, RELOAD_MS); }
     }
 
     private void tick() {

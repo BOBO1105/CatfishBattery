@@ -67,19 +67,55 @@ final class VhalStream {
     // the server drops an older stream that uses the same client_id, so each instance has its own
     private final String clientId = "catfish_battery_vhal_" + UUID.randomUUID().toString().substring(0, 8);
     private volatile boolean connected;
+    private volatile boolean stopped;
+    private volatile ManagedChannel activeChannel;
+    private volatile long lastBatchAtMs;
+    private Thread loopThread;
 
     private VhalStream() { }
 
-    /** The one shared stream, started on first use; it feeds the int / float caches for the life of the process. */
+    /** The one shared stream, started on first use and stopped cleanly when the hub has zero active consumers. */
     static synchronized VhalStream shared() {
         if (shared == null) {
             shared = new VhalStream();
             shared.listeners.add(CACHE);
             Thread loop = new Thread(shared::run, "CatfishBatteryVhal");
             loop.setDaemon(true);
+            shared.loopThread = loop;
             loop.start();
         }
         return shared;
+    }
+
+    /** Stops the shared loopback gRPC thread when all consumers release (e.g. keep-alive turned off). */
+    static synchronized void shutdownShared() {
+        VhalStream s = shared;
+        if (s == null) return;
+        shared = null;
+        s.stopped = true;
+        ManagedChannel ch = s.activeChannel;
+        s.activeChannel = null;
+        if (ch != null) {
+            try { ch.shutdownNow(); } catch (RuntimeException ignored) { }
+        }
+        if (s.loopThread != null) s.loopThread.interrupt();
+        s.connected = false;
+        INTS.clear();
+        FLOATS.clear();
+    }
+
+    /** Gently drops a half-open VHAL stream after deep sleep (STR) so the loop reconnects. */
+    static void onSystemWake() {
+        VhalStream s;
+        synchronized (VhalStream.class) { s = shared; }
+        if (s == null || s.stopped) return;
+        if (s.connected && BackgroundMonitor.isStreamStaleAfterWake(s.lastBatchAtMs, System.currentTimeMillis())) {
+            ManagedChannel ch = s.activeChannel;
+            if (ch != null) {
+                Log.i(TAG, "VHAL stream stale after wake; reconnecting");
+                try { ch.shutdownNow(); } catch (RuntimeException ignored) { }
+            }
+        }
     }
 
     /**
@@ -106,7 +142,7 @@ final class VhalStream {
     void removeListener(Listener l) { listeners.remove(l); }
 
     private void run() {
-        while (true) {
+        while (!stopped && !Thread.currentThread().isInterrupted()) {
             ManagedChannel channel = null;
             try {
                 Metadata headers = new Metadata();
@@ -114,10 +150,11 @@ final class VhalStream {
                 headers.put(Metadata.Key.of("client_id", Metadata.ASCII_STRING_MARSHALLER), clientId);
                 channel = OkHttpChannelBuilder.forAddress("localhost", 40004).usePlaintext()
                         .intercept(MetadataUtils.newAttachHeadersInterceptor(headers)).build();
+                activeChannel = channel;
                 CountDownLatch ended = new CountDownLatch(1);
                 ClientCall<byte[], byte[]> stream = channel.newCall(STREAM, CallOptions.DEFAULT);
                 ClientCalls.asyncServerStreamingCall(stream, new byte[0], new StreamObserver<byte[]>() {
-                    @Override public void onNext(byte[] batch) { decodeBatch(batch, listeners); setConnected(true); }
+                    @Override public void onNext(byte[] batch) { lastBatchAtMs = System.currentTimeMillis(); decodeBatch(batch, listeners); setConnected(true); }
                     @Override public void onError(Throwable t) { Log.w(TAG, "VHAL stream closed: " + t.getMessage()); ended.countDown(); }
                     @Override public void onCompleted() { ended.countDown(); }
                 });
@@ -139,8 +176,10 @@ final class VhalStream {
                 Log.w(TAG, "VHAL stream unavailable: " + e.getMessage());
             } finally {
                 setConnected(false);
+                if (activeChannel == channel) activeChannel = null;
                 if (channel != null) channel.shutdownNow();
             }
+            if (stopped) return;
             try { Thread.sleep(RETRY_MS); } catch (InterruptedException e) { return; }
         }
     }
