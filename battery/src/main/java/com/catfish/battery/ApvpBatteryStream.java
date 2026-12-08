@@ -168,9 +168,12 @@ final class ApvpBatteryStream implements AutoCloseable {
                 || key == VehicleBatteryReader.ISG_CURRENT_A || key == VehicleBatteryReader.ISG_VOLTAGE_V;
     }
 
+    static boolean isApvpTireTemp(int key) {
+        return key >= DX11_TIRE_T_FL && key <= DX11_TIRE_T_RR;
+    }
+
     static boolean isZ20OnlyApvp(int key) {
-        return key == FULL_RANGE || key == DX11_CHARGE_TARGET_FB
-                || (key >= DX11_TIRE_T_FL && key <= DX11_TIRE_T_RR);
+        return key == FULL_RANGE || key == DX11_CHARGE_TARGET_FB || isApvpTireTemp(key);
     }
 
     static boolean lynk08ValueValid(int key, double value) {
@@ -272,7 +275,9 @@ final class ApvpBatteryStream implements AutoCloseable {
                 if (!lynk08ScalarSupported(IDS[i]) || table == null) continue;
                 if (VehicleProfile.usesLynk08Signals()) {
                     if (!VehicleProfile.hasCombustionEngine() && isDx11HybridOnlyApvp(IDS[i])) continue;
-                    if (VehicleProfile.hasCombustionEngine() && isZ20OnlyApvp(IDS[i])) continue;
+                    if (!VehicleProfile.usesApvpTireTemps() && isApvpTireTemp(IDS[i])) continue;
+                    if (!VehicleProfile.usesApvpChargeTargetFeedback() && IDS[i] == DX11_CHARGE_TARGET_FB) continue;
+                    if (!VehicleProfile.usesDirectRatedRangeSignal() && IDS[i] == FULL_RANGE) continue;
                 }
             } else if ((IDS[i] >= DX11_DISPLAY_SOC && IDS[i] <= DX11_TOTAL_CHRG_MIN)
                     || (IDS[i] >= DX11_CHARGE_TARGET_FB && IDS[i] <= DX11_TIRE_T_RR)) {

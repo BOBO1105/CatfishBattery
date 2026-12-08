@@ -223,7 +223,7 @@ public class VehicleProfileTest {
     @Test public void dx11ScopesObservationsAndKeepsCapacitySeparateFromAvailableEnergy() throws Exception {
         assertSame(VehicleProfile.Model.LYNK_08, VehicleProfile.detectModel("DX11", "", null));
         assertSame(VehicleProfile.Model.LYNK_08, VehicleProfile.detectModel("", "DX11", null));
-        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("DX110", "p171", null));
+        assertSame(VehicleProfile.Model.GENERIC, VehicleProfile.detectModel("DX110", "p199", null));
         VehicleProfile.setDetectedModel(VehicleProfile.Model.EX5);
         VehicleProfile.observeCells(116);
         VehicleProfile.observeUsableEnergy(42_000);

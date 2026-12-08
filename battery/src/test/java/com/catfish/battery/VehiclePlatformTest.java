@@ -15,7 +15,9 @@ public class VehiclePlatformTest {
     @Test public void knownProducts() {
         assertEquals(VehiclePlatform.LYNK_08, VehiclePlatform.of("DX11"));
         assertNull(VehiclePlatform.of("dx110_car"));
-        assertNull(VehiclePlatform.of("p171"));
+        assertNull(VehiclePlatform.of("p199"));
+        assertEquals(VehiclePlatform.LYNK_07, VehiclePlatform.of("se1000_ds11_slave_car"));
+        assertEquals(VehiclePlatform.GALAXY_XINGYAO_8, VehiclePlatform.of("se1000_p171_slave_car"));
         assertEquals(VehiclePlatform.EX5, VehiclePlatform.of("antora1000_e245_plus")); // this car: ro.build.product
         assertEquals(VehiclePlatform.EX5, VehiclePlatform.of("antora1000_e245_plus_car")); // its ro.product.name
         assertEquals(VehiclePlatform.EX5_EMI, VehiclePlatform.of("antora1000_P145_car"));

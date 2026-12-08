@@ -32,6 +32,9 @@ final class VehicleProfile {
         LYNK_08("领克 08", "Lynk & Co 08", "DX11"),
         // 2026 Lynk & Co 08 EM-P (DX11-A1, GEEA 3.0): an E245-family data car, not the 2023 DX11's protocol
         LYNK_08_2026("领克 08（26 款）", "Lynk & Co 08 (2026)", "DX11-A1"),
+        // Lynk & Co 07 EM-P (se1000_ds11_slave) and Galaxy Xingyao 8 (se1000_p171_slave): SiEngine SE1000 PHEVs.
+        LYNK_07("领克 07", "Lynk & Co 07", "DS11"),
+        GALAXY_XINGYAO_8("银河星耀 8", "Galaxy Xingyao 8", "P171"),
         // Lynk & Co Z20 (pure EV, se1000_e335_slave): SiEngine VHAL ids matching DX11, but a BEV with no hybrid signals.
         LYNK_Z20("领克 Z20", "Lynk & Co Z20", "E335"),
         // Lynk & Co 10 EV (pure 800 V EV, E371-A2 / DHU067L): E245-family route with 800 V / 900 V and GB/T 32960 signals.
@@ -108,6 +111,11 @@ final class VehicleProfile {
         // (e.g. "E22H___7", "E22H___5", "E22H___4"). Exclude dash-suffixed variants like "E22H-B1" (aligned with
         // EX2/E245) as well as overseas EX2 (E22) and generic IHU801G builds.
         if (e22hCode(m)) return new Identification(Model.XINGYUAN, "Build.MODEL");
+        // Diagnostic exports 2026-12-08: SiEngine SE1000 PHEVs (DS11 Lynk & Co 07, P171 Galaxy Xingyao 8).
+        if (isLynk07Code(m)) return new Identification(Model.LYNK_07, "Build.MODEL");
+        if (platform == VehiclePlatform.LYNK_07) return new Identification(Model.LYNK_07, "Build.PRODUCT");
+        if (isXingyao8Code(m)) return new Identification(Model.GALAXY_XINGYAO_8, "Build.MODEL");
+        if (platform == VehiclePlatform.GALAXY_XINGYAO_8) return new Identification(Model.GALAXY_XINGYAO_8, "Build.PRODUCT");
         // Owner-supplied diagnostic 2026-11-25: Build.MODEL se1000_e335_slave, PRODUCT se1000_e335_slave_car,
         // Android 11, pure EV. Match the e335 code on either build field, ahead of the generic Geely-name checks.
         if (isZ20Code(m)) return new Identification(Model.LYNK_Z20, "Build.MODEL");
@@ -137,6 +145,18 @@ final class VehicleProfile {
     /** Z20's build model is se1000_e335_slave; accept the bare e335 code too (normalized lower-case). */
     private static boolean isZ20Code(String model) {
         return model.equals("e335") || model.equals("se1000_e335_slave");
+    }
+
+    private static boolean isLynk07Code(String model) {
+        return model.equals("ds11") || model.equals("se1000_ds11_slave");
+    }
+
+    private static boolean isXingyao8Code(String model) {
+        return model.equals("p171") || model.equals("se1000_p171_slave");
+    }
+
+    private static boolean isSiEngineModel(Model m) {
+        return m == Model.LYNK_08 || m == Model.LYNK_07 || m == Model.GALAXY_XINGYAO_8 || m == Model.LYNK_Z20;
     }
 
     private static boolean oldDx11Code(String model) {
@@ -470,15 +490,15 @@ final class VehicleProfile {
                 || detected == Model.LYNK_10_EV)
                 && selected != null && selected != detected)
             return Route.UNMATCHED;
-        // a 2026 Lynk 08 never reads through the 2023 DX11 or Z20 SiEngine vendor ids, even when picked by hand
-        if (detected == Model.LYNK_08_2026 && (selected == Model.LYNK_08 || selected == Model.LYNK_Z20))
+        // a 2026 Lynk 08 never reads through the 2023 DX11 or other SiEngine vendor ids, even when picked by hand
+        if (detected == Model.LYNK_08_2026 && isSiEngineModel(selected))
             return Route.UNMATCHED;
-        // DX11 (2023 Lynk 08 PHEV) and E335 (Lynk Z20 BEV) share the SiEngine VHAL route but have distinct APVP tables
-        // and capabilities; manual overrides away from either detected car stay unmatched rather than misrouting.
-        if ((detected == Model.LYNK_08 || detected == Model.LYNK_Z20) && selected != null && selected != detected)
+        // SiEngine SE1000 platforms (DX11, DS11, P171, E335) share the VHAL route but have distinct APVP tables
+        // and capabilities; manual overrides away from a detected SiEngine car stay unmatched rather than misrouting.
+        if (isSiEngineModel(detected) && selected != null && selected != detected)
             return Route.UNMATCHED;
         Model active = selected == null ? detected : selected;
-        if (active == Model.LYNK_Z20 || active == Model.LYNK_08) return Route.DX11;
+        if (isSiEngineModel(active)) return Route.DX11;
         if (active == Model.XINGYUAN) return Route.E22H;
         return Route.E245;
     }
@@ -495,8 +515,11 @@ final class VehicleProfile {
     static boolean hasNativeVhalStream() { return hasNativeGrpcStreams() && !readsCapiHybridTelemetry(); }
     /** APVP signal config filename under /vendor/etc/transfers/libapvp for SiEngine (Route.DX11) vehicles. */
     static String dx11ApvpTableName() {
-        return usesLynk08Signals() && !hasCombustionEngine()
-                ? "e335_cn_apvp_signal_config.json" : "dx11_cn_apvp_signal_config.json";
+        Model m = model();
+        if (m == Model.LYNK_Z20) return "e335_cn_apvp_signal_config.json";
+        if (m == Model.LYNK_07) return "ds11_cn_apvp_signal_config.json";
+        if (m == Model.GALAXY_XINGYAO_8) return "p171_cn_apvp_signal_config.json";
+        return "dx11_cn_apvp_signal_config.json";
     }
     /**
      * Real-car verified on Z20 (2026-12-03, ShowTypOfDTESet=2 dynamic): APVP DstEstimdToEmptyForDrvgElec (394 km at
@@ -505,17 +528,22 @@ final class VehicleProfile {
      */
     static boolean usesDirectRatedRangeSignal() { return usesLynk08Signals() && !hasCombustionEngine(); }
     /**
-     * Real-car verified on Z20 (2026-12-03): VHAL TIRE_TEMPERATURE (0x27607477) carries a -100 °C firmware offset
-     * (-81 / -77 °C vs 20 °C ambient), while APVP LeFrnt/RiFrnt/LeRe/RiReTireMsgT report exact °C (19 / 19 / 23 / 19).
+     * Real-car verified on Z20 (2026-12-03), P171 Galaxy Xingyao 8 & DS11 Lynk & Co 07 (2026-12-08): VHAL
+     * TIRE_TEMPERATURE (0x27607477) carries a -100 °C offset on Z20/P171 (-73..-81 °C) and a glitchy FL reading
+     * on DS11 (250.12 °C), while APVP LeFrnt/RiFrnt/LeRe/RiReTireMsgT report exact °C on all three.
      */
-    static boolean usesApvpTireTemps() { return usesLynk08Signals() && !hasCombustionEngine(); }
+    static boolean usesApvpTireTemps() { return usesLynk08Signals() && model() != Model.LYNK_08; }
     /** Pure-EV single traction bus: WhlMotSys carries the sole traction motor (IsgUDc/Idc stay 0 V / 0 A). */
     static boolean usesWhlMotSingleMotor() {
         return (usesLynk08Signals() && !hasCombustionEngine()) || uses800vPackSignals();
     }
-    /** Charge target SOC comes from APVP/CAN BookChrgnTarValFb (Z20 lacks VHAL target; E371-A2 Prpsn* stays 0). */
+    /** Charge target SOC comes from APVP/CAN BookChrgnTarValFb (Z20, DS11, P171 lack VHAL 559968916; E371-A2 Prpsn* stays 0). */
     static boolean usesApvpChargeTargetFeedback() {
-        return (usesLynk08Signals() && !hasCombustionEngine()) || uses800vPackSignals();
+        return (usesLynk08Signals() && model() != Model.LYNK_08) || uses800vPackSignals();
+    }
+    /** Newer SiEngine SE1000 builds (Z20, DS11, P171) report cluster SOC on VHAL 0x2160805e (559972446) instead of DX11's 559972461. */
+    static boolean usesNewSiEngineClusterSoc() {
+        return usesLynk08Signals() && model() != Model.LYNK_08;
     }
     /** 800 V GEEA 3.0 pure EV (E371-A2): HvBattUDc is halved and HvBattIDc1 is dead zero; use 800 V / 900 V signals. */
     static boolean uses800vPackSignals() { return usesE245Protocols() && model() == Model.LYNK_10_EV; }

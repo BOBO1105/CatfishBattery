@@ -197,10 +197,24 @@ final class Lynk08Vhal {
         return s == Signal.Z20_CLUSTER || s == Signal.CHARGING_RANGE;
     }
 
-    /** VHAL tire temperature carries a -100 °C offset on Z20; APVP LeFrnt/RiFrnt/LeRe/RiReTireMsgT replace it there. */
+    /** VHAL tire temperature carries a -100 °C offset on Z20/P171 and FL glitch on DS11; APVP TireMsgT replace it there. */
     static boolean isVhalTireTemp(Signal s) {
         return s == Signal.TIRE_TEMP_FL || s == Signal.TIRE_TEMP_FR
                 || s == Signal.TIRE_TEMP_RL || s == Signal.TIRE_TEMP_RR;
+    }
+
+    /** VHAL tire pressure reports kPa (e.g. 254.0) on P171 and bar (e.g. 2.40) on DX11/DS11/Z20. */
+    static boolean isVhalTirePressure(Signal s) {
+        return s == Signal.TIRE_PRESSURE_FL || s == Signal.TIRE_PRESSURE_FR
+                || s == Signal.TIRE_PRESSURE_RL || s == Signal.TIRE_PRESSURE_RR;
+    }
+
+    /** Normalizes kPa tire pressure (50..600 kPa -> 0.50..6.00 bar) while leaving bar readings untouched. */
+    static double normalizeValue(Signal s, double value) {
+        if (isVhalTirePressure(s) && value >= 50.0 && value <= 600.0) {
+            return Math.round(value) / 100.0;
+        }
+        return value;
     }
 
     static boolean isDcChargingState(double v) { return v == 15 || v == 24 || v == 28; }
@@ -350,8 +364,9 @@ final class Lynk08Vhal {
     synchronized void update(int id, int area, double value, boolean floating) {
         Signal s = byIdAndArea(id, area);
         if (s == null) return;
-        if (floating != s.integerType() && s.valid(value)) {
-            stream.put(s, value);
+        double normalized = normalizeValue(s, value);
+        if (floating != s.integerType() && s.valid(normalized)) {
+            stream.put(s, normalized);
             updatedAt = System.currentTimeMillis();
         } else {
             invalidate(id, area);
@@ -373,11 +388,17 @@ final class Lynk08Vhal {
         Object car = CarProps.manager(context);
         Map<Signal, Double> current = new EnumMap<>(Signal.class);
         for (Signal s : Signal.values()) {
-            if (!VehicleProfile.hasCombustionEngine() && (isHybridOnly(s) || (VehicleProfile.usesApvpTireTemps() && isVhalTireTemp(s)))) continue;
-            if (VehicleProfile.hasCombustionEngine() && isZ20Only(s)) continue;
+            if (!VehicleProfile.hasCombustionEngine() && isHybridOnly(s)) continue;
+            if (VehicleProfile.usesApvpTireTemps() && isVhalTireTemp(s)) continue;
+            if (VehicleProfile.usesApvpChargeTargetFeedback() && s == Signal.CHARGE_TARGET) continue;
+            if (s == Signal.Z20_CLUSTER && !VehicleProfile.usesNewSiEngineClusterSoc()) continue;
+            if (s == Signal.CHARGING_RANGE && VehicleProfile.hasCombustionEngine()) continue;
             synchronized (this) { if (stream.containsKey(s)) continue; }
             Number result = CarProps.readArea(car, s.id, s.area, s.integerType() ? Integer.class : Float.class);
-            if (result != null && s.valid(result.doubleValue())) current.put(s, result.doubleValue());
+            if (result != null) {
+                double normalized = normalizeValue(s, result.doubleValue());
+                if (s.valid(normalized)) current.put(s, normalized);
+            }
         }
         synchronized (this) {
             manager.clear();

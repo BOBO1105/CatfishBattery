@@ -1430,6 +1430,9 @@ final class EvccApiChannel {
             // Keeping both scoped sources subscribed lets a currently-off source come back online.
             boolean hybrid = VehicleProfile.hasCombustionEngine();
             boolean apvpTireT = VehicleProfile.usesApvpTireTemps();
+            boolean apvpChargeTarget = VehicleProfile.usesApvpChargeTargetFeedback();
+            boolean newClusterSoc = VehicleProfile.usesNewSiEngineClusterSoc();
+            boolean directRated = VehicleProfile.usesDirectRatedRangeSignal();
             List<PropertySelector> selectors = new ArrayList<>(DX11_KEYS.size() + 1);
             for (Map.Entry<PropertySelector, Integer> e : DX11_KEYS.entrySet()) {
                 PropertySelector sel = e.getKey();
@@ -1437,12 +1440,17 @@ final class EvccApiChannel {
                 if (Source.VHAL.equals(sel.source) && sel.id != null) {
                     Lynk08Vhal.Signal sig = Lynk08Vhal.byIdAndArea(sel.id.intValue(), sel.areaId == null ? 0 : sel.areaId);
                     if (sig != null) {
-                        if (!hybrid && (Lynk08Vhal.isHybridOnly(sig) || (apvpTireT && Lynk08Vhal.isVhalTireTemp(sig)))) continue;
-                        if (hybrid && Lynk08Vhal.isZ20Only(sig)) continue;
+                        if (!hybrid && Lynk08Vhal.isHybridOnly(sig)) continue;
+                        if (apvpTireT && Lynk08Vhal.isVhalTireTemp(sig)) continue;
+                        if (apvpChargeTarget && sig == Lynk08Vhal.Signal.CHARGE_TARGET) continue;
+                        if (sig == Lynk08Vhal.Signal.Z20_CLUSTER && !newClusterSoc) continue;
+                        if (sig == Lynk08Vhal.Signal.CHARGING_RANGE && hybrid) continue;
                     }
                 } else if (Source.APVP.equals(sel.source)) {
                     if (!hybrid && ApvpBatteryStream.isDx11HybridOnlyApvp(key)) continue;
-                    if (hybrid && ApvpBatteryStream.isZ20OnlyApvp(key)) continue;
+                    if (!apvpTireT && ApvpBatteryStream.isApvpTireTemp(key)) continue;
+                    if (!apvpChargeTarget && key == ApvpBatteryStream.DX11_CHARGE_TARGET_FB) continue;
+                    if (!directRated && key == ApvpBatteryStream.FULL_RANGE) continue;
                 }
                 selectors.add(sel);
             }
@@ -2064,6 +2072,7 @@ final class EvccApiChannel {
             return;
         }
         double value = dx11Number(rec.value, d.dataType);
+        if (vhalSig != null) value = Lynk08Vhal.normalizeValue(vhalSig, value);
         boolean valid;
         if (odometer) {
             value = target.kilometres(value, rec.value.type);

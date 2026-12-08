@@ -68,7 +68,7 @@ final class ApvpSignalConfig {
         return loadPlatformTable(root, "dx11_cn_apvp_signal_config.json");
     }
 
-    /** Loads one explicit platform APVP signal table file (e.g. dx11_cn_apvp_signal_config.json or e335_cn_apvp_signal_config.json). */
+    /** Loads one explicit platform APVP signal table file (e.g. dx11_cn_apvp_signal_config.json, ds11_cn_apvp_signal_config.json, p171_cn_apvp_signal_config.json, or e335_cn_apvp_signal_config.json). */
     static Map<String, Integer> loadPlatformTable(File root, String fileName) {
         if (root == null || fileName == null || fileName.isEmpty()) return null;
         return read(new File(root, fileName));
