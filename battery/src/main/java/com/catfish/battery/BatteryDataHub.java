@@ -418,8 +418,7 @@ final class BatteryDataHub {
         json = json.substring(0, json.length() - 1) + ",\"socCar\":" + (carSoc == null ? "null" : carSoc)
                 + ",\"dataChannel\":\"" + EvccApiChannel.modeName() + "\""
                 + ",\"signals\":" + CarSignals.valuesJson()
-                + ",\"bms\":" + (bms == null ? "null" : "{\"leftWh\":" + Math.round(bms.leftWh) + ",\"roomWh\":" + Math.round(bms.roomWh)
-                        + ",\"sohPct\":" + (Double.isFinite(bms.sohPct) ? bms.sohPct : "null") + ",\"ageMs\":" + (now - bms.atMs) + "}")
+                + ",\"bms\":" + bmsJson(bms, now)
                 + ",\"socWindow\":" + (Double.isFinite(VehicleProfile.socWindowMin())
                         ? "{\"min\":" + VehicleProfile.socWindowMin() + ",\"max\":" + VehicleProfile.socWindowMax() + "}" : "null") + "}";
         DoipSnapshot activeDoip = isDoipActiveForVehicle() ? latestDoip : null;
@@ -432,6 +431,41 @@ final class BatteryDataHub {
                 + ",\"leftParkMs\":" + s.trip.leftParkMs() + "}";
         boolean parked = gear != null && gear == SohRecorder.GEAR_PARK;
         return TcamFusion.apply(applyDoipSafe(out, activeDoip, now, parked), activeTcam, now);
+    }
+
+    private static String bmsJson(PackEnergy.Reading bms, long now) {
+        double sohPower = bms != null && Double.isFinite(bms.sohPowerPct) ? bms.sohPowerPct : PackEnergy.sohPowerPct(now);
+        String sohPowerSrc = Double.isFinite(sohPower) ? PackEnergy.sohPowerSource(now) : "";
+        double totChrgCap = PackEnergy.totChrgCapAh(now);
+        double totDchaCap = PackEnergy.totDchaCapAh(now);
+        double totChrgEgy = PackEnergy.totChrgEgyWh(now);
+        double totDchaEgy = PackEnergy.totDchaEgyWh(now);
+        double cycles = PackEnergy.equivCycles(totDchaCap, totChrgCap, VehicleProfile.capacityAh());
+        if (bms == null && !Double.isFinite(sohPower) && !Double.isFinite(totChrgCap) && !Double.isFinite(totDchaCap)
+                && !Double.isFinite(totChrgEgy) && !Double.isFinite(totDchaEgy)) {
+            return "null";
+        }
+        try {
+            org.json.JSONObject o = new org.json.JSONObject();
+            if (bms != null) {
+                o.put("leftWh", Math.round(bms.leftWh));
+                o.put("roomWh", Math.round(bms.roomWh));
+                o.put("sohPct", Double.isFinite(bms.sohPct) ? bms.sohPct : org.json.JSONObject.NULL);
+                o.put("ageMs", now - bms.atMs);
+            }
+            if (Double.isFinite(sohPower)) {
+                o.put("sohPowerPct", sohPower);
+                if (!sohPowerSrc.isEmpty()) o.put("sohPowerSource", sohPowerSrc);
+            }
+            if (Double.isFinite(totChrgCap)) o.put("totChrgCapAh", totChrgCap);
+            if (Double.isFinite(totDchaCap)) o.put("totDchaCapAh", totDchaCap);
+            if (Double.isFinite(totChrgEgy)) o.put("totChrgEgyWh", totChrgEgy);
+            if (Double.isFinite(totDchaEgy)) o.put("totDchaEgyWh", totDchaEgy);
+            if (Double.isFinite(cycles)) o.put("equivCycles", cycles);
+            return o.toString();
+        } catch (org.json.JSONException e) {
+            return "null";
+        }
     }
 
     private static String applyDoipSafe(String rawJson, DoipSnapshot snap, long nowMs, boolean parked) {

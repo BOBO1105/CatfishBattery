@@ -397,7 +397,7 @@ public class TcamChannelAndFusionTest {
                     + "@@SM15\n"
                     + "battTiInSrvRaw\nbattCpEstimdRaw\nbattCpRel\n"
                     + "@@SN15\n"
-                    + "hvBattEgyAvlDcha1\nhvBattEgyAvlChrg1\nhvBattCap\nhvIsoR\nhvBattBalFlg\n"
+                    + "hvBattEgyAvlDcha1\nhvBattEgyAvlChrg1\nhvBattCap\nhvIsoR\nhvBattBalFlg\ntotChrgCap\ntotDchaCap\ntotChrgEgy\ntotDchaEgy\n"
                     + "@@SA15\n"
                     + "hvBattCooltT\nhvBattCooltOutletT\nhvBattEgyCdn\nhvBattPwrCdn\n"
                     + "@@END\n";
@@ -405,23 +405,31 @@ public class TcamChannelAndFusionTest {
             String pollStdout = "@@C\n1,1;\n24,1;\n0N1PB1JE0000W7F2T0000039,1;\n"
                     + "@@N\n1796659600;3518,1;1000;\n"
                     + "@@M15\n1796659600;569,1;36,1;94,1;1000;\n"
-                    + "@@N15\n1796659600;1965,1;935,1;1501,1;20000,1;0,1;1000;\n"
+                    + "@@N15\n1796659600;1965,1;935,1;1501,1;20000,1;0,1;2207089,1;2203970,1;8463992,1;7943331,1;1000;\n"
                     + "@@A15\n1796659600;928,1;916,1;184,1;192,1;1000;\n"
                     + "@@END\n";
             long now = System.currentTimeMillis();
             TcamSnapshot parsed = TcamParser.parsePollOutput(pollStdout, schemas, now);
             assertEquals(92.0, parsed.sohPct, 1e-6);
             assertEquals(96.0, parsed.sohPowerPct, 1e-6);
+            assertEquals(22070.89, parsed.totChrgCapAh, 1e-6);
+            assertEquals(22039.70, parsed.totDchaCapAh, 1e-6);
+            assertEquals(8463992.0, parsed.totChrgEgyWh, 1e-6);
+            assertEquals(7943331.0, parsed.totDchaEgyWh, 1e-6);
+            assertEquals(146.8, parsed.equivCycles(), 1e-6);
             assertEquals(439.8, parsed.dcBusVoltageV, 1e-6);
             assertEquals(0.94, parsed.lvRelCapacityCn, 1e-6);
             assertTrue(parsed.hasCheckupMetrics());
             assertFalse(new TcamSnapshot.Builder(now).build().hasCheckupMetrics());
 
-            // Slow carry-over preserves sohPowerPct and lvRelCapacityCn
+            // Slow carry-over preserves sohPowerPct, throughput counters and lvRelCapacityCn
             TcamSnapshot carried = new TcamSnapshot.Builder(now + 5_000L).build().mergeSlowFrom(parsed);
             assertEquals(96.0, carried.sohPowerPct, 1e-6);
+            assertEquals(22039.70, carried.totDchaCapAh, 1e-6);
+            assertEquals(146.8, carried.equivCycles(), 1e-6);
             assertEquals(0.94, carried.lvRelCapacityCn, 1e-6);
             assertEquals(96.0, carried.toJson(now + 5_000L).getDouble("sohPowerPct"), 1e-6);
+            assertEquals(146.8, carried.toJson(now + 5_000L).getDouble("equivCycles"), 1e-6);
 
             // Fusion backfills vehicle.ah and sets telemetrySources.hvBattCap
             JSONObject root = new JSONObject()
@@ -447,13 +455,14 @@ public class TcamChannelAndFusionTest {
             StatusFacts sf = StatusFacts.from(root);
             assertEquals("88 % of reported · SOH 92.0 %", sf.usableNote);
 
-            // DataSheet uses "Usable vs reported", shows aligned Capacity source, and includes all 3 new TCAM rows
+            // DataSheet uses "Usable vs reported", shows aligned Capacity source, and includes SOH-P & cycle rows
             List<DataSheet.Row> rows = DataSheet.rows(root, false);
-            DataSheet.Row usableVsReported = null, capRow = null, sohpRow = null, relCapRow = null, dcBusRow = null;
+            DataSheet.Row usableVsReported = null, capRow = null, sohpRow = null, cycRow = null, relCapRow = null, dcBusRow = null;
             for (DataSheet.Row r : rows) {
                 if ("Usable vs reported".equals(r.item)) usableVsReported = r;
                 if ("Capacity".equals(r.item)) capRow = r;
-                if ("Power state of health (SOH-P)".equals(r.item)) sohpRow = r;
+                if ("Power fade (SOH-P)".equals(r.item)) sohpRow = r;
+                if ("Equivalent full cycles".equals(r.item)) cycRow = r;
                 if ("12 V relative capacity".equals(r.item)) relCapRow = r;
                 if ("DC-DC HV bus voltage".equals(r.item)) dcBusRow = r;
                 assertFalse("reportsPackCapacity car should not emit Usable vs nominal",
@@ -465,6 +474,8 @@ public class TcamChannelAndFusionTest {
             assertEquals("TCAM SSH newenergy_15s", capRow.source);
             assertNotNull(sohpRow);
             assertEquals("96.0 %", sohpRow.value);
+            assertNotNull(cycRow);
+            assertEquals("146.8 cycles", cycRow.value);
             assertNotNull(relCapRow);
             assertEquals("94 %", relCapRow.value);
             assertNotNull(dcBusRow);

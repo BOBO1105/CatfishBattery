@@ -38,11 +38,16 @@ final class PackEnergy {
     private static final double INVALID_WH = 8191 * 20d;
 
     static final class Reading {
-        final double leftWh, roomWh, sohPct;
+        final double leftWh, roomWh, sohPct, sohPowerPct;
         final long atMs;
 
         Reading(double leftWh, double roomWh, double sohPct, long atMs) {
-            this.leftWh = leftWh; this.roomWh = roomWh; this.sohPct = sohPct; this.atMs = atMs;
+            this(leftWh, roomWh, sohPct, Double.NaN, atMs);
+        }
+
+        Reading(double leftWh, double roomWh, double sohPct, double sohPowerPct, long atMs) {
+            this.leftWh = leftWh; this.roomWh = roomWh; this.sohPct = sohPct;
+            this.sohPowerPct = sohPowerPct; this.atMs = atMs;
         }
 
         /** HvBattEgyAvlDcha1 + HvBattEgyAvlChrg1. */
@@ -68,6 +73,10 @@ final class PackEnergy {
     private static volatile VehicleProfile.Model nativeModel;
     private static volatile double odometerKm = Double.NaN, odometerHiKm = Double.NaN;
     private static volatile long odometerAt, odometerHiAt;
+    private static volatile double nativeSohPowerPct = Double.NaN;
+    private static volatile double nativeTotChrgCapAh = Double.NaN, nativeTotDchaCapAh = Double.NaN;
+    private static volatile double nativeTotChrgEgyWh = Double.NaN, nativeTotDchaEgyWh = Double.NaN;
+    private static volatile long nativeSohPowerAt, nativeTotChrgCapAt, nativeTotDchaCapAt, nativeTotChrgEgyAt, nativeTotDchaEgyAt;
 
     /** The odometer from CAN 0x160 (1 km steps) while fresh, else NaN. */
     static double odometerKm(long now) {
@@ -144,6 +153,109 @@ final class PackEnergy {
         odometerHiKm = km; odometerHiAt = at; nativeModel = VehicleProfile.model();
     }
 
+    /** Power fade (HvBattPwrCdn, %) from EVCC CAN or native canspi when available and non-zero, else NaN. */
+    static double sohPowerPct(long now) {
+        if (!VehicleProfile.usesE245Protocols()) return Double.NaN;
+        if (EvccApiChannel.useEvcc()) {
+            EvccApiChannel.Reading ev = EvccApiChannel.bmsSohPowerReading();
+            if (ev != null) return ev.value;
+        }
+        if (VehicleProfile.readsCapiHybridTelemetry()) {
+            Double v = NativeCanFallback.scalar(EvccApiChannel.CAN_SOH_POWER_PCT, 0.1, 100);
+            return v == null ? Double.NaN : v;
+        }
+        if (VehicleProfile.usesE245CanLayout() && nativeModel == VehicleProfile.model()) {
+            if (nativeFresh(nativeSohPowerAt, now) && Double.isFinite(nativeSohPowerPct)) return nativeSohPowerPct;
+            Reading r = latest;
+            if (r != null && nativeFresh(r.atMs, now) && Double.isFinite(r.sohPowerPct)) return r.sohPowerPct;
+        }
+        return Double.NaN;
+    }
+
+    /** Provenance label for {@link #sohPowerPct(long)}, or empty if unavailable. */
+    static String sohPowerSource(long now) {
+        if (!VehicleProfile.usesE245Protocols()) return "";
+        if (EvccApiChannel.useEvcc()) {
+            EvccApiChannel.Reading ev = EvccApiChannel.bmsSohPowerReading();
+            if (ev != null) return ev.displaySource();
+        }
+        if (VehicleProfile.readsCapiHybridTelemetry()) {
+            NativeCanSignals.Reading can = NativeCanFallback.reading(EvccApiChannel.CAN_SOH_POWER_PCT, 0.1, 100);
+            return can == null ? "" : can.source;
+        }
+        return Double.isFinite(sohPowerPct(now)) ? "CAN 0x301 HvBattPwrCdn" : "";
+    }
+
+    /** Cumulative charged Ah (TotChrgCap, CAN 0x499) from EVCC or native canspi, else NaN. */
+    static double totChrgCapAh(long now) {
+        if (!VehicleProfile.usesE245Protocols()) return Double.NaN;
+        if (EvccApiChannel.useEvcc()) {
+            Double ev = EvccApiChannel.bmsTotChrgCapAh();
+            if (ev != null) return ev;
+        }
+        if (VehicleProfile.readsCapiHybridTelemetry()) {
+            Double v = NativeCanFallback.scalar(EvccApiChannel.CAN_TOT_CHRG_CAP_AH, 1, 20_000_000);
+            return v == null ? Double.NaN : v;
+        }
+        return VehicleProfile.usesE245CanLayout() && nativeModel == VehicleProfile.model()
+                && nativeFresh(nativeTotChrgCapAt, now) ? nativeTotChrgCapAh : Double.NaN;
+    }
+
+    /** Cumulative discharged Ah (TotDchaCap, CAN 0x49C) from EVCC or native canspi, else NaN. */
+    static double totDchaCapAh(long now) {
+        if (!VehicleProfile.usesE245Protocols()) return Double.NaN;
+        if (EvccApiChannel.useEvcc()) {
+            Double ev = EvccApiChannel.bmsTotDchaCapAh();
+            if (ev != null) return ev;
+        }
+        if (VehicleProfile.readsCapiHybridTelemetry()) {
+            Double v = NativeCanFallback.scalar(EvccApiChannel.CAN_TOT_DCHA_CAP_AH, 1, 20_000_000);
+            return v == null ? Double.NaN : v;
+        }
+        return VehicleProfile.usesE245CanLayout() && nativeModel == VehicleProfile.model()
+                && nativeFresh(nativeTotDchaCapAt, now) ? nativeTotDchaCapAh : Double.NaN;
+    }
+
+    /** Cumulative charged energy (TotChrgEgy, CAN 0x341, Wh) from EVCC or native canspi, else NaN. */
+    static double totChrgEgyWh(long now) {
+        if (!VehicleProfile.usesE245Protocols()) return Double.NaN;
+        if (EvccApiChannel.useEvcc()) {
+            Double ev = EvccApiChannel.bmsTotChrgEgyWh();
+            if (ev != null) return ev;
+        }
+        if (VehicleProfile.readsCapiHybridTelemetry()) {
+            Double v = NativeCanFallback.scalar(EvccApiChannel.CAN_TOT_CHRG_EGY_WH, 1, 1_000_000_000);
+            return v == null ? Double.NaN : v;
+        }
+        return VehicleProfile.usesE245CanLayout() && nativeModel == VehicleProfile.model()
+                && nativeFresh(nativeTotChrgEgyAt, now) ? nativeTotChrgEgyWh : Double.NaN;
+    }
+
+    /** Cumulative discharged energy (TotDchaEgy, CAN 0x478, Wh) from EVCC or native canspi, else NaN. */
+    static double totDchaEgyWh(long now) {
+        if (!VehicleProfile.usesE245Protocols()) return Double.NaN;
+        if (EvccApiChannel.useEvcc()) {
+            Double ev = EvccApiChannel.bmsTotDchaEgyWh();
+            if (ev != null) return ev;
+        }
+        if (VehicleProfile.readsCapiHybridTelemetry()) {
+            Double v = NativeCanFallback.scalar(EvccApiChannel.CAN_TOT_DCHA_EGY_WH, 1, 1_000_000_000);
+            return v == null ? Double.NaN : v;
+        }
+        return VehicleProfile.usesE245CanLayout() && nativeModel == VehicleProfile.model()
+                && nativeFresh(nativeTotDchaEgyAt, now) ? nativeTotDchaEgyWh : Double.NaN;
+    }
+
+    /** Equivalent full cycles = cumulative discharge Ah (else charge Ah) / rated pack Ah; NaN unless plausible. */
+    static double equivCycles(double totDchaAh, double totChrgAh, double capAh) {
+        if (!Double.isFinite(capAh) || capAh < 10 || capAh > 500) return Double.NaN;
+        double ah = Double.isFinite(totDchaAh) && totDchaAh > 0 ? totDchaAh
+                : Double.isFinite(totChrgAh) && totChrgAh > 0 ? totChrgAh : Double.NaN;
+        if (!Double.isFinite(ah)) return Double.NaN;
+        double cycles = ah / capAh;
+        return cycles > 0 && cycles <= 20_000 ? Math.round(cycles * 10d) / 10d : Double.NaN;
+    }
+
     /** The three BMS signals from one snapshot; null unless both energies are present and valid. */
     static Reading decode(CanSpiDecoder.Snapshot snapshot, long now) {
         if (snapshot == null || !VehicleProfile.usesE245CanLayout()
@@ -152,8 +264,10 @@ final class PackEnergy {
         double left = CanSpiDecoder.HV_BATT_EGY_AVL_DCHA.value(snapshot);
         double room = CanSpiDecoder.HV_BATT_EGY_AVL_CHRG.value(snapshot);
         double soh = CanSpiDecoder.HV_BATT_EGY_CDN.value(snapshot);
+        double pwr = CanSpiDecoder.HV_BATT_PWR_CDN.value(snapshot);
         if (!valid(left) || !valid(room) || left + room < 1000) return null;
-        return new Reading(left, room, soh > 0 && soh <= 100 ? soh : Double.NaN, Math.min(now, snapshot.timestampMs));
+        return new Reading(left, room, soh > 0 && soh <= 100 ? soh : Double.NaN,
+                pwr > 0 && pwr <= 100 ? pwr : Double.NaN, Math.min(now, snapshot.timestampMs));
     }
 
     /** {min, max} of HvBattSocLimMin / Max (0x293), or null when missing or implausible. */
@@ -181,6 +295,21 @@ final class PackEnergy {
         long at = snapshot == null ? 0 : Math.min(now, snapshot.timestampMs);
         odometerAt = Double.isFinite(odometerKm) ? at : 0;
         odometerHiAt = Double.isFinite(odometerHiKm) ? at : 0;
+        double pwr = snapshot == null ? Double.NaN : CanSpiDecoder.HV_BATT_PWR_CDN.value(snapshot);
+        nativeSohPowerPct = pwr > 0 && pwr <= 100 ? pwr : Double.NaN;
+        nativeSohPowerAt = Double.isFinite(nativeSohPowerPct) ? at : 0;
+        double chrgCap = snapshot == null ? Double.NaN : CanSpiDecoder.TOT_CHRG_CAP.value(snapshot);
+        nativeTotChrgCapAh = chrgCap >= 1 && chrgCap <= 20_000_000 ? Math.round(chrgCap * 100d) / 100d : Double.NaN;
+        nativeTotChrgCapAt = Double.isFinite(nativeTotChrgCapAh) ? at : 0;
+        double dchaCap = snapshot == null ? Double.NaN : CanSpiDecoder.TOT_DCHA_CAP.value(snapshot);
+        nativeTotDchaCapAh = dchaCap >= 1 && dchaCap <= 20_000_000 ? Math.round(dchaCap * 100d) / 100d : Double.NaN;
+        nativeTotDchaCapAt = Double.isFinite(nativeTotDchaCapAh) ? at : 0;
+        double chrgEgy = snapshot == null ? Double.NaN : CanSpiDecoder.TOT_CHRG_EGY.value(snapshot);
+        nativeTotChrgEgyWh = chrgEgy >= 1 && chrgEgy <= 1_000_000_000 ? chrgEgy : Double.NaN;
+        nativeTotChrgEgyAt = Double.isFinite(nativeTotChrgEgyWh) ? at : 0;
+        double dchaEgy = snapshot == null ? Double.NaN : CanSpiDecoder.TOT_DCHA_EGY.value(snapshot);
+        nativeTotDchaEgyWh = dchaEgy >= 1 && dchaEgy <= 1_000_000_000 ? dchaEgy : Double.NaN;
+        nativeTotDchaEgyAt = Double.isFinite(nativeTotDchaEgyWh) ? at : 0;
     }
 
     static synchronized void clearNative() {
@@ -188,6 +317,8 @@ final class PackEnergy {
         nativeModel = null;
         odometerKm = odometerHiKm = Double.NaN;
         odometerAt = odometerHiAt = 0;
+        nativeSohPowerPct = nativeTotChrgCapAh = nativeTotDchaCapAh = nativeTotChrgEgyWh = nativeTotDchaEgyWh = Double.NaN;
+        nativeSohPowerAt = nativeTotChrgCapAt = nativeTotDchaCapAt = nativeTotChrgEgyAt = nativeTotDchaEgyAt = 0;
     }
 
     synchronized void start() {

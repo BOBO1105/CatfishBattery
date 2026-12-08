@@ -73,6 +73,11 @@ final class EvccApiChannel {
     static final int CAN_ODOMETER = 0x7F010006;
     /** The odometer in 0.1 km: BkpOfDstTrvldHiResl / TotDstTrvld (EVCC's CAN source has the first, 49316.9 km). */
     static final int CAN_ODOMETER_HIRES = 0x7F010007;
+    static final int CAN_SOH_POWER_PCT = 0x7F010008;
+    static final int CAN_TOT_CHRG_CAP_AH = 0x7F010009;
+    static final int CAN_TOT_DCHA_CAP_AH = 0x7F01000A;
+    static final int CAN_TOT_CHRG_EGY_WH = 0x7F01000B;
+    static final int CAN_TOT_DCHA_EGY_WH = 0x7F01000C;
 
     enum Mode {
         NATIVE("native"),
@@ -360,6 +365,11 @@ final class EvccApiChannel {
         b.add(bindCan(CAN_ENERGY_LEFT, canNames("HvBattEgyAvlDcha1"), names("HvBattEgyAvlDcha1"), names("SignalId_HvBattEgyAvlDcha1")));
         b.add(bindCan(CAN_ROOM_WH, canNames("HvBattEgyAvlChrg1"), names("HvBattEgyAvlChrg1"), names("SignalId_HvBattEgyAvlChrg1")));
         b.add(bindCan(CAN_SOH_PCT, canNames("HvBattEgyCdn"), names("HvBattEgyCdn"), Collections.emptyList()));
+        b.add(bindCan(CAN_SOH_POWER_PCT, canNames("HvBattPwrCdn"), names("HvBattPwrCdn"), Collections.emptyList()));
+        b.add(bindCan(CAN_TOT_CHRG_CAP_AH, canNames("TotChrgCap"), names("TotChrgCap"), Collections.emptyList()));
+        b.add(bindCan(CAN_TOT_DCHA_CAP_AH, canNames("TotDchaCap"), names("TotDchaCap"), Collections.emptyList()));
+        b.add(bindCan(CAN_TOT_CHRG_EGY_WH, canNames("TotChrgEgy"), names("TotChrgEgy"), Collections.emptyList()));
+        b.add(bindCan(CAN_TOT_DCHA_EGY_WH, canNames("TotDchaEgy"), names("TotDchaEgy"), Collections.emptyList()));
         b.add(bindCan(CAN_SOC_MIN, canNames("HvBattSocLimMin"), names("HvBattSocLimMin"), Collections.emptyList()));
         b.add(bindCan(CAN_SOC_MAX, canNames("HvBattSocLimMax"), names("HvBattSocLimMax"), Collections.emptyList()));
         b.add(bind(CarSignals.EV_BATTERY_LEVEL,
@@ -567,6 +577,11 @@ final class EvccApiChannel {
         out.add(e371Bind(CAN_ENERGY_LEFT, scopedName("HvBattEgyAvlDcha1", Source.CAN, 0)));
         out.add(e371Bind(CAN_ROOM_WH, scopedName("HvBattEgyAvlChrg1", Source.CAN, 0)));
         out.add(e371Bind(CAN_SOH_PCT, scopedName("HvBattEgyCdn", Source.CAN, 0)));
+        out.add(e371Bind(CAN_SOH_POWER_PCT, scopedName("HvBattPwrCdn", Source.CAN, 0)));
+        out.add(e371Bind(CAN_TOT_CHRG_CAP_AH, scopedName("TotChrgCap", Source.CAN, 0)));
+        out.add(e371Bind(CAN_TOT_DCHA_CAP_AH, scopedName("TotDchaCap", Source.CAN, 0)));
+        out.add(e371Bind(CAN_TOT_CHRG_EGY_WH, scopedName("TotChrgEgy", Source.CAN, 0)));
+        out.add(e371Bind(CAN_TOT_DCHA_EGY_WH, scopedName("TotDchaEgy", Source.CAN, 0)));
         out.add(e371Bind(CAN_SOC_MIN, scopedName("HvBattSocLimMin", Source.CAN, 0)));
         out.add(e371Bind(CAN_SOC_MAX, scopedName("HvBattSocLimMax", Source.CAN, 0)));
         // 800 V pack electrical & 240s / 33T GB/T 32960 telemetry
@@ -1092,13 +1107,36 @@ final class EvccApiChannel {
         if (left == null || room == null || left.value + room.value < 1000) return null;
         if (!left.source.isEmpty() && !room.source.isEmpty() && !left.source.equals(room.source)) return null;
         Reading soh = reading(CAN_SOH_PCT, 0.1, 100);
+        Reading sohPwr = reading(CAN_SOH_POWER_PCT, 0.1, 100);
         long at = Math.max(left.updatedAtMs, room.updatedAtMs);
-        return new PackEnergy.Reading(left.value, room.value, soh == null ? Double.NaN : soh.value, at > 0 ? at : now);
+        return new PackEnergy.Reading(left.value, room.value, soh == null ? Double.NaN : soh.value,
+                sohPwr == null ? Double.NaN : sohPwr.value, at > 0 ? at : now);
     }
 
     /** BMS SOH (%) from EVCC when available, else null. */
     static Double bmsSohPct() {
         return mode == Mode.EVCC ? scalar(CAN_SOH_PCT, 0.1, 100) : null;
+    }
+
+    /** BMS power fade (HvBattPwrCdn, %) from EVCC when available, else null. */
+    static Reading bmsSohPowerReading() {
+        return mode == Mode.EVCC ? reading(CAN_SOH_POWER_PCT, 0.1, 100) : null;
+    }
+
+    static Double bmsTotChrgCapAh() {
+        return mode == Mode.EVCC ? scalar(CAN_TOT_CHRG_CAP_AH, 1, 20_000_000) : null;
+    }
+
+    static Double bmsTotDchaCapAh() {
+        return mode == Mode.EVCC ? scalar(CAN_TOT_DCHA_CAP_AH, 1, 20_000_000) : null;
+    }
+
+    static Double bmsTotChrgEgyWh() {
+        return mode == Mode.EVCC ? scalar(CAN_TOT_CHRG_EGY_WH, 1, 1_000_000_000) : null;
+    }
+
+    static Double bmsTotDchaEgyWh() {
+        return mode == Mode.EVCC ? scalar(CAN_TOT_DCHA_EGY_WH, 1, 1_000_000_000) : null;
     }
 
     /** Diagnostic note from EVCC for a key (e.g. NOT_FOUND / PENDING), empty if none. */

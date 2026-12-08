@@ -38,6 +38,34 @@ public class SchematicDataTest {
         assertEquals("Regen", regen.powerState);
         SchematicData idle = new SchematicData(live().put("battCurrentA", 0.2));
         assertEquals("Idle", idle.powerState);
+        assertEquals("380.5 V \u00d7 96.7 A \u00b7 36.8 kW", d.loadsPill);
+        assertEquals("380.5 V \u00d7 \u221240.0 A \u00b7 Regen 15.2 kW", regen.loadsPill);
+        assertEquals("380.5 V \u00b7 Idle", idle.loadsPill);
+    }
+
+    @Test public void heroShowsPowerFadeAndEquivCyclesFromBmsOrTcam() throws Exception {
+        JSONObject withBms = live()
+                .put("vehicle", new JSONObject().put("ah", 133.5))
+                .put("bms", new JSONObject().put("sohPowerPct", 3.0).put("totChrgCapAh", 35794.0));
+        SchematicData d = new SchematicData(withBms);
+        assertTrue(d.showSohPower);
+        assertEquals("3.0 %", d.sohPower);
+        assertTrue(d.showCycles);
+        assertEquals("268", d.cyclesText);
+
+        JSONObject withTcam = live()
+                .put("tcam", new JSONObject().put("sohPowerPct", 8.5).put("equivCycles", 365.5));
+        SchematicData dt = new SchematicData(withTcam);
+        assertTrue(dt.showSohPower);
+        assertEquals("8.5 %", dt.sohPower);
+        assertTrue(dt.showCycles);
+        assertEquals("366", dt.cyclesText);
+
+        // Zero SOH-P is filtered out cleanly
+        JSONObject zeroPwr = live().put("bms", new JSONObject().put("sohPowerPct", 0.0));
+        SchematicData dz = new SchematicData(zeroPwr);
+        assertTrue(!dz.showSohPower);
+        assertEquals("", dz.sohPower);
     }
 
     @Test public void extremesPageNamesTheCellAndTheSensors() throws Exception {

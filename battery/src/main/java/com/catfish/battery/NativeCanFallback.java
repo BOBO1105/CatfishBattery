@@ -95,8 +95,10 @@ final class NativeCanFallback implements AutoCloseable {
             NativeCanSignals.Reading left = owner.cache.reading(EvccApiChannel.CAN_ENERGY_LEFT, 0, 163800, now);
             NativeCanSignals.Reading room = owner.cache.reading(EvccApiChannel.CAN_ROOM_WH, 0, 163800, now);
             NativeCanSignals.Reading soh = owner.cache.reading(EvccApiChannel.CAN_SOH_PCT, .1, 100, now);
+            NativeCanSignals.Reading sohPwr = owner.cache.reading(EvccApiChannel.CAN_SOH_POWER_PCT, .1, 100, now);
             if (left == null || room == null || left.atMs != room.atMs || left.value + room.value < 1000) return null;
-            return new PackEnergy.Reading(left.value, room.value, soh == null ? Double.NaN : soh.value, left.atMs);
+            return new PackEnergy.Reading(left.value, room.value, soh == null ? Double.NaN : soh.value,
+                    sohPwr == null ? Double.NaN : sohPwr.value, left.atMs);
         }
     }
 

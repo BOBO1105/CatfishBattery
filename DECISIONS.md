@@ -1,5 +1,17 @@
 # Decisions
 
+## 2026-12-08 · 1.9.24 / 51：全通道 SOH-P 功率衰减、等效满充循环与示意图页联动改造
+
+- **`HvBattPwrCdn`（SOH-P）跨车实证与统一通道接入**：
+  - 横向核对 7 组实车样本（领克 10 EV 526 km `0.5 %`、星舰 7 1.47 万 km `2.5 %`、L6 EM-i `2.5 %`、银河 E5 4.95 万 km 117 帧行车固定 `3.0 %`、EX5 32.4 °C 暖车 `4.0 %`、领克 08 5.14 万 km / 366 循环 `8.5 %`、未启用车型固定 `0 %`），确认该值不随 SOC/温度实时波动，随里程与循环次数单调递增，表现为功率衰减/内阻老化特征；未见原厂 DBC 方向注释，坚持原值展示不做 `100 - X` 反算，并将全应用文案统一修正为「功率衰减（SOH-P）」以免误导车主。
+  - 在 `CanSpiDecoder`、`E245CanSignals`、`P145CanSignals`、`L6CanSignals`、`CapiHybridSignals` 与 `EvccApiChannel` 接入 `PropulsionCAN 0x301 HvBattPwrCdn`（`0.5 %` 步进，过滤 `<= 0` 置零车型）以及累计吞吐量信号 `0x499 TotChrgCap`、`0x49C TotDchaCap`、`0x341 TotChrgEgy`、`0x478 TotDchaEgy`（所有已审计 DBC 逐位一致），同步在 `TcamParser` / `TcamSnapshot` 解析 `newenergy_15s` 同名字段并按 `累计放电安时（缺省取充电安时）÷ 额定 Ah` 计算等效满充循环次数。
+- **示意图页、健康页与数据页联动改造**：
+  - **示意图页（`SchematicData` / `PackSchematicView`）**：将实时电压×电流·功率移至右侧「负载」卡片抬头胶囊（支持输出/回收/待机三态配色与自适应防截断字号，V2L 保留橙色抬头并在余宽允许时附 `V · A`）；左上角「高压电池包」底行日常展示 `SOH-P 功率衰减` 与 `等效循环`（插枪充电时自动切回绿色实时充入 `V × A = kW`，均无值时将 `SOC | SOH` 垂直居中不留空洞）。
+  - **健康页与数据页（`HealthPage` / `DataSheet`）**：健康页左卡片底部新增自适应 `SOH-P 功率衰减 · N 次循环` 徽标（覆盖 `canspi`、EVCC、DoIP 与 TCAM 全部有数车型），TCAM 体检卡同步改为 `功率衰减`；数据页及 CSV 导出新增功率衰减、等效满充循环及累计充放电 Ah / kWh 行。
+- **验证分级**：
+  - 本地验证：`./gradlew :battery:testDebugUnitTest :battery:assembleRelease :battery:lintRelease` 全通过（含 `PackEnergyTest`、`SchematicDataTest`、`TcamChannelAndFusionTest`、`I18nStringsTest`、`ReadOnlyPolicyTest`）。
+  - 实车验证与固件 VM UI 巡检：本轮未装机实测。
+
 ## 2026-12-08 · 混合电池（AB 混搭：磷酸铁锂 + 三元锂）自动分组适配
 
 - **背景**：实车反馈领克 08（`DX11` / 112 串 · 60.3 Ah）等搭载宁德时代 AB 混搭包的车型（每个 28 串模组首尾各 1 节共 8 节三元锂 `3918–3923 mV`，其余 104 节磷酸铁锂 `3275–3278 mV`）在按单一全包中位数着色时，8 节健康三元电芯（组内压差仅 5 mV）全部被标红 `DANGER` 抬起并持续呼吸重绘，且压差/日志/SOH 趋势被拉高成跨体系极差（`648 mV`）。

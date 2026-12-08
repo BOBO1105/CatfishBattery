@@ -19,6 +19,10 @@ final class CanSpiDecoder {
 
     // Health-adjacent signals from the car's gee.json DBC (PropulsionCAN). Meaning of SOCE/EgyCdn/PwrCdn is unconfirmed.
     static final Signal HV_BATT_CAP = new Signal("HvBattCap", 0x499, 7, 16, false, 0.1, 0, "Ah");
+    static final Signal TOT_CHRG_CAP = new Signal("TotChrgCap", 0x499, 39, 32, false, 0.01, 0, "Ah");
+    static final Signal TOT_DCHA_CAP = new Signal("TotDchaCap", 0x49C, 7, 32, false, 0.01, 0, "Ah");
+    static final Signal TOT_CHRG_EGY = new Signal("TotChrgEgy", 0x341, 39, 32, false, 1, 0, "Wh");
+    static final Signal TOT_DCHA_EGY = new Signal("TotDchaEgy", 0x478, 7, 32, false, 1, 0, "Wh");
     static final Signal HV_BATT_SOCE = new Signal("HvBattSOCE", 0x15C, 23, 8, false, 0.5, 0, "%");
     static final Signal HV_BATT_EGY_CDN = new Signal("HvBattEgyCdn", 0x293, 63, 8, false, 0.5, 0, "%");
     static final Signal HV_BATT_PWR_CDN = new Signal("HvBattPwrCdn", 0x301, 7, 8, false, 0.5, 0, "%");

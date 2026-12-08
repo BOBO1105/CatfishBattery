@@ -51,6 +51,7 @@ final class CapiHybridSignals {
         refs.put("HvBattEgyAvlChrg1", "can:bus2:0x794b6105/0");
         refs.put("HvBattEgyAvlDcha1", "can:bus2:0x10fb519c/0");
         refs.put("HvBattEgyCdn", "can:bus2:0x32515420/0");
+        refs.put("HvBattPwrCdn", "can:bus2:0x7331778e/0");
         refs.put("HvBattFullChrgCaution", "can:bus2:0x5d8de39a/0");
         refs.put("HvBattIDc1", "can:bus2:0x2ab053d4/0");
         refs.put("HvBattSoc", "can:bus2:0x37c7f27e/0");
@@ -74,6 +75,10 @@ final class CapiHybridSignals {
         refs.put("PrpsnHvBattUsgOfChrgTarSOC", "can:bus1:0x629e4fe2/0");
         refs.put("ShowTypOfDTESet", "can:bus1:0x2464b5c0/0");
         refs.put("ThmEgyDistbn", "can:bus1:0x2d5f4d6f/0");
+        refs.put("TotChrgCap", "can:bus2:0x4fb37ad4/0");
+        refs.put("TotChrgEgy", "can:bus2:0x6ebdc01a/0");
+        refs.put("TotDchaCap", "can:bus2:0x1c9cea94/0");
+        refs.put("TotDchaEgy", "can:bus2:0x1e05e553/0");
         refs.put("TotDstTrvld", "can:bus1:0x2bbd6616/0");
         refs.put("TotSingleChrgEgy", "can:bus2:0x5494a271/0");
         refs.put("VehBattUSysU", "can:bus4:0x37b3fa83/0");

@@ -249,6 +249,39 @@ final class DataSheet {
         row("State of health", "健康度 SOH", f(sohPct, becmSoh ? 2 : 1, " %"),
                 becmSoh ? source("sohPct", "DoIP BECM 496D") : source("sohPct", Double.isFinite(n(bms, "sohPct")) ? "CAN 0x293 HvBattEgyCdn" : "BECM DID 496D / CAN"),
                 "Reported by the BMS", "BMS 上报");
+        if (bms != null) {
+            if (Double.isFinite(n(bms, "sohPowerPct"))) {
+                String pwrSrc = bms.optString("sohPowerSource", "");
+                row("Power fade (SOH-P)", "功率衰减 SOH-P", f(n(bms, "sohPowerPct"), 1, " %"),
+                        source("sohPowerPct", pwrSrc.isEmpty() ? "CAN 0x301 HvBattPwrCdn" : pwrSrc),
+                        "HV battery power fade / resistance index (HvBattPwrCdn; lower is fresher)",
+                        "动力电池功率衰减指标（HvBattPwrCdn，跨车实测数值越低越接近新电池）");
+            }
+            double bmsCycles = n(bms, "equivCycles");
+            if (!Double.isFinite(bmsCycles)) {
+                bmsCycles = PackEnergy.equivCycles(n(bms, "totDchaCapAh"), n(bms, "totChrgCapAh"), n(v, "ah"));
+            }
+            if (Double.isFinite(bmsCycles)) {
+                row("Equivalent full cycles", "等效满充循环", f(bmsCycles, 1, t(" cycles", " 次")),
+                        source("totDchaCapAh", source("totChrgCapAh", "CAN 0x499 / 0x49C")),
+                        "Cumulative discharge Ah (else charge Ah) ÷ rated pack Ah",
+                        "BMS 累计放电安时（缺省取充电安时）÷ 额定容量 Ah");
+            }
+            double chgAh = n(bms, "totChrgCapAh"), dchAh = n(bms, "totDchaCapAh");
+            if (Double.isFinite(chgAh) || Double.isFinite(dchAh)) {
+                row("Total charge / discharge Ah", "累计充电 / 放电容量",
+                        join(" / ", f(chgAh, 1, " Ah"), f(dchAh, 1, " Ah")),
+                        sources("CAN 0x499 / 0x49C TotChrgCap / TotDchaCap", "totChrgCapAh", "totDchaCapAh"),
+                        "Lifetime BMS cumulative Ah throughput", "BMS 终身累计充放电安时吞吐量");
+            }
+            double chgWh = n(bms, "totChrgEgyWh"), dchWh = n(bms, "totDchaEgyWh");
+            if (Double.isFinite(chgWh) || Double.isFinite(dchWh)) {
+                row("Total charge / discharge energy", "累计充电 / 放电电量",
+                        join(" / ", f(chgWh / 1000d, 1, " kWh"), f(dchWh / 1000d, 1, " kWh")),
+                        sources("CAN 0x341 / 0x478 TotChrgEgy / TotDchaEgy", "totChrgEgyWh", "totDchaEgyWh"),
+                        "Lifetime BMS cumulative energy throughput", "BMS 终身累计充放电度数");
+            }
+        }
         if (doip != null) {
             double socMax = n(doip, "cellSocMaxPct"), socMin = n(doip, "cellSocMinPct"), socAvg = n(doip, "cellSocAvgPct");
             if (Double.isFinite(socMax) && Double.isFinite(socMin)) {
@@ -664,8 +697,30 @@ final class DataSheet {
                 row("Battery traceability code", "动力电池溯源码", battCode, "TCAM SSH /tmp/hvbattCode",
                         "GB/T 34014 24-character battery pack code", "国标 GB/T 34014 24 位动力电池包溯源编码");
             if (Double.isFinite(n(tcam, "sohPowerPct")))
-                row("Power state of health (SOH-P)", "功率健康度 SOH-P", f(n(tcam, "sohPowerPct"), 1, " %"), "TCAM SSH AIC_15s",
-                        "HV battery power-capability health index (HvBattPwrCdn)", "动力电池功率能力健康度（HvBattPwrCdn）");
+                row("Power fade (SOH-P)", "功率衰减 SOH-P", f(n(tcam, "sohPowerPct"), 1, " %"), "TCAM SSH AIC_15s",
+                        "HV battery power fade / resistance index (HvBattPwrCdn; lower is fresher)",
+                        "动力电池功率衰减指标（HvBattPwrCdn，跨车实测数值越低越接近新电池）");
+            double tcamCycles = n(tcam, "equivCycles");
+            if (!Double.isFinite(tcamCycles)) {
+                tcamCycles = PackEnergy.equivCycles(n(tcam, "totDchaCapAh"), n(tcam, "totChrgCapAh"),
+                        Double.isFinite(n(tcam, "hvBattCapAh")) ? n(tcam, "hvBattCapAh") : n(v, "ah"));
+            }
+            if (Double.isFinite(tcamCycles))
+                row("Equivalent full cycles", "等效满充循环", f(tcamCycles, 1, t(" cycles", " 次")), "TCAM SSH newenergy_15s",
+                        "Cumulative discharge Ah (else charge Ah) ÷ rated pack Ah",
+                        "BMS 累计放电安时（缺省取充电安时）÷ 额定容量 Ah");
+            double tChgAh = n(tcam, "totChrgCapAh"), tDchAh = n(tcam, "totDchaCapAh");
+            if (Double.isFinite(tChgAh) || Double.isFinite(tDchAh))
+                row("Total charge / discharge Ah", "累计充电 / 放电容量",
+                        join(" / ", f(tChgAh, 1, " Ah"), f(tDchAh, 1, " Ah")), "TCAM SSH newenergy_15s",
+                        "Lifetime BMS cumulative Ah throughput (TotChrgCap / TotDchaCap)",
+                        "BMS 终身累计充放电安时吞吐量（TotChrgCap / TotDchaCap）");
+            double tChgWh = n(tcam, "totChrgEgyWh"), tDchWh = n(tcam, "totDchaEgyWh");
+            if (Double.isFinite(tChgWh) || Double.isFinite(tDchWh))
+                row("Total charge / discharge energy", "累计充电 / 放电电量",
+                        join(" / ", f(tChgWh / 1000d, 1, " kWh"), f(tDchWh / 1000d, 1, " kWh")), "TCAM SSH newenergy_15s",
+                        "Lifetime BMS cumulative energy throughput (TotChrgEgy / TotDchaEgy)",
+                        "BMS 终身累计充放电度数（TotChrgEgy / TotDchaEgy）");
             if (Double.isFinite(n(tcam, "lvTempC")))
                 row("12 V battery temperature", "12 V 蓄电池温度", f(n(tcam, "lvTempC"), 1, " °C"), "TCAM SSH VMM_1s",
                         "12 V IBS battery sensor temperature (BattTRaw)", "12 V 蓄电池传感器实测温度（BattTRaw）");

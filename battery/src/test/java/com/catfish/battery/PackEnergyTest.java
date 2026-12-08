@@ -58,4 +58,34 @@ public class PackEnergyTest {
         org.junit.Assert.assertFalse(PackEnergy.shouldRecord(last, 1_000_000L + 10 * 60_000L));
         assertTrue(PackEnergy.shouldRecord(last, 1_000_000L + PackEnergy.MIN_GAP_MS));
     }
+
+    @Test public void decodesPowerFadeAndCumulativeThroughputOnGalaxyE5() {
+        // Real Galaxy E5 (5562, 49,478 km) canspi frames:
+        // 0x301: 0680000000000800 -> HvBattPwrCdn = 3.0 %
+        // 0x499: 0537c00000369e08 -> HvBattCap = 133.5 Ah, TotChrgCap = 35,794.00 Ah -> 268.1 cycles
+        // 0x341: 8800180000d76888 -> TotChrgEgy = 14,117,000 Wh (14,117.0 kWh)
+        VehicleProfile.setDetectedModel(VehicleProfile.Model.GALAXY_E5);
+        List<CanSpiDecoder.Frame> frames = new ArrayList<>();
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x286, hex("a51ffff800100101")));
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x298, hex("0018000010002351")));
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x293, hex("203cdfd0191f6cbf")));
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x301, hex("0680000000000800")));
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x499, hex("0537c00000369e08")));
+        frames.add(new CanSpiDecoder.Frame(CanSpiDecoder.BUS_PROPULSION, 0x341, hex("8800180000d76888")));
+        long now = 10_000L;
+        CanSpiDecoder.Snapshot snap = new CanSpiDecoder.Snapshot(now, frames);
+        try {
+            PackEnergy.acceptNative(snap, now);
+            assertEquals(3.0, PackEnergy.sohPowerPct(now), 1e-6);
+            assertEquals("CAN 0x301 HvBattPwrCdn", PackEnergy.sohPowerSource(now));
+            assertEquals(35_794.0, PackEnergy.totChrgCapAh(now), 1e-6);
+            assertEquals(14_117_000.0, PackEnergy.totChrgEgyWh(now), 1e-6);
+            assertEquals(268.1, PackEnergy.equivCycles(PackEnergy.totDchaCapAh(now), PackEnergy.totChrgCapAh(now), 133.5), 1e-6);
+            // Zero and all-ones sentinels are rejected
+            assertTrue(Double.isNaN(PackEnergy.equivCycles(0, 0, 133.5)));
+            assertTrue(Double.isNaN(PackEnergy.equivCycles(Double.NaN, 35_794.0, 0)));
+        } finally {
+            PackEnergy.clearNative();
+        }
+    }
 }

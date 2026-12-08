@@ -13,7 +13,7 @@ final class SchematicData {
     final SchematicReadings.Cells extremes;
     final CellChemistry cellChemistry;
     final boolean hvOn, dcOn, plugged, dcPlug, charging, streamLive;
-    final String soc, soh, packPower, range, packVA, loadsTitle, dcState, dcHigh, dcLow, dcInPower, dcOutPower, dcEfficiency,
+    final String soc, soh, sohPower, cyclesText, packPower, range, packVA, loadsTitle, loadsPill, dcState, dcHigh, dcLow, dcInPower, dcOutPower, dcEfficiency,
             dcInVA, dcOutVA, lvVoltNote,
             lvSoc, lvVoltage, lvState, lvHealthHead, lvHealthMain, lvHealthSub, chargePower, chargeNote,
             kicker, powerLine, chargeTitle, chargeEta, socTarget, chargeAdded, inletName, inletValue;
@@ -27,8 +27,8 @@ final class SchematicData {
     final double cabinTempC, ambientTempC;
     final String driveModeBadge, safetyLabel;
     final boolean hasHybridEnv;
-    /** Drawn at all: the SOH beside the SOC, the 12 V battery's SOC (with its battery), each range view. */
-    final boolean showSoh, showLvSoc;
+    /** Drawn at all: the SOH beside the SOC, SOH-P power fade, equiv cycles, 12 V SOC, each range view. */
+    final boolean showSoh, showSohPower, showCycles, showLvSoc;
     final boolean[] rangeShown = {true,true,true};
     /** The loads rows drawn (motor, cabin climate, battery thermal, other). */
     final boolean[] loadShown;
@@ -140,10 +140,30 @@ final class SchematicData {
         }
         double km = number(current,"rangeKm",0,1500);
         JSONObject health = data == null ? null : data.optJSONObject("soh");
+        JSONObject bmsObj = data == null ? null : data.optJSONObject("bms");
+        JSONObject tcamForHealth = data == null ? null : data.optJSONObject("tcam");
+        JSONObject vehForHealth = data == null ? null : data.optJSONObject("vehicle");
         double sohVal = number(health,"pct",0,100);
         showSoh = !VehicleProfile.bmsDetailNotReported() || Double.isFinite(sohVal);
         soh = SchematicReadings.soh(sohVal,health == null ? null : health.optString("source",null));
         sohReading = health != null && "reading".equals(health.optString("state"));
+        double sohPwrVal = number(bmsObj, "sohPowerPct", 0.05, 100);
+        if (!Double.isFinite(sohPwrVal)) sohPwrVal = number(tcamForHealth, "sohPowerPct", 0.05, 100);
+        showSohPower = Double.isFinite(sohPwrVal);
+        sohPower = showSohPower ? UiFormat.fixed(sohPwrVal, 1, " %") : "";
+        double cycVal = number(bmsObj, "equivCycles", 0.1, 20_000);
+        if (!Double.isFinite(cycVal)) cycVal = number(tcamForHealth, "equivCycles", 0.1, 20_000);
+        if (!Double.isFinite(cycVal)) {
+            double dchaAh = number(bmsObj, "totDchaCapAh", 1, 20_000_000);
+            if (!Double.isFinite(dchaAh)) dchaAh = number(tcamForHealth, "totDchaCapAh", 1, 20_000_000);
+            double chrgAh = number(bmsObj, "totChrgCapAh", 1, 20_000_000);
+            if (!Double.isFinite(chrgAh)) chrgAh = number(tcamForHealth, "totChrgCapAh", 1, 20_000_000);
+            double capAh = number(tcamForHealth, "hvBattCapAh", 10, 500);
+            if (!Double.isFinite(capAh)) capAh = number(vehForHealth, "ah", 10, 500);
+            cycVal = PackEnergy.equivCycles(dchaAh, chrgAh, capAh);
+        }
+        showCycles = Double.isFinite(cycVal);
+        cyclesText = showCycles ? String.valueOf(Math.round(cycVal)) : "";
         // the big SOC is the cluster's (the BMS SOC inside the BMS window); the BMS's own SOC goes next to the title
         JSONObject signals = current == null ? null : current.optJSONObject("signals");
         double shown = signalValue(signals,"SOC_DISPLAY",0,100), bmsSoc = signalValue(signals,"SOC_BMS",0,100);
@@ -166,6 +186,21 @@ final class SchematicData {
         loadsTitle = inlet == SchematicReadings.INLET_V2L ? I18n.t("Power out") + " \u00b7 V2L " + UiFormat.power(v2lW)
                 : !knownDirection ? UiFormat.MISSING : I18n.t(into && !plugged ? unpluggedInput : out || charging ? "In use" : "Idle")
                 + (hvOn && Double.isFinite(watts) ? " · " + UiFormat.power(Math.abs(watts)) : "");
+        if (inlet == SchematicReadings.INLET_V2L || !knownDirection) {
+            loadsPill = loadsTitle;
+        } else if (hvOn && Double.isFinite(volts) && Double.isFinite(amps)) {
+            String vStr = UiFormat.fixed(volts, doipVolt ? 2 : 1, " V");
+            String aStr = UiFormat.fixed(Math.abs(amps), 1, " A");
+            if (into && !plugged) {
+                loadsPill = vStr + " \u00d7 \u2212" + aStr + " \u00b7 " + I18n.t(unpluggedInput) + " " + UiFormat.power(Math.abs(watts));
+            } else {
+                loadsPill = vStr + " \u00d7 " + aStr + " \u00b7 " + UiFormat.power(Math.abs(watts));
+            }
+        } else if (!hvOn && Double.isFinite(volts)) {
+            loadsPill = UiFormat.fixed(volts, doipVolt ? 2 : 1, " V") + " \u00b7 " + I18n.t("Idle");
+        } else {
+            loadsPill = loadsTitle;
+        }
         dcState = dcdcOn instanceof Boolean ? (dcOn ? "ON" : "OFF") : UiFormat.MISSING;
         lvState = dcdcOn instanceof Boolean ? (dcOn ? "charging" : "discharging") : UiFormat.MISSING;
         // each side as volts x amps: the pack into the converter, the converter into the 12 V system (fleet logs: the

@@ -823,16 +823,22 @@ final class PackSchematicView extends View {
             }
         }
         Typeface socFont = palette.night ? LIGHT : BOLD;
-        label(canvas,data.soc,hx,HERO_T+82,46,ink(),socFont,Paint.Align.LEFT);
+        boolean heroHasFoot = data.charging || data.showSohPower || data.showCycles;
+        float heroShift = heroHasFoot ? 0f : 10f;
+        label(canvas,data.soc,hx,HERO_T+82+heroShift,46,ink(),socFont,Paint.Align.LEFT);
         float sep = hx + 150;
         if (data.showSoh) {
-            round(canvas,sep,HERO_T+44,sep+1.5f,HERO_T+84,0,tone(0x404cc9f0,palette.line),0);
-            label(canvas,"SOH",sep+12,HERO_T+52,12,kicker(),MONO,Paint.Align.LEFT);
-            if (data.sohReading) spinner(canvas,sep+24,HERO_T+70,11);
-            else label(canvas,data.soh,sep+12,HERO_T+82,22,ink(),BOLD,Paint.Align.LEFT);
+            round(canvas,sep,HERO_T+44+heroShift,sep+1.5f,HERO_T+84+heroShift,0,tone(0x404cc9f0,palette.line),0);
+            label(canvas,"SOH",sep+12,HERO_T+52+heroShift,12,kicker(),MONO,Paint.Align.LEFT);
+            if (data.sohReading) spinner(canvas,sep+24,HERO_T+70+heroShift,11);
+            else label(canvas,data.soh,sep+12,HERO_T+82+heroShift,22,ink(),BOLD,Paint.Align.LEFT);
         }
-        fitLabel(canvas, data.powerLine, hx, HERO_B - 13, 15, 12.5f, SPARK_L - 18 - hx,
-                data.powerIn ? palette.good : tone(NIGHT_ACCENT, ink()), BOLD, Paint.Align.LEFT);
+        if (data.charging) {
+            fitLabel(canvas, data.powerLine, hx, HERO_B - 13, 15, 12.5f, SPARK_L - 18 - hx,
+                    palette.good, BOLD, Paint.Align.LEFT);
+        } else if (data.showSohPower || data.showCycles) {
+            drawHeroHealthFoot(canvas, hx, HERO_B - 13, SPARK_L - 18 - hx, active);
+        }
         round(canvas,SPARK_L-12,HERO_T+14,SPARK_L-11,HERO_B-14,0,tone(0x214cc9f0,palette.line),0);
         drawTrend(canvas,flowColor);
         canvas.restore();
@@ -850,10 +856,18 @@ final class PackSchematicView extends View {
             if (data.loadShown[1]) row(canvas,I18n.t(LOAD_NAMES[1]),data.loadPower[1],loadRowY(2),animShares[1],active);
             if (data.loadShown[2]) row(canvas,I18n.t(LOAD_NAMES[2]),data.loadPower[2],loadRowY(3),animShares[2],active);
         } else {
-            if (v2l) label(canvas,data.loadsTitle,lx,LOADS_T+27-verticalOutset,18,inletColor,BOLD,Paint.Align.LEFT);
-            else {
-                title(canvas,I18n.t("Loads"),lx,LOADS_T+27-verticalOutset);
-                pill(canvas,data.loadsTitle,rx,LOADS_T+26-verticalOutset,data.hvOn ? active : muted(),data.hvOn);
+            if (v2l) {
+                label(canvas,data.loadsTitle,lx,LOADS_T+27-verticalOutset,18,inletColor,BOLD,Paint.Align.LEFT);
+                float v2lMaxW = rx - (lx + measure(data.loadsTitle, 18, BOLD) + 10);
+                if (v2lMaxW > 80 && !data.packVA.contains(UiFormat.MISSING)) {
+                    fitPill(canvas, data.packVA, rx, LOADS_T + 26 - verticalOutset, v2lMaxW, inletColor, false);
+                }
+            } else {
+                String loadsHead = I18n.t("Loads");
+                title(canvas,loadsHead,lx,LOADS_T+27-verticalOutset);
+                float maxPillW = rx - (lx + measure(loadsHead, 18, BOLD) + 10);
+                int pillColor = data.powerIn ? palette.good : data.hvOn ? active : muted();
+                fitPill(canvas, data.loadsPill, rx, LOADS_T + 26 - verticalOutset, maxPillW, pillColor, data.hvOn);
             }
             for (int i = 0, k = 0; i < LOAD_NAMES.length; i++) {
                 if (!data.loadShown[i]) continue; // a load the car does not give is left out, the rows close up
@@ -936,13 +950,59 @@ final class PackSchematicView extends View {
         if (Double.isFinite(share) && share > 0) round(c,l + 3,t + 3,l + 3 + (w - 6) * (float) Math.min(1,share),t + h - 3,3,fill,0);
     }
 
+    /** Draws the Hero card bottom line: SOH-P power fade badge/value and/or equivalent full cycles. */
+    private void drawHeroHealthFoot(Canvas c, float x, float y, float maxWidth, int accent) {
+        if (maxWidth <= 20) return;
+        String badge = data.showSohPower ? "SOH-P" : I18n.t("CYCLES");
+        String body;
+        if (data.showSohPower && data.showCycles) {
+            body = I18n.f("Fade %s \u00b7 %s cyc", data.sohPower, data.cyclesText);
+        } else if (data.showSohPower) {
+            body = I18n.f("Power fade %s", data.sohPower);
+        } else {
+            body = I18n.f("Equiv %s cycles", data.cyclesText);
+        }
+        float bw = measure(badge, 10.5f, MONO) + 12;
+        round(c, x, y - 14.5f, x + bw, y + 3.5f, 4.5f,
+                (accent & 0xffffff) | tone(0x1f000000, 0x16000000),
+                (accent & 0xffffff) | tone(0x52000000, 0x3a000000));
+        label(c, badge, x + bw / 2f, y - 1.5f, 10.5f, accent, MONO, Paint.Align.CENTER);
+        float tx = x + bw + 7;
+        fitLabel(c, body, tx, y, 13.5f, 11f, maxWidth - (tx - x), ink(), BOLD, Paint.Align.LEFT);
+    }
+
     /** A state pill ending at {@code right}, text baseline {@code y}; filled tints it with {@code color}. */
     private void pill(Canvas c,String text,float right,float y,int color,boolean filled) {
-        if (text == null || text.isEmpty()) return;
-        float w = measure(text,13,BOLD) + 22;
-        round(c,right-w,y-17,right,y+6,11.5f,filled ? (color & 0xffffff) | tone(0x24000000,0x1c000000) : tone(0xff0d1a26,0xfff0f5fa),
-                filled ? color : tone(0x384cc9f0,palette.line));
-        label(c,text,right-w/2,y-1,13,color,BOLD,Paint.Align.CENTER);
+        fitPill(c, text, right, y, 1000f, color, filled);
+    }
+
+    /** Width-constrained state pill ending at {@code right}, shrinking font down to 10 px before clipping. */
+    private void fitPill(Canvas c, String text, float right, float y, float maxWidth, int color, boolean filled) {
+        if (text == null || text.isEmpty() || maxWidth <= 24) return;
+        float size = 12.5f;
+        float pad = 20f;
+        float tw = measure(text, size, BOLD);
+        if (tw + pad > maxWidth && tw > 0) {
+            size = Math.max(10f, size * ((maxWidth - 16f) / tw));
+            pad = 16f;
+            tw = measure(text, size, BOLD);
+        }
+        String out = text;
+        if (tw + pad > maxWidth && out.length() > 2) {
+            int lo = 1, hi = out.length();
+            while (lo < hi) {
+                int mid = (lo + hi + 1) / 2;
+                if (measure(out.substring(0, mid) + "\u2026", size, BOLD) + pad <= maxWidth) lo = mid;
+                else hi = mid - 1;
+            }
+            out = out.substring(0, lo) + "\u2026";
+            tw = measure(out, size, BOLD);
+        }
+        float w = Math.min(maxWidth, tw + pad);
+        round(c, right - w, y - 17, right, y + 6, 11.5f,
+                filled ? (color & 0xffffff) | tone(0x24000000, 0x1c000000) : tone(0xff0d1a26, 0xfff0f5fa),
+                filled ? color : tone(0x384cc9f0, palette.line));
+        label(c, out, right - w / 2f, y - 1, size, color, BOLD, Paint.Align.CENTER);
     }
 
     /** Draws text adaptively within maxWidth: shrinks down to minSize, then ellipsizes so adjacent columns never overlap. */

@@ -14,6 +14,11 @@ final class E245CanSignals {
         out.put(EvccApiChannel.CAN_ENERGY_LEFT, new Entry(EvccApiChannel.CAN_ENERGY_LEFT, CanSpiDecoder.HV_BATT_EGY_AVL_DCHA, 0, 163800));
         out.put(EvccApiChannel.CAN_ROOM_WH, new Entry(EvccApiChannel.CAN_ROOM_WH, CanSpiDecoder.HV_BATT_EGY_AVL_CHRG, 0, 163800));
         out.put(EvccApiChannel.CAN_SOH_PCT, new Entry(EvccApiChannel.CAN_SOH_PCT, CanSpiDecoder.HV_BATT_EGY_CDN, .1, 100));
+        out.put(EvccApiChannel.CAN_SOH_POWER_PCT, new Entry(EvccApiChannel.CAN_SOH_POWER_PCT, CanSpiDecoder.HV_BATT_PWR_CDN, .1, 100));
+        out.put(EvccApiChannel.CAN_TOT_CHRG_CAP_AH, new Entry(EvccApiChannel.CAN_TOT_CHRG_CAP_AH, CanSpiDecoder.TOT_CHRG_CAP, 1, 20_000_000));
+        out.put(EvccApiChannel.CAN_TOT_DCHA_CAP_AH, new Entry(EvccApiChannel.CAN_TOT_DCHA_CAP_AH, CanSpiDecoder.TOT_DCHA_CAP, 1, 20_000_000));
+        out.put(EvccApiChannel.CAN_TOT_CHRG_EGY_WH, new Entry(EvccApiChannel.CAN_TOT_CHRG_EGY_WH, CanSpiDecoder.TOT_CHRG_EGY, 1, 1_000_000_000));
+        out.put(EvccApiChannel.CAN_TOT_DCHA_EGY_WH, new Entry(EvccApiChannel.CAN_TOT_DCHA_EGY_WH, CanSpiDecoder.TOT_DCHA_EGY, 1, 1_000_000_000));
         out.put(EvccApiChannel.CAN_SOC_MIN, new Entry(EvccApiChannel.CAN_SOC_MIN, CanSpiDecoder.HV_BATT_SOC_LIM_MIN, 0, 20));
         out.put(EvccApiChannel.CAN_SOC_MAX, new Entry(EvccApiChannel.CAN_SOC_MAX, CanSpiDecoder.HV_BATT_SOC_LIM_MAX, 80, 100));
         out.put(VehicleBatteryReader.HV_TEMP_AVG_C, new Entry(VehicleBatteryReader.HV_TEMP_AVG_C, CanSpiDecoder.HV_BATT_T_AVG, -40, 120));

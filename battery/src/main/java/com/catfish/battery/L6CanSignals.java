@@ -64,6 +64,11 @@ final class L6CanSignals {
         add(out, new Entry(EvccApiChannel.CAN_ENERGY_LEFT, 2, 0x286, "HvBattEgyAvlDcha1", 4, 13, false, 20.0, 0.0, "Wh", 0, 163800));
         add(out, new Entry(EvccApiChannel.CAN_ROOM_WH, 2, 0x298, "HvBattEgyAvlChrg1", 52, 13, false, 20.0, 0.0, "Wh", 0, 163800));
         add(out, new Entry(EvccApiChannel.CAN_SOH_PCT, 2, 0x293, "HvBattEgyCdn", 63, 8, false, 0.5, 0.0, "%", 0.1, 100));
+        add(out, new Entry(EvccApiChannel.CAN_SOH_POWER_PCT, 2, 0x301, "HvBattPwrCdn", 7, 8, false, 0.5, 0.0, "%", 0.1, 100));
+        add(out, new Entry(EvccApiChannel.CAN_TOT_CHRG_CAP_AH, 2, 0x499, "TotChrgCap", 39, 32, false, 0.01, 0.0, "Ah", 1, 20_000_000));
+        add(out, new Entry(EvccApiChannel.CAN_TOT_DCHA_CAP_AH, 2, 0x49C, "TotDchaCap", 7, 32, false, 0.01, 0.0, "Ah", 1, 20_000_000));
+        add(out, new Entry(EvccApiChannel.CAN_TOT_CHRG_EGY_WH, 2, 0x341, "TotChrgEgy", 39, 32, false, 1.0, 0.0, "Wh", 1, 1_000_000_000));
+        add(out, new Entry(EvccApiChannel.CAN_TOT_DCHA_EGY_WH, 2, 0x478, "TotDchaEgy", 7, 32, false, 1.0, 0.0, "Wh", 1, 1_000_000_000));
         add(out, new Entry(EvccApiChannel.CAN_SOC_MIN, 2, 0x293, "HvBattSocLimMin", 2, 11, false, 0.05, 0.0, "%", 0, 20));
         add(out, new Entry(EvccApiChannel.CAN_SOC_MAX, 2, 0x293, "HvBattSocLimMax", 18, 11, false, 0.05, 0.0, "%", 80, 100));
         add(out, new Entry(EvccApiChannel.CAN_ODOMETER, 1, 0x3F, "BkpOfDstTrvld", 7, 21, false, 1.0, 0.0, "km", 0, 2000000));

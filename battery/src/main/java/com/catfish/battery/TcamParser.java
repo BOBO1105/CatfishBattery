@@ -323,6 +323,22 @@ final class TcamParser {
             double ah = cap * 0.1d;
             if (ah >= 10 && ah <= 500) b.hvBattCapAh = Math.round(ah * 10d) / 10d;
         }
+        double totChrgCap = validField(rec, schema, "totChrgCap");
+        if (Double.isFinite(totChrgCap) && totChrgCap >= 100 && totChrgCap <= 2_000_000_000d) {
+            b.totChrgCapAh = Math.round(totChrgCap) / 100d;
+        }
+        double totDchaCap = validField(rec, schema, "totDchaCap");
+        if (Double.isFinite(totDchaCap) && totDchaCap >= 100 && totDchaCap <= 2_000_000_000d) {
+            b.totDchaCapAh = Math.round(totDchaCap) / 100d;
+        }
+        double totChrgEgy = validField(rec, schema, "totChrgEgy");
+        if (Double.isFinite(totChrgEgy) && totChrgEgy >= 1 && totChrgEgy <= 1_000_000_000d) {
+            b.totChrgEgyWh = totChrgEgy;
+        }
+        double totDchaEgy = validField(rec, schema, "totDchaEgy");
+        if (Double.isFinite(totDchaEgy) && totDchaEgy >= 1 && totDchaEgy <= 1_000_000_000d) {
+            b.totDchaEgyWh = totDchaEgy;
+        }
         double iso = validField(rec, schema, "hvIsoR");
         if (Double.isFinite(iso) && iso > 0 && iso <= 100_000) b.hvIsoRKohm = iso;
         double bal = validField(rec, schema, "hvBattBalFlg");

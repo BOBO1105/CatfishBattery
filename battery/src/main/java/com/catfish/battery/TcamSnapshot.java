@@ -55,6 +55,10 @@ final class TcamSnapshot {
     final double energyLeftWh;      // newenergy_15s hvBattEgyAvlDcha1 (20 Wh)
     final double energyRoomWh;      // newenergy_15s hvBattEgyAvlChrg1 (20 Wh)
     final double hvBattCapAh;       // newenergy_15s hvBattCap (0.1 Ah)
+    final double totChrgCapAh;      // newenergy_15s totChrgCap (0.01 Ah)
+    final double totDchaCapAh;      // newenergy_15s totDchaCap (0.01 Ah)
+    final double totChrgEgyWh;      // newenergy_15s totChrgEgy (Wh)
+    final double totDchaEgyWh;      // newenergy_15s totDchaEgy (Wh)
     final double sohPct;            // AIC_15s hvBattEgyCdn (0.5 %)
     final double sohPowerPct;       // AIC_15s hvBattPwrCdn (0.5 %)
     final double hvCoolantInC;      // AIC_15s hvBattCooltT (raw * 0.1 - 60 °C)
@@ -97,6 +101,10 @@ final class TcamSnapshot {
         energyLeftWh = b.energyLeftWh;
         energyRoomWh = b.energyRoomWh;
         hvBattCapAh = b.hvBattCapAh;
+        totChrgCapAh = b.totChrgCapAh;
+        totDchaCapAh = b.totDchaCapAh;
+        totChrgEgyWh = b.totChrgEgyWh;
+        totDchaEgyWh = b.totDchaEgyWh;
         sohPct = b.sohPct;
         sohPowerPct = b.sohPowerPct;
         hvCoolantInC = b.hvCoolantInC;
@@ -112,9 +120,15 @@ final class TcamSnapshot {
                 || Double.isFinite(packVoltageV) || Double.isFinite(bmsSocPct) || Double.isFinite(lvVoltageV);
     }
 
+    /** Equivalent full cycles from cumulative throughput Ah / rated Ah; NaN when unavailable. */
+    double equivCycles() {
+        return PackEnergy.equivCycles(totDchaCapAh, totChrgCapAh, hvBattCapAh);
+    }
+
     /** True when at least one TCAM checkup/diagnostic metric is available for the Health summary card. */
     boolean hasCheckupMetrics() {
         return Double.isFinite(sohPowerPct)
+                || Double.isFinite(equivCycles())
                 || Double.isFinite(hvIsoRKohm)
                 || hvBattBalFlg >= 0
                 || Double.isFinite(hvCoolantInC)
@@ -191,6 +205,10 @@ final class TcamSnapshot {
         if ((!Double.isFinite(b.energyLeftWh) || prevNewer) && Double.isFinite(prev.energyLeftWh)) b.energyLeftWh = prev.energyLeftWh;
         if ((!Double.isFinite(b.energyRoomWh) || prevNewer) && Double.isFinite(prev.energyRoomWh)) b.energyRoomWh = prev.energyRoomWh;
         if ((!Double.isFinite(b.hvBattCapAh) || prevNewer) && Double.isFinite(prev.hvBattCapAh)) b.hvBattCapAh = prev.hvBattCapAh;
+        if ((!Double.isFinite(b.totChrgCapAh) || prevNewer) && Double.isFinite(prev.totChrgCapAh)) b.totChrgCapAh = prev.totChrgCapAh;
+        if ((!Double.isFinite(b.totDchaCapAh) || prevNewer) && Double.isFinite(prev.totDchaCapAh)) b.totDchaCapAh = prev.totDchaCapAh;
+        if ((!Double.isFinite(b.totChrgEgyWh) || prevNewer) && Double.isFinite(prev.totChrgEgyWh)) b.totChrgEgyWh = prev.totChrgEgyWh;
+        if ((!Double.isFinite(b.totDchaEgyWh) || prevNewer) && Double.isFinite(prev.totDchaEgyWh)) b.totDchaEgyWh = prev.totDchaEgyWh;
         if ((!Double.isFinite(b.sohPct) || prevNewer) && Double.isFinite(prev.sohPct)) b.sohPct = prev.sohPct;
         if ((!Double.isFinite(b.sohPowerPct) || prevNewer) && Double.isFinite(prev.sohPowerPct)) b.sohPowerPct = prev.sohPowerPct;
         if ((!Double.isFinite(b.hvCoolantInC) || prevNewer) && Double.isFinite(prev.hvCoolantInC)) b.hvCoolantInC = prev.hvCoolantInC;
@@ -235,6 +253,10 @@ final class TcamSnapshot {
         b.energyLeftWh = energyLeftWh;
         b.energyRoomWh = energyRoomWh;
         b.hvBattCapAh = hvBattCapAh;
+        b.totChrgCapAh = totChrgCapAh;
+        b.totDchaCapAh = totDchaCapAh;
+        b.totChrgEgyWh = totChrgEgyWh;
+        b.totDchaEgyWh = totDchaEgyWh;
         b.sohPct = sohPct;
         b.sohPowerPct = sohPowerPct;
         b.hvCoolantInC = hvCoolantInC;
@@ -291,6 +313,11 @@ final class TcamSnapshot {
             putD(o, "energyLeftWh", energyLeftWh);
             putD(o, "energyRoomWh", energyRoomWh);
             putD(o, "hvBattCapAh", hvBattCapAh);
+            putD(o, "totChrgCapAh", totChrgCapAh);
+            putD(o, "totDchaCapAh", totDchaCapAh);
+            putD(o, "totChrgEgyWh", totChrgEgyWh);
+            putD(o, "totDchaEgyWh", totDchaEgyWh);
+            putD(o, "equivCycles", equivCycles());
             putD(o, "sohPct", sohPct);
             putD(o, "sohPowerPct", sohPowerPct);
             putD(o, "hvCoolantInC", hvCoolantInC);
@@ -326,6 +353,7 @@ final class TcamSnapshot {
         int lvServiceDays = -1;
         double lvCapacityAh = Double.NaN, lvRelCapacityCn = Double.NaN, odometerKm = Double.NaN;
         double energyLeftWh = Double.NaN, energyRoomWh = Double.NaN, hvBattCapAh = Double.NaN, sohPct = Double.NaN;
+        double totChrgCapAh = Double.NaN, totDchaCapAh = Double.NaN, totChrgEgyWh = Double.NaN, totDchaEgyWh = Double.NaN;
         double sohPowerPct = Double.NaN;
         double hvCoolantInC = Double.NaN, hvCoolantOutC = Double.NaN;
         double hvIsoRKohm = Double.NaN;
@@ -360,6 +388,10 @@ final class TcamSnapshot {
             if (Double.isFinite(energyLeftWh)) n++;
             if (Double.isFinite(energyRoomWh)) n++;
             if (Double.isFinite(hvBattCapAh)) n++;
+            if (Double.isFinite(totChrgCapAh)) n++;
+            if (Double.isFinite(totDchaCapAh)) n++;
+            if (Double.isFinite(totChrgEgyWh)) n++;
+            if (Double.isFinite(totDchaEgyWh)) n++;
             if (Double.isFinite(sohPct)) n++;
             if (Double.isFinite(sohPowerPct)) n++;
             if (Double.isFinite(hvCoolantInC)) n++;

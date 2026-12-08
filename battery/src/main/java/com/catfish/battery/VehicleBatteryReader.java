@@ -1290,6 +1290,11 @@ public final class VehicleBatteryReader {
         capiHybridSource(out, "battTempMinC", HV_TEMP_MIN_C, -40, 120);
         capiHybridSource(out, "battTempAvgC", HV_TEMP_AVG_C, -40, 120);
         capiHybridSource(out, "sohPct", EvccApiChannel.CAN_SOH_PCT, 0.1, 100);
+        capiHybridSource(out, "sohPowerPct", EvccApiChannel.CAN_SOH_POWER_PCT, 0.1, 100);
+        capiHybridSource(out, "totChrgCapAh", EvccApiChannel.CAN_TOT_CHRG_CAP_AH, 1, 20_000_000);
+        capiHybridSource(out, "totDchaCapAh", EvccApiChannel.CAN_TOT_DCHA_CAP_AH, 1, 20_000_000);
+        capiHybridSource(out, "totChrgEgyWh", EvccApiChannel.CAN_TOT_CHRG_EGY_WH, 1, 1_000_000_000);
+        capiHybridSource(out, "totDchaEgyWh", EvccApiChannel.CAN_TOT_DCHA_EGY_WH, 1, 1_000_000_000);
         capiHybridSource(out, "roomWh", EvccApiChannel.CAN_ROOM_WH, 0, 163800);
         capiHybridSource(out, "bms", EvccApiChannel.CAN_ENERGY_LEFT, 0, 163800);
         capiHybridSource(out, "socWindow", EvccApiChannel.CAN_SOC_MIN, 0, 20);
@@ -1351,6 +1356,11 @@ public final class VehicleBatteryReader {
         e371Source(out, "battTempMinC", HV_TEMP_MIN_C, -40, 120, "APVP HvBattTMin");
         e371Source(out, "battTempAvgC", HV_TEMP_AVG_C, -40, 120, "APVP HvBattTAvg");
         e371Source(out, "sohPct", EvccApiChannel.CAN_SOH_PCT, 0.1, 100, "");
+        e371Source(out, "sohPowerPct", EvccApiChannel.CAN_SOH_POWER_PCT, 0.1, 100, "");
+        e371Source(out, "totChrgCapAh", EvccApiChannel.CAN_TOT_CHRG_CAP_AH, 1, 20_000_000, "");
+        e371Source(out, "totDchaCapAh", EvccApiChannel.CAN_TOT_DCHA_CAP_AH, 1, 20_000_000, "");
+        e371Source(out, "totChrgEgyWh", EvccApiChannel.CAN_TOT_CHRG_EGY_WH, 1, 1_000_000_000, "");
+        e371Source(out, "totDchaEgyWh", EvccApiChannel.CAN_TOT_DCHA_EGY_WH, 1, 1_000_000_000, "");
         e371Source(out, "roomWh", EvccApiChannel.CAN_ROOM_WH, 0, 163800, "");
         e371Source(out, "bms", EvccApiChannel.CAN_ENERGY_LEFT, 0, 163800, "");
         e371Source(out, "socWindow", EvccApiChannel.CAN_SOC_MIN, 0, 20, "");

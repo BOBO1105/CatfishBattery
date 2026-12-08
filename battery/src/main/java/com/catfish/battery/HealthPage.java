@@ -31,7 +31,7 @@ final class HealthPage extends FrameLayout {
     private final TextView simpleTab, expertTab;
     private final View simple, expert;
     private final HealthChartView.Ring ring;
-    private final TextView soh, verdict, meta, rateKm, rateYear, projection, collectHead, collectBody, sinceNew, kicker;
+    private final TextView soh, verdict, meta, sohAux, rateKm, rateYear, projection, collectHead, collectBody, sinceNew, kicker;
     private final View rates, collect, sinceKicker, sinceRule, doipCard, tcamCard, tcamCodeRule, tcamCodeRow;
     private final TextView doipMeta, doipVal1, doipNote1, doipVal2, doipNote2, doipVal3, doipNote3, doipVal4, doipNote4;
     private final TextView tcamMeta, tcamCodeVal;
@@ -99,6 +99,14 @@ final class HealthPage extends FrameLayout {
         LinearLayout.LayoutParams metaLp = ChargingUi.fillWidth();
         metaLp.topMargin = ui.dp(16);
         left.addView(meta, metaLp);
+        sohAux = ui.text(20, ui.text, 550);
+        sohAux.setGravity(Gravity.CENTER);
+        sohAux.setPadding(ui.dp(18), ui.dp(8), ui.dp(18), ui.dp(8));
+        sohAux.setBackground(ui.box(ui.panel, ui.panelEdge, 999));
+        sohAux.setVisibility(View.GONE);
+        LinearLayout.LayoutParams auxLp = ChargingUi.wrap();
+        auxLp.topMargin = ui.dp(12);
+        left.addView(sohAux, auxLp);
         simpleRow.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         simpleRow.addView(ui.space(24, 1));
 
@@ -247,23 +255,37 @@ final class HealthPage extends FrameLayout {
     /** Refreshes the TCAM checkup snapshot card when a newer TCAM sample arrives while the page is open. */
     void refreshIfTcamUpdated(TcamSnapshot latest) {
         long ts = latest == null ? 0L : latest.timestampMs;
-        if (visible && ts != lastTcamTs) renderTcam(latest, lastDoipTs > 0);
+        if (visible && ts != lastTcamTs) {
+            renderTcam(latest, lastDoipTs > 0);
+            long now = System.currentTimeMillis();
+            double bmsPwr = PackEnergy.sohPowerPct(now);
+            double sohPower = Double.isFinite(bmsPwr) ? bmsPwr : (latest != null ? latest.sohPowerPct : Double.NaN);
+            double bmsCycles = PackEnergy.equivCycles(PackEnergy.totDchaCapAh(now), PackEnergy.totChrgCapAh(now), VehicleProfile.capacityAh());
+            double cycles = Double.isFinite(bmsCycles) ? bmsCycles : (latest != null ? latest.equivCycles() : Double.NaN);
+            renderSohAux(sohPower, cycles);
+        }
     }
 
     /** Reads soh.csv off the UI thread; called when the page is shown (SOH changes at most once a day). */
     void refresh() {
         ChargingUi.background(() -> {
             try {
+                long now = System.currentTimeMillis();
                 List<SohRecorder.Entry> rows = BatteryDataHub.sohEntries();
-                HealthModel model = HealthModel.from(rows, System.currentTimeMillis(), TimeZone.getDefault());
+                HealthModel model = HealthModel.from(rows, now, TimeZone.getDefault());
                 List<PackEnergy.Entry> usable = BatteryDataHub.usableEntries();
                 DoipSnapshot doip = BatteryDataHub.latestDoip();
                 TcamSnapshot tcam = TcamChannel.latestFresh();
+                double bmsPwr = PackEnergy.sohPowerPct(now);
+                double sohPower = Double.isFinite(bmsPwr) ? bmsPwr : (tcam != null ? tcam.sohPowerPct : Double.NaN);
+                double bmsCycles = PackEnergy.equivCycles(PackEnergy.totDchaCapAh(now), PackEnergy.totChrgCapAh(now), VehicleProfile.capacityAh());
+                double cycles = Double.isFinite(bmsCycles) ? bmsCycles : (tcam != null ? tcam.equivCycles() : Double.NaN);
                 final int count = rows.size();
                 main.post(() -> {
                     lastSohCount = count;
                     if (visible) {
                         render(model);
+                        renderSohAux(sohPower, cycles);
                         renderUsable(usable);
                         renderDoip(doip);
                         renderTcam(tcam, doip != null && doip.hasDeepHealthMetrics());
@@ -273,6 +295,23 @@ final class HealthPage extends FrameLayout {
                 Log.e(TAG, "Health page load failed", e);
             }
         });
+    }
+
+    private void renderSohAux(double sohPowerPct, double equivCycles) {
+        StringBuilder sb = new StringBuilder();
+        if (Double.isFinite(sohPowerPct) && sohPowerPct > 0 && sohPowerPct <= 100) {
+            sb.append(I18n.f("SOH-P Power fade %s", UiFormat.fixed(sohPowerPct, 1, " %")));
+        }
+        if (Double.isFinite(equivCycles) && equivCycles > 0) {
+            if (sb.length() > 0) sb.append("  \u00b7  ");
+            sb.append(I18n.f("%d cycles", (int) Math.round(equivCycles)));
+        }
+        if (sb.length() == 0) {
+            sohAux.setVisibility(View.GONE);
+        } else {
+            sohAux.setVisibility(View.VISIBLE);
+            ChargingUi.set(sohAux, sb.toString());
+        }
     }
 
     private void render(HealthModel m) {
@@ -419,12 +458,18 @@ final class HealthPage extends FrameLayout {
         tcamGrid.removeAllViews();
         int cols = 0;
 
-        // 1) Power SOH-P & cell balancing
+        // 1) Power fade (SOH-P) & cell balancing / equivalent cycles
         if (Double.isFinite(t.sohPowerPct)) {
+            double cyc = t.equivCycles();
             String balNote = t.hvBattBalFlg >= 0
                     ? I18n.t(t.hvBattBalFlg > 0 ? "Balancing active" : "Balancing idle")
-                    : "SOH-P";
-            cols = addTcamTile(cols, "POWER HEALTH", UiFormat.fixed(t.sohPowerPct, 1, " %"), balNote);
+                    : Double.isFinite(cyc) ? I18n.f("%d cycles", (int) Math.round(cyc)) : "SOH-P";
+            cols = addTcamTile(cols, "POWER FADE", UiFormat.fixed(t.sohPowerPct, 1, " %"), balNote);
+        } else if (Double.isFinite(t.equivCycles())) {
+            String note = t.hvBattBalFlg >= 0
+                    ? I18n.t(t.hvBattBalFlg > 0 ? "Balancing active" : "Balancing idle")
+                    : I18n.t("BMS throughput");
+            cols = addTcamTile(cols, "EQUIV CYCLES", I18n.f("%d cycles", (int) Math.round(t.equivCycles())), note);
         } else if (t.hvBattBalFlg >= 0) {
             cols = addTcamTile(cols, "CELL BALANCING", I18n.t(t.hvBattBalFlg > 0 ? "Balancing active" : "Balancing idle"), "HvBattBalFlg");
         }
