@@ -3,7 +3,6 @@ package com.catfish.battery;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.database.ContentObserver;
-import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -73,13 +72,11 @@ final class FlowOverlayView extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
 
         halo.setStyle(Paint.Style.FILL);
-        halo.setMaskFilter(new BlurMaskFilter(8, BlurMaskFilter.Blur.NORMAL));
 
         wireOuter.setStyle(Paint.Style.STROKE);
         wireOuter.setStrokeWidth(12f);
         wireOuter.setStrokeCap(Paint.Cap.ROUND);
         wireOuter.setStrokeJoin(Paint.Join.ROUND);
-        wireOuter.setMaskFilter(new BlurMaskFilter(8, BlurMaskFilter.Blur.NORMAL));
 
         wireCore.setStyle(Paint.Style.STROKE);
         wireCore.setStrokeWidth(3.0f);
@@ -238,9 +235,13 @@ final class FlowOverlayView extends View {
             int color = routeColor(route, reverse);
             float powerK = intensity[route];
 
-            // Dual-layer luminous conduit: soft ambient aura + crisp glowing core rail
+            // Dual-layer luminous conduit without BlurMaskFilter (zero offscreen GPU RenderTarget overhead)
             int outerAlpha = Math.round((palette.night ? 46 + 26 * breath : 26 + 14 * breath) * powerK);
-            wireOuter.setColor((color & 0xffffff) | (clampAlpha(outerAlpha) << 24));
+            wireOuter.setStrokeWidth(16f);
+            wireOuter.setColor((color & 0xffffff) | (clampAlpha(Math.round(outerAlpha * 0.36f)) << 24));
+            canvas.drawPath(wires[route], wireOuter);
+            wireOuter.setStrokeWidth(9f);
+            wireOuter.setColor((color & 0xffffff) | (clampAlpha(Math.round(outerAlpha * 0.72f)) << 24));
             canvas.drawPath(wires[route], wireOuter);
 
             int coreAlpha = Math.round((palette.night ? 105 + 45 * breath : 95 + 35 * breath) * powerK);
@@ -263,7 +264,6 @@ final class FlowOverlayView extends View {
             }
         }
         canvas.restore();
-        if (moving) postInvalidateOnAnimation();
     }
 
     private int routeColor(int route, boolean reverse) {
@@ -276,8 +276,7 @@ final class FlowOverlayView extends View {
     /** Delicate expanding ripple + luminous core at an active conduit's connection port. */
     private void drawTerminalPulse(Canvas canvas, float x, float y, int color, float phase, float powerK, boolean moving) {
         int coreCol = mix(color, 0xffffffff, palette.night ? 0.45f : 0.2f);
-        halo.setColor((color & 0xffffff) | (clampAlpha(Math.round((palette.night ? 110 : 75) * powerK)) << 24));
-        canvas.drawCircle(x, y, 7.2f, halo);
+        drawHalo(canvas, x, y, 7.2f, color, Math.round((palette.night ? 110 : 75) * powerK));
         paint.setStyle(Paint.Style.FILL);
         paint.setColor((coreCol & 0xffffff) | 0xe6000000);
         canvas.drawCircle(x, y, 3.6f, paint);
@@ -309,18 +308,14 @@ final class FlowOverlayView extends View {
             FlowGeometry.position(paths[route], fraction, xy);
 
             if (k == 0) {
-                int bloomA = clampAlpha(Math.round((palette.night ? 185 : 130) * edge * powerK));
-                halo.setColor((color & 0xffffff) | (bloomA << 24));
-                canvas.drawCircle(xy[0], xy[1], 11.5f, halo);
+                drawHalo(canvas, xy[0], xy[1], 11.5f, color, Math.round((palette.night ? 185 : 130) * edge * powerK));
                 paint.setColor((coreWhite & 0xffffff) | (clampAlpha(Math.round(255 * edge)) << 24));
                 canvas.drawCircle(xy[0], xy[1], 4.3f, paint);
                 paint.setColor(0x00ffffff | (clampAlpha(Math.round(235 * edge)) << 24));
                 canvas.drawCircle(xy[0], xy[1], 2.2f, paint);
             } else {
                 if (k % 3 == 0 && along > 0.35f) {
-                    int trailBloom = clampAlpha(Math.round((palette.night ? 95 : 65) * ease * edge * powerK));
-                    halo.setColor((color & 0xffffff) | (trailBloom << 24));
-                    canvas.drawCircle(xy[0], xy[1], 6.5f * along, halo);
+                    drawHalo(canvas, xy[0], xy[1], 6.5f * along, color, Math.round((palette.night ? 95 : 65) * ease * edge * powerK));
                 }
                 int segCol = along > 0.7f ? midTint : color;
                 int segAlpha = clampAlpha(Math.round((palette.night ? 225 : 195) * ease * edge));
@@ -328,6 +323,17 @@ final class FlowOverlayView extends View {
                 canvas.drawCircle(xy[0], xy[1], 0.9f + 2.8f * along, paint);
             }
         }
+    }
+
+    /** Two-pass concentric alpha halo without BlurMaskFilter (eliminates Mali/Skia RenderTarget accumulation). */
+    private void drawHalo(Canvas canvas, float cx, float cy, float r, int color, int alpha) {
+        int a = clampAlpha(alpha);
+        if (a <= 2 || r <= 0f) return;
+        int rgb = color & 0xffffff;
+        halo.setColor(rgb | (clampAlpha(Math.round(a * 0.28f)) << 24));
+        canvas.drawCircle(cx, cy, r * 1.48f, halo);
+        halo.setColor(rgb | (clampAlpha(Math.round(a * 0.64f)) << 24));
+        canvas.drawCircle(cx, cy, r * 0.90f, halo);
     }
 
     private static int clampAlpha(int a) { return Math.max(0, Math.min(255, a)); }

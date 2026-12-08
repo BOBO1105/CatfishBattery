@@ -200,11 +200,16 @@ final class CellsView extends View {
                 fill.setColor(StatusStyle.alpha(s.danger, .22f));
                 c.drawRoundRect(r2, radius + s.px(5), radius + s.px(5), fill);
             }
+            // Layered soft shadow without setShadowLayer (avoids per-frame Skia blur RenderTargets on animated lift)
+            float spread = u * s.px(8);
+            float drop = u * s.px(10);
+            r2.set(box.left - spread, box.top + thick + drop - spread * 0.4f,
+                    box.right + spread, box.bottom + thick + drop + spread * 0.6f);
+            fill.setColor(StatusStyle.alpha(0xff000000, (.14f + .12f * u) * u));
+            c.drawRoundRect(r2, radius + spread, radius + spread, fill);
             r2.set(box.left, box.top + thick, box.right, box.bottom + thick);
-            fill.setShadowLayer(u * s.px(16), 0, u * s.px(10), StatusStyle.alpha(0xff000000, .35f + .3f * u));
             fill.setColor(SchematicReadings.shade(motion.color(i), .45f) | 0xff000000);
             c.drawRoundRect(r2, radius, radius, fill); // the key's edge
-            fill.clearShadowLayer();
         }
         tile(c, t, box, false);
         if (u < -.01f) {

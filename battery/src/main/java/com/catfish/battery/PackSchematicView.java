@@ -3,7 +3,6 @@ package com.catfish.battery;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.database.ContentObserver;
-import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.DashPathEffect;
@@ -215,8 +214,8 @@ final class PackSchematicView extends View {
         for (float x : new float[]{60,180,300}) { clip(x,-3,12); clip(x,183,12); }
         for (float y : new float[]{50,130}) { clip(-3,y,12); clip(363,y,12); }
         this.glow.setStyle(Paint.Style.STROKE);
+        this.glow.setStrokeCap(Paint.Cap.ROUND);
         this.glow.setStrokeJoin(Paint.Join.ROUND);
-        this.glow.setMaskFilter(new BlurMaskFilter(7,BlurMaskFilter.Blur.NORMAL));
         for (Sensor sensor : sensors()) {
             sensors.add(new DrawableSensor(sensor));
             for (int k = 0; k < PORTS.length; k++) if (PORTS[k] == sensor.number()) ports[k] = sensor;
@@ -423,9 +422,7 @@ final class PackSchematicView extends View {
         int rim = data.streamLive ? energyTint : tone(0xff4cc9f0,0xff8aa3ba);
         if (palette.night) {
             int rimGlowA = data.streamLive ? Math.round(78 + 56 * breath) : 0x59;
-            glow.setColor((rim & 0xffffff) | (rimGlowA << 24));
-            glow.setStrokeWidth(data.streamLive ? 4.8f : 4f);
-            canvas.drawPath(trayRim,glow);
+            glowPath(canvas, trayRim, (rim & 0xffffff) | (rimGlowA << 24), data.streamLive ? 4.8f : 4f);
         }
         int rimStrokeA = data.streamLive ? tone(Math.round(150 + 55 * breath), 0xc8) : tone(0x99, 0xb3);
         stroke(canvas,trayRim,(rim & 0xffffff) | (rimStrokeA << 24),1.15f);
@@ -441,16 +438,12 @@ final class PackSchematicView extends View {
         int casingTop = any ? tone(0xff030907,0xff7fa898)
                 : illustrativeLive ? tone(0xff040c12,0xff86aec4) : tone(0xff030907,0xffaebccb);
         for (int m : MODULE_ORDER) {
-            glow.setColor(tone(0x99000000,0x2e203a55)); // contact shadow where the casing meets the well
-            glow.setStrokeWidth(5);
-            canvas.drawPath(casings[m].foot,glow);
+            glowPath(canvas, casings[m].foot, tone(0x99000000,0x2e203a55), 5f); // contact shadow where the casing meets the well
             casings[m].draw(canvas,casingWall,casingTop,0,0);
             casings[m].shadeWalls(canvas,tone(0x00000000,0x00ffffff),tone(0x47000000,0x1f203a55));
             if (palette.night && (any || illustrativeLive)) {
                 int caseGlowA = any ? Math.round(92 + 36 * breath) : Math.round(62 + 52 * breath);
-                glow.setColor((lit & 0xffffff) | (caseGlowA << 24));
-                glow.setStrokeWidth(any ? 4.2f : 4.6f);
-                canvas.drawPath(caseRims[m],glow);
+                glowPath(canvas, caseRims[m], (lit & 0xffffff) | (caseGlowA << 24), any ? 4.2f : 4.6f);
             }
             int caseEdgeA = any ? tone(0xb3, 0xe6)
                     : illustrativeLive ? tone(Math.round(135 + 65 * breath), 0xd8) : tone(0x80, 0xe6);
@@ -473,9 +466,7 @@ final class PackSchematicView extends View {
         bar(c,busPlus,tone(0xffd8505b,0xfff2616b),tone(0xff7c2a33,0xffbf3f4b),busPlusLit,tone(0x99ffb3b8,0xccffd6d9));
         if (palette.night) {
             int busGlowA = packFlow ? Math.round(98 + 48 * breath) : 0x73;
-            glow.setColor(0x00f2616b | (busGlowA << 24));
-            glow.setStrokeWidth(packFlow ? 5.8f : 5f);
-            c.drawPath(busPlusLit,glow);
+            glowPath(c, busPlusLit, 0x00f2616b | (busGlowA << 24), packFlow ? 5.8f : 5f);
         }
         bar(c,busMinus,tone(0xff354152,0xff3e5062),tone(0xff161c26,0xff222c38),busMinusLit,tone(0x738fa6c0,0x99ffffff));
 
@@ -510,9 +501,7 @@ final class PackSchematicView extends View {
             float x0 = a.x() + (b.x() - a.x()) * t0, y0 = a.y() + (b.y() - a.y()) * t0;
             float x1 = a.x() + (b.x() - a.x()) * t1, y1 = a.y() + (b.y() - a.y()) * t1;
             int gA = Math.min(255, Math.round((palette.night ? 185 : 130) * edgeFade * strength));
-            glow.setColor(glowRgb | (gA << 24));
-            glow.setStrokeWidth(6.5f);
-            c.drawLine(x0, y0, x1, y1, glow);
+            glowLine(c, x0, y0, x1, y1, glowRgb | (gA << 24), 6.5f);
             int cA = Math.min(255, Math.round((palette.night ? 240 : 210) * edgeFade * strength));
             pulsePaint.setColor(coreRgb | (cA << 24));
             pulsePaint.setStrokeWidth(2.1f);
@@ -534,9 +523,7 @@ final class PackSchematicView extends View {
         p.draw(c,hvWallColor(),hvTopColor(),hvEdgeColor(),.8f);
         if (palette.night) {
             int hvGlowA = packFlow ? Math.round(72 + 52 * breath) : 0x47;
-            glow.setColor(0x00f59a42 | (hvGlowA << 24));
-            glow.setStrokeWidth(packFlow ? 5.2f : 4f);
-            c.drawPath(p.top,glow);
+            glowPath(c, p.top, 0x00f59a42 | (hvGlowA << 24), packFlow ? 5.2f : 4f);
         }
     }
 
@@ -617,9 +604,7 @@ final class PackSchematicView extends View {
 
     /** The BMS housing: walls, brushed lid, finned inset, connector plate with the ports, breathing status light, HV connector. */
     private void drawBms(Canvas c,int edge,int glint,boolean live,float breath,boolean packFlow) {
-        glow.setColor(tone(0x99000000,0x38203a55)); // contact shadow on the tray
-        glow.setStrokeWidth(6);
-        c.drawPath(bmsFoot,glow);
+        glowPath(c, bmsFoot, tone(0x99000000,0x38203a55), 6f); // contact shadow on the tray
         bmsBody.drawWalls(c,tone(0xff1e2736,0xffd0dbe6));
         bmsBody.shadeWalls(c,tone(0x0fffffff,0x4dffffff),tone(0x59000000,0x2b203a55));
         for (Path wall : bmsBody.walls) stroke(c,wall,edge,.8f);
@@ -642,9 +627,7 @@ final class PackSchematicView extends View {
         int led = live ? palette.good : tone(0xff4a5a6e,0xff9fb2c6);
         if (live) {
             int haloA = Math.round((palette.night ? 115 : 85) + 80 * breath);
-            glow.setColor((led & 0xffffff) | (haloA << 24));
-            glow.setStrokeWidth(5.5f + 2f * breath);
-            c.drawCircle(bmsLed.x(),bmsLed.y(),2.4f + 1.4f * breath,glow);
+            glowCircle(c, bmsLed.x(), bmsLed.y(), 5.2f + 2.2f * breath, (led & 0xffffff) | (haloA << 24));
         }
         circle(c,bmsLed,2.8f,live ? mix(led,0xffffffff,0.22f * breath) : led,tone(0xff0a0f17,0xffffffff),.8f);
         drawHvConnector(c,breath,packFlow);
@@ -692,6 +675,45 @@ final class PackSchematicView extends View {
             stroke(c,t.top,mix(color,0xff1d4f3f,.3f) & 0xe6ffffff,.9f);
         }
         c.restore();
+    }
+
+    /** Soft layered stroke bloom without BlurMaskFilter (avoids Skia/Mali per-frame offscreen RenderTarget leaks). */
+    private void glowPath(Canvas c, Path path, int argb, float baseWidth) {
+        int a = (argb >>> 24) & 255;
+        if (a <= 2) return;
+        int rgb = argb & 0xffffff;
+        glow.setStyle(Paint.Style.STROKE);
+        glow.setColor(rgb | (Math.round(a * 0.28f) << 24));
+        glow.setStrokeWidth(baseWidth * 2.15f);
+        c.drawPath(path, glow);
+        glow.setColor(rgb | (Math.round(a * 0.60f) << 24));
+        glow.setStrokeWidth(baseWidth * 1.15f);
+        c.drawPath(path, glow);
+    }
+
+    private void glowLine(Canvas c, float x0, float y0, float x1, float y1, int argb, float baseWidth) {
+        int a = (argb >>> 24) & 255;
+        if (a <= 2) return;
+        int rgb = argb & 0xffffff;
+        glow.setStyle(Paint.Style.STROKE);
+        glow.setColor(rgb | (Math.round(a * 0.28f) << 24));
+        glow.setStrokeWidth(baseWidth * 2.0f);
+        c.drawLine(x0, y0, x1, y1, glow);
+        glow.setColor(rgb | (Math.round(a * 0.62f) << 24));
+        glow.setStrokeWidth(baseWidth * 1.1f);
+        c.drawLine(x0, y0, x1, y1, glow);
+    }
+
+    private void glowCircle(Canvas c, float cx, float cy, float r, int argb) {
+        int a = (argb >>> 24) & 255;
+        if (a <= 2 || r <= 0f) return;
+        int rgb = argb & 0xffffff;
+        glow.setStyle(Paint.Style.FILL);
+        glow.setColor(rgb | (Math.round(a * 0.24f) << 24));
+        c.drawCircle(cx, cy, r * 1.75f, glow);
+        glow.setColor(rgb | (Math.round(a * 0.56f) << 24));
+        c.drawCircle(cx, cy, r, glow);
+        glow.setStyle(Paint.Style.STROKE);
     }
 
     /** a blended towards b by k (0: a, 1: b), opaque. */
@@ -1101,9 +1123,7 @@ final class PackSchematicView extends View {
                     : zero - (zero - bl) * (float) Math.min(1,-kwDraw / REGEN_KW);
             round(c,Math.min(x,zero),y-3,Math.max(x,zero),y+3,3,barCol,0);
             if (palette.night) {
-                glow.setColor((barCol & 0xffffff) | 0x99000000);
-                glow.setStrokeWidth(5f);
-                c.drawCircle(x, y, 2.5f, glow);
+                glowCircle(c, x, y, 5.2f, (barCol & 0xffffff) | 0x99000000);
             }
             circle(c, new Point(x, y), 3f, mix(barCol, 0xffffffff, 0.45f), 0, 0);
         }
