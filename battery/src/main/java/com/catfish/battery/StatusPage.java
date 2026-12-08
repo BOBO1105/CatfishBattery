@@ -427,7 +427,7 @@ final class StatusPage extends FrameLayout {
     private LinearLayout group(Context c) {
         LinearLayout g = new LinearLayout(c);
         g.setBaselineAligned(false);
-        g.setBackground(s.round(s.bgDeep, 18, s.line, 1));
+        g.setBackground(s.factGroup());
         g.setClipToOutline(true);
         // a bare View divider with MATCH_PARENT height inside this wrap_content row measures to all the space left
         // and pushed the schematic to zero height; LinearLayout dividers take the row's real height instead

@@ -33,6 +33,9 @@ final class HealthPage extends FrameLayout {
     private final HealthChartView.Ring ring;
     private final TextView soh, verdict, meta, sohAux, rateKm, rateYear, projection, collectHead, collectBody, sinceNew, kicker, bgNotice;
     private final View rates, collect, sinceKicker, sinceRule, doipCard, tcamCard, tcamCodeRule, tcamCodeRow;
+    private final LinearLayout collectMilestones;
+    private final LinearLayout[] milestoneBoxes = new LinearLayout[3];
+    private final TextView[] milestoneHeads = new TextView[3];
     private final TextView doipMeta, doipVal1, doipNote1, doipVal2, doipNote2, doipVal3, doipNote3, doipVal4, doipNote4;
     private final TextView tcamMeta, tcamCodeVal;
     private final LinearLayout tcamGrid;
@@ -137,6 +140,30 @@ final class HealthPage extends FrameLayout {
                 : "A rate needs readings over %d days and at least one SOH change.",
                 HealthModel.MIN_DAYS));
         collectCol.addView(collectBody, margins(ChargingUi.fillWidth(), 14));
+        // Compact 3-step cold-start milestone strip so the 1/30-day collecting fallback reads clearly instead of looking empty
+        collectMilestones = ui.row();
+        String[][] steps = {
+                { "Day 1", "Baseline logged" },
+                { "Day 15", "Building span" },
+                { "Day 30", "Rate unlocked" }
+        };
+        for (int i = 0; i < steps.length; i++) {
+            if (i > 0) collectMilestones.addView(ui.space(12, 1));
+            LinearLayout mb = ui.column();
+            mb.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
+            mb.setBackground(ui.box(ui.night ? 0x0A4CC9F0 : ui.surface, ui.panelEdge, 14));
+            TextView mh = ui.oneLine(ui.text(20, ui.muted, 700));
+            ChargingUi.set(mh, steps[i][0]);
+            TextView ms = ui.oneLine(ui.text(17, ui.muted2, 400));
+            ChargingUi.set(ms, steps[i][1]);
+            ms.setPadding(0, ui.dp(4), 0, 0);
+            mb.addView(mh);
+            mb.addView(ms);
+            milestoneBoxes[i] = mb;
+            milestoneHeads[i] = mh;
+            collectMilestones.addView(mb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        collectCol.addView(collectMilestones, margins(ChargingUi.fillWidth(), 18));
         // a bare View with WRAP_CONTENT height measures to all the space left; keep the divider's own 1 dp height
         sinceRule = ui.divider(false);
         ((LinearLayout.LayoutParams) sinceRule.getLayoutParams()).topMargin = ui.dp(28);
@@ -335,6 +362,17 @@ final class HealthPage extends FrameLayout {
         boolean hasReadings = Double.isFinite(m.latest);
         ChargingUi.set(collectHead, hasReadings ? m.collecting : UiFormat.MISSING);
         collectTrack.setVisibility(hasReadings ? View.VISIBLE : View.GONE);
+        collectMilestones.setVisibility(hasReadings ? View.VISIBLE : View.GONE);
+        if (hasReadings) {
+            int[] thresholds = { 1, HealthModel.MIN_DAYS / 2, HealthModel.MIN_DAYS };
+            for (int i = 0; i < milestoneBoxes.length; i++) {
+                boolean reached = m.collectDays >= thresholds[i];
+                milestoneBoxes[i].setBackground(ui.box(
+                        reached ? (ui.night ? 0x1A85DAA4 : 0x14178657) : (ui.night ? 0x084CC9F0 : ui.surface),
+                        reached ? (ui.night ? 0x5985DAA4 : 0x4D178657) : ui.panelEdge, 14));
+                milestoneHeads[i].setTextColor(reached ? ui.good : ui.muted);
+            }
+        }
         sinceKicker.setVisibility(hasReadings ? View.VISIBLE : View.GONE);
         sinceRule.setVisibility(hasReadings ? View.VISIBLE : View.GONE);
         sinceNew.setVisibility(hasReadings ? View.VISIBLE : View.GONE);

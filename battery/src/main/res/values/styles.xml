@@ -19,7 +19,7 @@
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_height">88dp</item>
         <item name="android:layout_weight">1</item>
-        <item name="android:layout_marginEnd">24dp</item>
+        <item name="android:layout_marginEnd">10dp</item>
         <item name="android:background">@drawable/tab_background</item>
         <item name="android:backgroundTint">@null</item>
         <item name="android:textColor">@color/tab_text</item>

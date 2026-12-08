@@ -2,7 +2,9 @@ package com.catfish.battery;
 
 import android.content.Context;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -41,13 +43,13 @@ final class ChargingUi {
         night = p.night;
         if (night) {
             // Navy Cyan (BatteryWindowStyle champagneNight())
-            card = 0xFF0D1A26; cardEdge = 0x214CC9F0; panel = 0x04FFFFFF; panelEdge = 0x1F4CC9F0; lineSoft = 0x124CC9F0;
-            text = 0xFFE3EEF7; muted = 0xFF86A0B5; muted2 = 0xFF6E879B; accent = 0xFF4CC9F0; accent2 = 0xFF8ADDF5;
-            onAccent = 0xFF04202B; good = 0xFF85DAA4; warn = 0xFFF2B86D; danger = p.danger; track = 0x1F4CC9F0;
-            surface = 0x0AFFFFFF; socLine = 0xFFE3EEF7; kwOut = 0xFFF2B86D;
+            card = 0xFF0D1A26; cardEdge = 0x294CC9F0; panel = 0xFF0A1622; panelEdge = 0x244CC9F0; lineSoft = 0x144CC9F0;
+            text = 0xFFE7F1FA; muted = 0xFF86A0B5; muted2 = 0xFF647E94; accent = 0xFF4CC9F0; accent2 = 0xFF8EE0FA;
+            onAccent = 0xFF04202B; good = 0xFF85DAA4; warn = 0xFFF2B86D; danger = p.danger; track = 0x224CC9F0;
+            surface = 0x0DFFFFFF; socLine = 0xFFE7F1FA; kwOut = 0xFFF2B86D;
         } else {
-            card = 0xFFFFFFFF; cardEdge = p.line; panel = p.bgDeep; panelEdge = p.line; lineSoft = 0xFFD5DFE9;
-            text = p.text; muted = p.muted; muted2 = 0xFF4D647A; accent = p.accent; accent2 = 0xFF205CA9;
+            card = 0xFFFFFFFF; cardEdge = 0x1F142A40; panel = 0xFFF4F8FC; panelEdge = 0x1F142A40; lineSoft = 0x16142A40;
+            text = p.text; muted = p.muted; muted2 = 0xFF566E85; accent = p.accent; accent2 = 0xFF205CA9;
             onAccent = 0xFFFFFFFF; good = p.good; warn = p.warn; danger = p.danger; track = 0xFFC8D5E2;
             surface = p.surface; socLine = p.accent; kwOut = p.warn;
         }
@@ -64,6 +66,7 @@ final class ChargingUi {
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
         t.setIncludeFontPadding(false);
+        t.setFontFeatureSettings("tnum");
         weight(t, weight);
         return t;
     }
@@ -134,7 +137,7 @@ final class ChargingUi {
     }
 
     TextView big(float daySp, float nightSp) {
-        return oneLine(night ? text(nightSp, text, 300) : text(daySp, text, 750));
+        return oneLine(night ? text(nightSp, text, 500) : text(daySp, text, 750));
     }
 
     // ---- boxes ----
@@ -147,21 +150,52 @@ final class ChargingUi {
         return d;
     }
 
+    /** Adds a subtle 1 dp top specular highlight strip without BlurMaskFilter or shadow layers. */
+    Drawable catchLight(GradientDrawable base, float radiusDp, int color) {
+        GradientDrawable shine = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] { 0x00000000, color, 0x00000000 });
+        shine.setCornerRadius(dp(1));
+        LayerDrawable layer = new LayerDrawable(new Drawable[] { base, shine });
+        int insetX = dp(radiusDp * 0.9f);
+        int topPx = Math.max(1, dp(1));
+        layer.setLayerInset(1, insetX, topPx, insetX, 0);
+        layer.setLayerGravity(1, Gravity.TOP | Gravity.FILL_HORIZONTAL);
+        layer.setLayerHeight(1, topPx);
+        return layer;
+    }
+
+    /** Luminous Navy-Cyan glass capsule (night) or satin blue pill (day) matching the refined top tab rail. */
+    Drawable glassPill(float radiusDp) {
+        GradientDrawable d = night
+                ? new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0x524CC9F0, 0x262FA9CF })
+                : new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0xFF2D76D8, 0xFF1F5FB6 });
+        d.setCornerRadius(dp(radiusDp));
+        d.setStroke(Math.max(1, dp(1)), night ? 0x8C7ADDFA : 0x45164A94);
+        return d;
+    }
+
     /** The page card: full size, rounded 24, padding 24 x 28. */
     LinearLayout card() {
         LinearLayout c = column();
         GradientDrawable d = night
-                ? new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0xFF0D1A26, 0xFF0A1520 })
-                : new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[] { 0xFFFFFFFF, 0xFFF8FBFD });
+                ? new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0xFF0F1E2D, 0xFF09141F })
+                : new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0xFFFFFFFF, 0xFFF7FAFD });
         d.setCornerRadius(dp(24));
-        d.setStroke(dp(1), cardEdge);
-        c.setBackground(d);
+        d.setStroke(Math.max(1, dp(1)), cardEdge);
+        c.setBackground(catchLight(d, 24, night ? 0x26CCF0FF : 0xD9FFFFFF));
         c.setPadding(dp(28), dp(24), dp(28), dp(24));
         return c;
     }
 
     /** An inner panel (chart, side list, panes, KPIs): rounded 20. */
-    void panel(View v) { v.setBackground(box(panel, panelEdge, 20)); }
+    void panel(View v) {
+        GradientDrawable d = night
+                ? new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0xFF0E1D2C, 0xFF091420 })
+                : new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0xFFFAFCFE, 0xFFF1F6FB });
+        d.setCornerRadius(dp(20));
+        d.setStroke(Math.max(1, dp(1)), panelEdge);
+        v.setBackground(catchLight(d, 20, night ? 0x1DC4EEFF : 0xD9FFFFFF));
+    }
 
     LinearLayout column() {
         LinearLayout l = new LinearLayout(context);
@@ -225,16 +259,16 @@ final class ChargingUi {
         b.setMinimumHeight(dp(76));
         b.setPadding(dp(24), 0, dp(24), 0);
         b.setStateListAnimator(null);
-        b.setTextColor(primary ? onAccent : text);
-        b.setBackground(primary ? box(accent, 0, 14) : box(0, night ? 0x2E4CC9F0 : panelEdge, 14));
+        b.setTextColor(primary ? (night ? 0xFFEAF8FF : onAccent) : text);
+        b.setBackground(primary ? glassPill(14) : box(night ? 0x0A4CC9F0 : 0, night ? 0x304CC9F0 : panelEdge, 14));
         set(b, value);
         return b;
     }
 
     /** A pill toggle (range buttons, AC/DC default badges, picker rows). */
     void pill(TextView b, boolean on, float radius) {
-        b.setTextColor(on ? onAccent : muted);
-        b.setBackground(on ? box(accent, 0, radius) : box(0, 0, radius));
+        b.setTextColor(on ? (night ? 0xFFEAF8FF : onAccent) : muted);
+        b.setBackground(on ? glassPill(radius) : box(0, 0, radius));
     }
 
     /** The "Charging" / "Not charging" badge with its dot. */
@@ -261,7 +295,10 @@ final class ChargingUi {
         t.setBackground(box(track, 0, heightDp / 2f));
         t.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(heightDp)));
         for (int i = 0; i < 3; i++) t.addView(new View(context), weight(1));
-        t.getChildAt(1).setBackground(box(good, 0, heightDp / 2f));
+        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] { accent, good });
+        fill.setCornerRadius(dp(heightDp / 2f));
+        t.getChildAt(1).setBackground(fill);
         return t;
     }
 

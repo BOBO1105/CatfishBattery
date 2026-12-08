@@ -44,11 +44,15 @@ final class CellsView extends View {
         stroke.setStyle(Paint.Style.STROKE);
         dash = new DashPathEffect(new float[] { s.px(5), s.px(4) }, 0);
         label.setTypeface(StatusStyle.weight(600));
+        label.setFontFeatureSettings("tnum");
         value.setTypeface(StatusStyle.weight(700));
+        value.setFontFeatureSettings("tnum");
         mark.setTypeface(StatusStyle.weight(700));
         mark.setTextAlign(Paint.Align.RIGHT);
         head.setTypeface(StatusStyle.weight(700));
+        head.setFontFeatureSettings("tnum");
         small.setTypeface(StatusStyle.weight(400));
+        small.setFontFeatureSettings("tnum");
         front.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         front.setTextAlign(Paint.Align.CENTER);
         front.setLetterSpacing(0.14f);
@@ -112,16 +116,27 @@ final class CellsView extends View {
         float modsBottom = infoTop - s.px(12);
 
         if (!VehicleProfile.hasEx5PackDrawing() && model.modules.isEmpty()) {
-            head.setTextSize(s.px(26));
-            head.setColor(s.muted);
+            float maxTextW = Math.max(s.px(80), w - s.px(88));
+            float textSz = s.px(25);
+            head.setTextSize(textSz);
             String waiting = I18n.t("Individual cell voltages not reported");
-            c.drawText(waiting, (w - head.measureText(waiting)) / 2, modsBottom / 2, head);
+            float tw0 = head.measureText(waiting);
+            if (tw0 > maxTextW && tw0 > 0f) {
+                head.setTextSize(textSz * (maxTextW / tw0));
+                tw0 = head.measureText(waiting);
+            }
+            float pw = Math.min(w - s.px(24), tw0 + s.px(64)), ph = s.px(68);
+            r.set((w - pw) / 2f, (modsBottom - ph) / 2f, (w + pw) / 2f, (modsBottom + ph) / 2f);
+            box(c, r, ph / 2f, s.bgDeep, s.line, 1, true);
+            head.setColor(s.muted);
+            c.drawText(waiting, (w - tw0) / 2f, r.centerY() - (head.ascent() + head.descent()) / 2f, head);
         }
-        // the BMS strip on the front edge
+        // the BMS strip on the front edge (reclaim full width on non-EX5 packs where the front strip is omitted)
+        boolean showFrontStrip = VehicleProfile.hasEx5PackDrawing();
         float stripW = s.px(36);
-        if (VehicleProfile.hasEx5PackDrawing()) {
+        if (showFrontStrip) {
             r.set(0, 0, stripW, modsBottom);
-            box(c, r, s.px(8), s.surface2, s.line, 1, false);
+            box(c, r, s.px(10), s.surface2, s.line, 1, false);
             front.setTextSize(s.px(16));
             front.setColor(s.muted2);
             c.save();
@@ -130,7 +145,7 @@ final class CellsView extends View {
             c.restore();
         }
 
-        float x0 = stripW + s.px(16), blockW = (w - x0 - rowGap) / 2, blockH = (modsBottom - rowGap) / 2;
+        float x0 = showFrontStrip ? stripW + s.px(16) : 0f, blockW = (w - x0 - rowGap) / 2, blockH = (modsBottom - rowGap) / 2;
         List<CellsModel.Module> mods = model.modules;
         for (int i = 0; i < mods.size(); i++) {
             float bx = x0 + (i % 2) * (blockW + rowGap), by = (i / 2) * (blockH + rowGap);
@@ -156,7 +171,12 @@ final class CellsView extends View {
 
     private void drawModule(Canvas c, CellsModel.Module m, float x, float y, float w, float h) {
         r.set(x, y, x + w, y + h);
-        box(c, r, s.px(20), s.bgDeep, s.line, 1, false);
+        box(c, r, s.px(20), s.night ? 0xFF0A1622 : s.surface, s.line, 1, false);
+        // Subtle top glass specular hairline inside each module frame
+        stroke.setPathEffect(null);
+        stroke.setStrokeWidth(Math.max(1, s.px(1)));
+        stroke.setColor(s.night ? 0x24CCF0FF : 0xD9FFFFFF);
+        c.drawLine(x + s.px(22), y + s.px(1), x + w - s.px(22), y + s.px(1), stroke);
         float padX = s.px(18), padY = s.px(16);
         head.setTextSize(s.px(28));
         head.setColor(s.text);
@@ -224,19 +244,34 @@ final class CellsView extends View {
     private void tile(Canvas c, CellsModel.Tile t, RectF box, boolean sensor) {
         int band = t.band;
         boolean nmc = !sensor && t.nmc;
-        int bg = sensor ? s.bgDeep : s.surface;
+        int bg = sensor ? (s.night ? 0xFF0A1622 : s.surface) : (s.night ? 0xFF0E1D2B : s.surface2);
         int border = band == CellsModel.WARN ? s.warn : band == CellsModel.DANGER ? s.danger
                 : nmc ? StatusStyle.alpha(s.accent, band == CellsModel.WAIT ? 0.35f : (s.night ? 0.55f : 0.45f)) : s.line;
+        float rad = s.px(12);
         RectF b = tileBox;
         b.set(box);
         if (band == CellsModel.DANGER) {
-            box(c, b, s.px(12), bg, 0, 0, false);
-            box(c, b, s.px(12), StatusStyle.alpha(s.danger, 0.14f), s.danger, 2, false);
+            box(c, b, rad, bg, 0, 0, false);
+            box(c, b, rad, StatusStyle.alpha(s.danger, 0.14f), s.danger, 2, false);
+        } else if (band == CellsModel.WARN) {
+            box(c, b, rad, bg, 0, 0, false);
+            box(c, b, rad, StatusStyle.alpha(s.warn, s.night ? 0.12f : 0.10f), s.warn, 1.5f, false);
         } else if (nmc && band == CellsModel.GOOD) {
-            box(c, b, s.px(12), bg, 0, 0, false);
-            box(c, b, s.px(12), StatusStyle.alpha(s.accent, s.night ? 0.14f : 0.08f), border, 1.2f, false);
+            box(c, b, rad, bg, 0, 0, false);
+            box(c, b, rad, StatusStyle.alpha(s.accent, s.night ? 0.14f : 0.08f), border, 1.2f, false);
         } else {
-            box(c, b, s.px(12), bg, border, 1, band == CellsModel.WAIT);
+            box(c, b, rad, bg, border, 1, band == CellsModel.WAIT);
+        }
+        // Subtle bottom deviation accent strip on live cell tiles (deviation is in mV; WARN starts at 8 mV)
+        if (!sensor && band != CellsModel.WAIT && b.height() >= s.px(32)) {
+            int barCol = band == CellsModel.DANGER ? s.danger : band == CellsModel.WARN ? s.warn : (nmc ? s.accent : s.good);
+            float devK = Double.isFinite(t.deviation) ? Math.min(1f, (float) Math.abs(t.deviation) / 8f) : 0f;
+            float barA = band == CellsModel.GOOD ? (s.night ? 0.22f + 0.38f * devK : 0.26f + 0.38f * devK) : 0.90f;
+            float barH = Math.max(2f, s.px(band == CellsModel.GOOD ? 2.5f : 3.5f));
+            float insetX = Math.min(s.px(8), b.width() * 0.14f);
+            r2.set(b.left + insetX, b.bottom - barH - s.px(1.5f), b.right - insetX, b.bottom - s.px(1.5f));
+            fill.setColor(StatusStyle.alpha(barCol, barA));
+            c.drawRoundRect(r2, barH / 2f, barH / 2f, fill);
         }
         float padX = Math.min(s.px(10), b.width() * 0.12f), inner = Math.max(0, b.width() - 2 * padX);
         float valueSize = Math.min(s.px(28), b.height() * 0.4f), labelSize = Math.min(s.px(18), b.height() * 0.26f);
@@ -254,7 +289,10 @@ final class CellsView extends View {
         float markW = 0f;
         if (!t.mark.isEmpty()) {
             mark.setTextSize(Math.min(s.px(17), b.height() * 0.24f));
-            mark.setColor(s.text);
+            int markCol = t.mark.contains("\u25bc") ? s.accent
+                    : band == CellsModel.DANGER ? s.danger
+                    : band == CellsModel.WARN ? s.warn : s.text;
+            mark.setColor(markCol);
             markW = mark.measureText(t.mark) + s.px(3);
         }
         float labelAvail = Math.max(0f, inner - markW);

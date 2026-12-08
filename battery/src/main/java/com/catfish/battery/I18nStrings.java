@@ -925,6 +925,14 @@ final class I18nStrings {
             "开机或深度休眠恢复后自动启动，后台低频低占用监测；关闭后仅打开应用时启用。",
             "Foreground only", "仅前台",
             "Background keep-alive off · only logs while open",
-            "后台保活已关闭 · 仅打开时监测，数据可能不连续");
+            "后台保活已关闭 · 仅打开时监测，数据可能不连续",
+
+            // ---- Health collecting milestones ----
+            "Day 1", "第 1 天",
+            "Day 15", "第 15 天",
+            "Day 30", "第 30 天",
+            "Baseline logged", "基线已记录",
+            "Building span", "积累周期中",
+            "Rate unlocked", "解锁衰减率");
     }
 }

@@ -3,8 +3,8 @@
     <color name="accent">#FF4CC9F0</color>
     <color name="app_text">#FFE3EEF7</color>
     <color name="app_muted">#FF86A0B5</color>
-    <color name="tab_pressed">#FF2FA9CF</color>
-    <color name="tab_on_text">#FF04202B</color>
+    <color name="tab_pressed">#664CC9F0</color>
+    <color name="tab_on_text">#FFEAF8FF</color>
     <color name="app_background">#FF071019</color>
     <color name="app_surface">#D90D1A26</color>
 </resources>

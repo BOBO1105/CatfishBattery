@@ -196,7 +196,7 @@ final class SettingsPage extends FrameLayout {
             items[i].setSelected(on);
             sectionIcons[i].setImageTintList(ColorStateList.valueOf(on
                     ? getContext().getColor(R.color.tab_on_text) : ui.muted));
-            sectionIcons[i].setBackground(ui.box(on ? ui.accent : (ui.night ? 0x164CC9F0 : 0x122368C5), 0, 16));
+            sectionIcons[i].setBackground(on ? ui.glassPill(16) : ui.box(ui.night ? 0x164CC9F0 : 0x122368C5, 0, 16));
         }
         detail.scrollTo(0, 0);
         updateConnectionPolling();
@@ -989,9 +989,10 @@ final class SettingsPage extends FrameLayout {
      */
     private void buildTcamCard() {
         tcamCard = ui.column();
-        tcamCard.setBackground(ui.box(ui.night ? 0x0AFFFFFF : ui.surface, ui.panelEdge, 18));
-        tcamCard.setPadding(ui.dp(22), ui.dp(18), ui.dp(22), ui.dp(18));
+        ui.panel(tcamCard);
+        tcamCard.setPadding(ui.dp(24), ui.dp(20), ui.dp(24), ui.dp(20));
 
+        // Top row: title + status badge on the left, clean Enable/Off toggle on the right (avoids 3-button crowding on narrow DPIs)
         LinearLayout head = ui.row();
         LinearLayout titleCol = ui.column();
         TextView title = ui.text(24, ui.text, 700);
@@ -1024,35 +1025,6 @@ final class SettingsPage extends FrameLayout {
             refreshConnection();
         });
         head.addView(tcamToggleBtn);
-
-        tcamConnectBtn = ui.button("Connect & probe", 20, true);
-        tcamConnectBtn.setOnClickListener(v -> {
-            String u = tcamUserInput == null ? "" : tcamUserInput.getText().toString().trim();
-            String p = tcamPassInput == null ? "" : tcamPassInput.getText().toString();
-            if (u.isEmpty() || p.isEmpty()) {
-                Toast.makeText(getContext(), I18n.t("Please enter username and password"), Toast.LENGTH_SHORT).show();
-                return;
-            }
-            clearFocus();
-            TcamChannel.connectWithCredentials(getContext(), u, p);
-            updateTcamCard();
-        });
-        LinearLayout.LayoutParams connectLp = ChargingUi.wrap();
-        connectLp.leftMargin = ui.dp(12);
-        head.addView(tcamConnectBtn, connectLp);
-
-        tcamClearBtn = ui.button("Clear credentials", 20, false);
-        tcamClearBtn.setOnClickListener(v -> {
-            clearFocus();
-            TcamChannel.disconnectAndClear(getContext());
-            if (tcamPassInput != null) tcamPassInput.setText("");
-            Toast.makeText(getContext(), I18n.t("TCAM disconnected and credentials cleared"), Toast.LENGTH_SHORT).show();
-            updateTcamCard();
-            refreshConnection();
-        });
-        LinearLayout.LayoutParams clearLp = ChargingUi.wrap();
-        clearLp.leftMargin = ui.dp(12);
-        head.addView(tcamClearBtn, clearLp);
         tcamCard.addView(head, ChargingUi.fillWidth());
 
         tcamNote = ui.text(19, ui.muted, 400);
@@ -1073,6 +1045,39 @@ final class SettingsPage extends FrameLayout {
         tcamPassInput.setContentDescription(I18n.t("Password"));
         inputs.addView(tcamPassInput, half(14));
         tcamCard.addView(inputs, ChargingUi.fillWidth());
+
+        // Dedicated bottom action bar: right-aligned Clear credentials + Connect & probe
+        LinearLayout actions = ui.row();
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        tcamClearBtn = ui.button("Clear credentials", 20, false);
+        tcamClearBtn.setOnClickListener(v -> {
+            clearFocus();
+            TcamChannel.disconnectAndClear(getContext());
+            if (tcamPassInput != null) tcamPassInput.setText("");
+            Toast.makeText(getContext(), I18n.t("TCAM disconnected and credentials cleared"), Toast.LENGTH_SHORT).show();
+            updateTcamCard();
+            refreshConnection();
+        });
+        actions.addView(tcamClearBtn, ChargingUi.wrap());
+
+        tcamConnectBtn = ui.button("Connect & probe", 20, true);
+        tcamConnectBtn.setOnClickListener(v -> {
+            String u = tcamUserInput == null ? "" : tcamUserInput.getText().toString().trim();
+            String p = tcamPassInput == null ? "" : tcamPassInput.getText().toString();
+            if (u.isEmpty() || p.isEmpty()) {
+                Toast.makeText(getContext(), I18n.t("Please enter username and password"), Toast.LENGTH_SHORT).show();
+                return;
+            }
+            clearFocus();
+            TcamChannel.connectWithCredentials(getContext(), u, p);
+            updateTcamCard();
+        });
+        LinearLayout.LayoutParams connectLp = ChargingUi.wrap();
+        connectLp.leftMargin = ui.dp(12);
+        actions.addView(tcamConnectBtn, connectLp);
+        LinearLayout.LayoutParams actionsLp = ChargingUi.fillWidth();
+        actionsLp.topMargin = ui.dp(14);
+        tcamCard.addView(actions, actionsLp);
 
         updateTcamCard();
     }

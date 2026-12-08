@@ -2,8 +2,11 @@ package com.catfish.battery;
 
 import android.content.Context;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.widget.TextView;
 
 /**
@@ -30,35 +33,35 @@ final class StatusStyle {
         if (night) {
             accent = 0xFF4CC9F0;
             onAccent = 0xFF04202B;
-            text = 0xFFE3EEF7;
+            text = 0xFFE7F1FA;
             muted = 0xFF86A0B5;
-            muted2 = 0xFF6E879B;
-            line = 0x1F4CC9F0;
-            lineSoft = 0x124CC9F0;
-            cardTop = 0xFF0D1A26;
-            cardBottom = 0xFF0A1520;
-            cardBorder = 0x214CC9F0;
+            muted2 = 0xFF647E94;
+            line = 0x244CC9F0;
+            lineSoft = 0x144CC9F0;
+            cardTop = 0xFF0F1E2D;
+            cardBottom = 0xFF09141F;
+            cardBorder = 0x294CC9F0;
             good = 0xFF85DAA4;
             warn = 0xFFF2B86D;
-            panelTop = 0xFF10202E;
+            panelTop = 0xFF112435;
             panelBottom = 0xFF050C13;
-            panelBorder = 0x144CC9F0;
+            panelBorder = 0x1F4CC9F0;
         } else {
             accent = p.accent;
             onAccent = 0xFFFFFFFF;
             text = p.text;
             muted = p.muted;
-            muted2 = 0xFF4D647A;
-            line = p.line;
-            lineSoft = 0xFFD5DFE9;
+            muted2 = 0xFF566E85;
+            line = 0x22142A40;
+            lineSoft = 0x16142A40;
             cardTop = 0xFFFFFFFF;
-            cardBottom = 0xFFFFFFFF;
-            cardBorder = p.line;
+            cardBottom = 0xFFF7FAFD;
+            cardBorder = 0x1F142A40;
             good = p.good;
             warn = p.warn;
             panelTop = p.bgDeep;
             panelBottom = p.bgDeep;
-            panelBorder = p.line;
+            panelBorder = 0x20142A40;
         }
     }
 
@@ -84,6 +87,7 @@ final class StatusStyle {
         t.setTypeface(weight(weight));
         t.setTextColor(color);
         t.setIncludeFontPadding(false);
+        t.setFontFeatureSettings("tnum");
         return t;
     }
 
@@ -95,11 +99,34 @@ final class StatusStyle {
         return d;
     }
 
-    GradientDrawable card() {
-        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { cardTop, cardBottom });
-        d.setCornerRadius(px(24));
-        d.setStroke(Math.max(1, px(1)), cardBorder);
-        return d;
+    Drawable card() {
+        GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { cardTop, cardBottom });
+        base.setCornerRadius(px(24));
+        base.setStroke(Math.max(1, px(1)), cardBorder);
+        return withTopCatchLight(base, 24, night ? 0x26CCF0FF : 0xD9FFFFFF);
+    }
+
+    /** Tonal fact-group tile used across the bottom summary strip (subtle vertical gradient + top catch-light). */
+    Drawable factGroup() {
+        GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                night ? new int[] { 0xFF0E1D2B, 0xFF09131E } : new int[] { 0xFFFFFFFF, 0xFFF4F8FC });
+        base.setCornerRadius(px(18));
+        base.setStroke(Math.max(1, px(1)), line);
+        return withTopCatchLight(base, 18, night ? 0x1FC4EEFF : 0xE6FFFFFF);
+    }
+
+    /** Adds a zero-blur 1 dp top glass specular highlight strip (Android 9 safe, no RenderEffect or shadow layer). */
+    private Drawable withTopCatchLight(GradientDrawable base, float radiusDp, int highlightColor) {
+        GradientDrawable shine = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] { 0x00000000, highlightColor, 0x00000000 });
+        shine.setCornerRadius(px(1));
+        LayerDrawable layer = new LayerDrawable(new Drawable[] { base, shine });
+        int insetX = px(radiusDp * 0.9f);
+        int topPx = Math.max(1, px(1));
+        layer.setLayerInset(1, insetX, topPx, insetX, 0);
+        layer.setLayerGravity(1, Gravity.TOP | Gravity.FILL_HORIZONTAL);
+        layer.setLayerHeight(1, topPx);
+        return layer;
     }
 
     /** The schematic panel: night is the navy radial substrate, day a light panel (backlog 4). */

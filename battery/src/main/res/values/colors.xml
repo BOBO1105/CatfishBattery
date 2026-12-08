@@ -5,7 +5,7 @@
     <color name="app_muted">#FF445D75</color>
     <color name="tab_pressed">#FF1D57A4</color>
     <color name="tab_on_text">#FFFFFFFF</color>
-    <color name="app_background">#FFD3DBE5</color>
+    <color name="app_background">#FFD9E1EB</color>
     <color name="app_surface">#CCFFFFFF</color>
     <color name="ic_launcher_background">#FF1368FB</color>
 </resources>

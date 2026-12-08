@@ -123,12 +123,15 @@ final class HealthChartView extends View {
     static final class Ring extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF r = new RectF();
+        private final RectF inner = new RectF();
+        private final DashPathEffect tickDash;
         private final ChargingUi ui;
         private double pct = Double.NaN;
 
         Ring(Context context, ChargingUi ui) {
             super(context);
             this.ui = ui;
+            this.tickDash = new DashPathEffect(new float[] { ui.dp(2.5f), ui.dp(9) }, 0);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
@@ -138,16 +141,54 @@ final class HealthChartView extends View {
         }
 
         @Override protected void onDraw(Canvas c) {
-            float stroke = ui.dp(22), size = Math.min(getWidth(), getHeight()) - stroke;
-            r.set((getWidth() - size) / 2, (getHeight() - size) / 2, (getWidth() + size) / 2, (getHeight() + size) / 2);
+            float stroke = ui.dp(22), pad = ui.dp(10);
+            float size = Math.max(0f, Math.min(getWidth(), getHeight()) - stroke - pad * 2);
+            if (size <= 0f) return;
+            float left = (getWidth() - size) / 2f, top = (getHeight() - size) / 2f;
+            r.set(left, top, left + size, top + size);
+            // Subtle inner dashed instrument ring
+            float inset = stroke * 0.95f;
+            if (size > inset * 2.5f) {
+                inner.set(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(1f, ui.dp(1.5f)));
+                paint.setStrokeCap(Paint.Cap.BUTT);
+                paint.setPathEffect(tickDash);
+                paint.setColor(ui.night ? 0x334CC9F0 : 0x26142A40);
+                c.drawArc(inner, 135, 270, false, paint);
+                paint.setPathEffect(null);
+            }
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(stroke);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setColor(ui.track);
             c.drawArc(r, 135, 270, false, paint);
             if (Double.isNaN(pct)) return;
-            paint.setColor(pct >= 90 ? ui.good : pct >= 80 ? ui.warn : ui.danger);
-            c.drawArc(r, 135, (float) (270 * Math.max(0, Math.min(100, pct)) / 100), false, paint);
+            float clamped = (float) Math.max(0, Math.min(100, pct));
+            float sweep = 270f * clamped / 100f;
+            int col = pct >= 90 ? ui.good : pct >= 80 ? ui.warn : ui.danger;
+            // Two-pass soft halo behind the filled arc (zero BlurMaskFilter allocation)
+            if (ui.night && sweep > 0.5f) {
+                int rgb = col & 0xFFFFFF;
+                paint.setStrokeWidth(stroke + ui.dp(16));
+                paint.setColor(rgb | 0x16000000);
+                c.drawArc(r, 135, sweep, false, paint);
+                paint.setStrokeWidth(stroke + ui.dp(7));
+                paint.setColor(rgb | 0x2B000000);
+                c.drawArc(r, 135, sweep, false, paint);
+            }
+            paint.setStrokeWidth(stroke);
+            paint.setColor(col);
+            c.drawArc(r, 135, sweep, false, paint);
+            // Crisp specular end-cap highlight dot
+            if (sweep > 2f) {
+                double rad = Math.toRadians(135.0 + sweep);
+                float cx = r.centerX() + (float) (Math.cos(rad) * (size / 2f));
+                float cy = r.centerY() + (float) (Math.sin(rad) * (size / 2f));
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(ui.night ? 0xCCFFFFFF : 0xB3FFFFFF);
+                c.drawCircle(cx, cy, stroke * 0.22f, paint);
+            }
         }
     }
 }

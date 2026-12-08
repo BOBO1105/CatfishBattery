@@ -65,10 +65,11 @@ final class EnergyPage extends FrameLayout {
         LinearLayout stats = ui.row();
         stats.setBackground(ui.box(ui.panel, ui.panelEdge, 20));
         String[] labels = { "Driving", "Overall, with parking", "Parked", "Regen", "Range achievement" };
+        int[] accents = { ui.accent, ui.warn, ui.muted, ui.good, ui.accent };
         for (int i = 0; i < labels.length; i++) {
             if (i > 0) stats.addView(ui.divider(true));
             LinearLayout tile = ui.column();
-            tile.setPadding(ui.dp(28), ui.dp(22), ui.dp(28), ui.dp(22));
+            tile.setPadding(ui.dp(28), ui.dp(20), ui.dp(28), ui.dp(18));
             TextView small = ui.label(22), strong = ui.big(42, 50), em = ui.oneLine(ui.text(20, ui.muted2, 400));
             ChargingUi.set(small, labels[i]);
             ChargingUi.set(strong, UiFormat.MISSING);
@@ -76,6 +77,11 @@ final class EnergyPage extends FrameLayout {
             tile.addView(small);
             tile.addView(strong);
             tile.addView(em);
+            View bar = new View(context);
+            bar.setBackground(ui.box(StatusStyle.alpha(accents[i], ui.night ? 0.55f : 0.45f), 0, 2));
+            LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(ui.dp(44), ui.dp(3));
+            barLp.topMargin = ui.dp(10);
+            tile.addView(bar, barLp);
             tiles.add(new TextView[] { small, strong, em });
             stats.addView(tile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
@@ -230,12 +236,27 @@ final class EnergyPage extends FrameLayout {
     private LinearLayout tripRow(String[] cells, boolean header) {
         LinearLayout row = ui.row();
         row.setMinimumHeight(ui.dp(header ? 44 : 56));
+        String shortLabel = I18n.t("Too short");
+        boolean shortTrip = !header && cells.length > 2 && shortLabel.equals(cells[2]);
+        row.setAlpha(shortTrip ? 0.62f : 1f);
         float[] weights = { 1.5f, 0.8f, 1.2f, 0.9f, 0.9f, 0.7f, 0.8f };
         for (int i = 0; i < cells.length; i++) {
             if (i == 5 && VehicleProfile.thermalPowerNotReported()) continue; // no climate load on this car: no column
-            TextView t = ui.oneLine(header ? ui.label(20) : ui.text(23, ui.text, i == 2 ? 700 : 400));
+            boolean isShortCell = !header && shortLabel.equals(cells[i]);
+            int color = isShortCell ? ui.muted2
+                    : (!header && i == 4 && !UiFormat.MISSING.equals(cells[i])) ? ui.good : ui.text;
+            int weight = (i == 2 && !isShortCell) ? 700 : 400;
+            TextView t = ui.oneLine(header ? ui.label(20) : ui.text(isShortCell ? 19 : 23, color, weight));
             ChargingUi.set(t, cells[i]);
-            row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weights[i]));
+            if (isShortCell && i == 2) {
+                FrameLayout wrap = new FrameLayout(getContext());
+                t.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
+                t.setBackground(ui.box(ui.night ? 0x0AFFFFFF : ui.panel, ui.panelEdge, 999));
+                wrap.addView(t, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+                row.addView(wrap, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weights[i]));
+            } else {
+                row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weights[i]));
+            }
         }
         return row;
     }

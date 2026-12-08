@@ -40,14 +40,15 @@ final class PackSchematicView extends View {
     private static final String[] FLOW_KEYS = {"hv", "dc", "lv", "chg"};
 
     private final Shader nightPanel = new RadialGradient(0,0,1,
-            new int[]{0xff10202e,0xff08121b,0xff050c13},new float[]{0,.6f,1},Shader.TileMode.CLAMP);
+            new int[]{0xff112435,0xff091521,0xff050c13},new float[]{0,.58f,1},Shader.TileMode.CLAMP);
     // day: a soft grey-blue floor, lighter at the top, like a studio backdrop
-    private final Shader dayPanel = new LinearGradient(0,0,0,HEIGHT,new int[]{0xfff6f9fc,0xffe6edf4,0xffdbe4ee},
-            new float[]{0,.6f,1},Shader.TileMode.CLAMP);
+    private final Shader dayPanel = new LinearGradient(0,0,0,HEIGHT,new int[]{0xfff8fbfe,0xffe9eff6,0xffdde6f0},
+            new float[]{0,.58f,1},Shader.TileMode.CLAMP);
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final List<DrawableBox> solids = new ArrayList<>();
     private final DrawableBox[] cells = new DrawableBox[VehicleProfile.MAX_CELLS];
     private final Prism[] tiles = new Prism[VehicleProfile.MAX_CELLS];
+    private final Path[] tileGlints = new Path[VehicleProfile.MAX_CELLS];
     private final int[] tileModule = new int[VehicleProfile.MAX_CELLS];
     private final float[] tilePos = new float[VehicleProfile.MAX_CELLS]; // normalized 0..1 along pack length (BMS -> far end)
     private int[] tileOrder = new int[0]; // cell indexes back to front (plan y - x ascending)
@@ -57,17 +58,49 @@ final class PackSchematicView extends View {
     private final Path[] flows = new Path[FLOW_KEYS.length];
     private final float[][] flowPaths = new float[FLOW_KEYS.length][];
     private final Path sparkLine = new Path(), sparkArea = new Path(), swipeClip = new Path();
+    private final Path deckGrid = new Path(), trayRefLeft = new Path(), trayRefRight = new Path();
     private float sparkEndX, sparkEndY;
     private SocTrend trend;
     // glass pack (2026-11-19): soft floor reflection + atmospheric energy underglow under the tray
-    private final Shader floorGlow = new RadialGradient(0,0,1,new int[]{0x45000000,0x21000000,0},
+    private final Shader floorGlow = new RadialGradient(0,0,1,new int[]{0x52000000,0x26000000,0},
             new float[]{0,.55f,1},Shader.TileMode.CLAMP);
-    private final Shader auraCyan = new RadialGradient(0,0,1,new int[]{0x424cc9f0,0x184cc9f0,0},
+    private final Shader auraCyan = new RadialGradient(0,0,1,new int[]{0x4f4cc9f0,0x1d4cc9f0,0},
             new float[]{0,.55f,1},Shader.TileMode.CLAMP);
-    private final Shader auraGreen = new RadialGradient(0,0,1,new int[]{0x463ee07f,0x1c3ee07f,0},
+    private final Shader auraGreen = new RadialGradient(0,0,1,new int[]{0x543ee07f,0x203ee07f,0},
             new float[]{0,.55f,1},Shader.TileMode.CLAMP);
-    private final Shader auraStandby = new RadialGradient(0,0,1,new int[]{0x2638bdf8,0x0f38bdf8,0},
+    private final Shader auraStandby = new RadialGradient(0,0,1,new int[]{0x2e38bdf8,0x1238bdf8,0},
             new float[]{0,.55f,1},Shader.TileMode.CLAMP);
+    private final Shader socAuraNight = new RadialGradient(0,0,1,new int[]{0x264cc9f0,0x0c4cc9f0,0},
+            new float[]{0,.55f,1},Shader.TileMode.CLAMP);
+    private final Shader nodeNightShade = new LinearGradient(0,0,0,1,
+            new int[]{0xeb102131,0xf2091420},new float[]{0,1},Shader.TileMode.CLAMP);
+    private final Matrix nodeShadeMatrix = new Matrix();
+    private final Shader sparkShadeCyan = new LinearGradient(0,SPARK_T,0,SPARK_B,
+            new int[]{0x4d4cc9f0,0x034cc9f0},new float[]{0,1},Shader.TileMode.CLAMP);
+    private final Shader sparkShadeGreen = new LinearGradient(0,SPARK_T,0,SPARK_B,
+            new int[]{0x4d3ee07f,0x033ee07f},new float[]{0,1},Shader.TileMode.CLAMP);
+    private final Shader sparkShadeDay = new LinearGradient(0,SPARK_T,0,SPARK_B,
+            new int[]{0x382368c5,0x022368c5},new float[]{0,1},Shader.TileMode.CLAMP);
+    private final Shader trayTopNight = new LinearGradient(iso(-6,-6,12).x(),iso(-6,-6,12).y(),iso(366,186,12).x(),iso(366,186,12).y(),
+            new int[]{0xff283a4f,0xff1b2838,0xff121c28},new float[]{0,.5f,1},Shader.TileMode.CLAMP);
+    private final Shader trayTopDay = new LinearGradient(iso(-6,-6,12).x(),iso(-6,-6,12).y(),iso(366,186,12).x(),iso(366,186,12).y(),
+            new int[]{0xfff4f8fc,0xffdce5ee,0xffc7d3e0},new float[]{0,.52f,1},Shader.TileMode.CLAMP);
+    private final Shader trayWellNight = new LinearGradient(iso(3,3,12).x(),iso(3,3,12).y(),iso(357,177,12).x(),iso(357,177,12).y(),
+            new int[]{0xff050b12,0xff0a1521,0xff040910},new float[]{0,.5f,1},Shader.TileMode.CLAMP);
+    private final Shader trayWellDay = new LinearGradient(iso(3,3,12).x(),iso(3,3,12).y(),iso(357,177,12).x(),iso(357,177,12).y(),
+            new int[]{0xffbfcedc,0xffd2dfe9},new float[]{0,1},Shader.TileMode.CLAMP);
+    private final Shader trayRefLeftCyan = new LinearGradient(iso(-6,90,0).x(),iso(-6,90,0).y(),iso(-6,90,-15).x(),iso(-6,90,-15).y(),
+            new int[]{0x244cc9f0,0x004cc9f0},new float[]{0,1},Shader.TileMode.CLAMP);
+    private final Shader trayRefLeftGreen = new LinearGradient(iso(-6,90,0).x(),iso(-6,90,0).y(),iso(-6,90,-15).x(),iso(-6,90,-15).y(),
+            new int[]{0x283ee07f,0x003ee07f},new float[]{0,1},Shader.TileMode.CLAMP);
+    private final Shader trayRefRightCyan = new LinearGradient(iso(180,186,0).x(),iso(180,186,0).y(),iso(180,186,-17).x(),iso(180,186,-17).y(),
+            new int[]{0x2e4cc9f0,0x004cc9f0},new float[]{0,1},Shader.TileMode.CLAMP);
+    private final Shader trayRefRightGreen = new LinearGradient(iso(180,186,0).x(),iso(180,186,0).y(),iso(180,186,-17).x(),iso(180,186,-17).y(),
+            new int[]{0x333ee07f,0x003ee07f},new float[]{0,1},Shader.TileMode.CLAMP);
+    private final Shader panelSheenNight = new LinearGradient(LEFT + 140, 0, LEFT + WIDTH - 140, 0,
+            new int[]{0x00000000, 0x3b8ee0fa, 0x00000000}, new float[]{0, .5f, 1}, Shader.TileMode.CLAMP);
+    private final Shader panelSheenDay = new LinearGradient(LEFT + 140, 0, LEFT + WIDTH - 140, 0,
+            new int[]{0x00ffffff, 0xd9ffffff, 0x00ffffff}, new float[]{0, .5f, 1}, Shader.TileMode.CLAMP);
     private final Point floor = iso(185,175,0);
     private final Point busPlusStart = iso(66,87-BUS_HALF+.5f,BUS_Z1);
     private final Point busPlusEnd = iso(BUS_END,87-BUS_HALF+.5f,BUS_Z1);
@@ -184,6 +217,23 @@ final class PackSchematicView extends View {
         auraCyan.setLocalMatrix(auraMatrix);
         auraGreen.setLocalMatrix(auraMatrix);
         auraStandby.setLocalMatrix(auraMatrix);
+        Matrix socMat = new Matrix();
+        socMat.setScale(106, 46);
+        socMat.postTranslate(HERO_L + 84, HERO_T + 66);
+        socAuraNight.setLocalMatrix(socMat);
+        paint.setFontFeatureSettings("tnum");
+        // Subtle isometric studio deck lines underneath the pack (pre-built once, zero per-frame allocation)
+        for (float u = -36; u <= 396; u += 48) {
+            Point a = iso(u, -38, -2), b = iso(u, 224, -2);
+            deckGrid.moveTo(a.x(), a.y()); deckGrid.lineTo(b.x(), b.y());
+        }
+        for (float v = -36; v <= 220; v += 48) {
+            Point a = iso(-38, v, -2), b = iso(398, v, -2);
+            deckGrid.moveTo(a.x(), a.y()); deckGrid.lineTo(b.x(), b.y());
+        }
+        // Subtle mirror floor reflection quads hugging front-left and front-right tray skirts (night studio depth)
+        addQuad(trayRefLeft, iso(-6, 10, 0), iso(-6, 170, 0), iso(-6, 170, -15), iso(-6, 10, -15));
+        addQuad(trayRefRight, iso(10, 186, 0), iso(350, 186, 0), iso(350, 186, -17), iso(10, 186, -17));
         pulsePaint.setStyle(Paint.Style.STROKE);
         pulsePaint.setStrokeCap(Paint.Cap.ROUND);
         pulsePaint.setStrokeJoin(Paint.Join.ROUND);
@@ -236,6 +286,7 @@ final class PackSchematicView extends View {
         solids.clear();
         java.util.Arrays.fill(cells,null);
         java.util.Arrays.fill(tiles,null);
+        java.util.Arrays.fill(tileGlints,null);
         for (Box box : solids(count)) {
             DrawableBox drawable = new DrawableBox(box);
             solids.add(drawable);
@@ -246,6 +297,7 @@ final class PackSchematicView extends View {
             int i = (int) t[0] - 1;
             float cut = Math.min(t[4],t[5]) * .12f;
             tiles[i] = new Prism(oct(t[2],t[3],t[4],t[5],cut),TILE_Z,TILE_TOP);
+            tileGlints[i] = line(iso(t[2] + cut + .5f, t[3] + .4f, TILE_TOP), iso(t[2] + t[4] - cut - .5f, t[3] + .4f, TILE_TOP));
             tileModule[i] = (int) t[1];
             float cx = t[2] + t[4] * .5f;
             tilePos[i] = Math.max(0f, Math.min(1f, (cx - 62f) / 290f));
@@ -350,7 +402,12 @@ final class PackSchematicView extends View {
         paint.setShader(palette.night ? nightPanel : dayPanel);
         round(canvas,LEFT-sideOutset,-verticalOutset,LEFT+WIDTH+sideOutset,HEIGHT+verticalOutset,12,palette.bgDeep,0);
         paint.setShader(null);
-        round(canvas,LEFT-sideOutset,-verticalOutset,LEFT+WIDTH+sideOutset,HEIGHT+verticalOutset,12,0,tone(0x144cc9f0,palette.line));
+        round(canvas,LEFT-sideOutset,-verticalOutset,LEFT+WIDTH+sideOutset,HEIGHT+verticalOutset,12,0,tone(0x214cc9f0,0x1f142a40));
+        // Subtle overhead specular catch-light along the schematic panel's top edge
+        outline(0xffffffff, 1.1f);
+        paint.setShader(palette.night ? panelSheenNight : panelSheenDay);
+        canvas.drawLine(LEFT + 140, -verticalOutset + 1f, LEFT + WIDTH - 140, -verticalOutset + 1f, paint);
+        paint.setShader(null);
         pager.step(now);
         drawSystem(canvas);
         canvas.save();
@@ -394,30 +451,57 @@ final class PackSchematicView extends View {
         int energyTint = packEnergyColor();
         boolean packFlow = data.streamLive && (data.hvOn || data.charging || data.dcOn);
 
+        // Ultra-subtle isometric deck grid anchoring the pack in studio space
+        stroke(canvas, deckGrid, tone(0x0b4cc9f0, 0x0a142a40), 0.7f);
+
         canvas.save();
         canvas.translate(floor.x(),floor.y()+12);
         canvas.rotate(-29);
         if (palette.night && data.streamLive) {
             paint.setShader(data.charging || data.powerIn ? auraGreen : data.hvOn ? auraCyan : auraStandby);
             paint.setStyle(Paint.Style.FILL);
-            paint.setAlpha(Math.round((packFlow ? 165 : 105) + (packFlow ? 75 : 40) * breath));
+            paint.setAlpha(Math.round((packFlow ? 175 : 112) + (packFlow ? 75 : 42) * breath));
             canvas.drawOval(-262,-38,262,38,paint);
             paint.setShader(null);
         }
         paint.setShader(floorGlow);
         paint.setStyle(Paint.Style.FILL);
-        paint.setAlpha(palette.night ? 255 : 120);
+        paint.setAlpha(palette.night ? 255 : 135);
         canvas.drawOval(-232,-24,232,24,paint);
         paint.setShader(null);
         canvas.restore();
 
-        // tray: brushed frame, a darker recessed well, latches on the frame, a thin breathing lit rim
-        int frame = tone(0xff1d2732,0xffe8eef4), frameEdge = tone(0xff3d4e60,0xffaebdcc);
-        tray.draw(canvas,tone(0xff19222d,0xffc9d5e0),frame,frameEdge,.9f);
-        fill(tone(0xff080d13,0xffd3dee7));
+        // Downward mirror floor reflection along lower tray skirts (night studio depth, zero blur allocation)
+        if (palette.night) {
+            boolean chargeTint = data.charging || data.powerIn;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xff000000);
+            paint.setAlpha(data.streamLive ? Math.round(165 + 70 * breath) : 110);
+            paint.setShader(chargeTint ? trayRefLeftGreen : trayRefLeftCyan);
+            canvas.drawPath(trayRefLeft, paint);
+            paint.setShader(chargeTint ? trayRefRightGreen : trayRefRightCyan);
+            canvas.drawPath(trayRefRight, paint);
+            paint.setShader(null);
+            paint.setAlpha(255);
+        }
+
+        // tray: brushed CNC metallic gradient frame, darker recessed well, latches, thin breathing lit rim
+        int frameEdge = tone(0xff3e5368,0xffaebdcc);
+        tray.drawWalls(canvas,tone(0xff15202c,0xffc3d0dc));
+        for (Path w : tray.walls) stroke(canvas,w,frameEdge,.85f);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xff000000);
+        paint.setShader(palette.night ? trayTopNight : trayTopDay);
+        canvas.drawPath(tray.top,paint);
+        paint.setShader(null);
+        stroke(canvas,tray.top,frameEdge,.9f);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xff000000);
+        paint.setShader(palette.night ? trayWellNight : trayWellDay);
         canvas.drawPath(trayWell,paint);
-        stroke(canvas,trayWell,tone(0xff2b3a49,0xffb9c8d5),.8f);
-        fill(tone(0xff2f3e4d,0xffc3d0dc));
+        paint.setShader(null);
+        stroke(canvas,trayWell,tone(0xff2c4054,0xffb6c5d3),.85f);
+        fill(tone(0xff314457,0xffc3d0dc));
         canvas.drawPath(clips,paint);
         int rim = data.streamLive ? energyTint : tone(0xff4cc9f0,0xff8aa3ba);
         if (palette.night) {
@@ -659,20 +743,50 @@ final class PackSchematicView extends View {
         }
         c.save();
         c.translate(0,-lift*1.25f); // iso(): one unit of height is 1.25 design px up
+        boolean waitTile = band == SchematicReadings.Band.WAIT && !illustrativeLive;
+        // Subtle longitudinal optical sheen on active GOOD cells (preserves band colors, zero fake per-cell delta)
+        float liveSheen = 0f;
+        if (!illustrativeLive && band == SchematicReadings.Band.GOOD && data.streamLive && (data.hvOn || data.charging)) {
+            float dir = (data.charging || data.powerIn) ? -1f : 1f;
+            float r = 0.5f + 0.5f * (float) Math.sin((tilePos[i] * 1.6f + dir * ambientPhase * 2f) * Math.PI);
+            liveSheen = r * r;
+        }
         if (palette.night) {
-            int face = mix(color,0xff04100a,illustrativeLive ? (.78f - .16f * wave) : calm ? .74f : .45f);
-            t.drawWalls(c,mix(color,0xff04100a,.6f));
-            fill(face);
-            c.drawPath(t.top,paint);
-            int haloAlpha = illustrativeLive ? Math.round(28 + 46 * wave) : 0x33;
-            stroke(c,t.top,(color & 0xffffff) | (haloAlpha << 24),illustrativeLive ? 3.8f : 3.6f);
-            int edgeAlpha = illustrativeLive ? Math.round(145 + 100 * wave) : 0xff;
-            stroke(c,t.top,(color & 0xffffff) | (edgeAlpha << 24),1.1f);
+            if (waitTile) {
+                t.drawWalls(c, 0xff0c1824);
+                fill(0xff112130);
+                c.drawPath(t.top, paint);
+                stroke(c, t.top, 0x456e879b, 0.75f);
+            } else {
+                float darkK = illustrativeLive ? (.70f - .20f * wave)
+                        : calm ? (.60f - .10f * liveSheen) : .32f;
+                int shade = calm ? 0xff04120c : 0xff091118;
+                int face = mix(color, shade, darkK);
+                t.drawWalls(c, mix(color, calm ? 0xff030d09 : 0xff070d13, calm ? .62f : .48f));
+                fill(face);
+                c.drawPath(t.top, paint);
+                int haloAlpha = illustrativeLive ? Math.round(24 + 44 * wave) : calm ? Math.round(22 + 18 * liveSheen) : 0x52;
+                stroke(c, t.top, (color & 0xffffff) | (haloAlpha << 24), illustrativeLive ? 3.4f : calm ? 2.8f : 3.8f);
+                int edgeAlpha = illustrativeLive ? Math.round(138 + 92 * wave) : calm ? Math.round(145 + 48 * liveSheen) : 0xe8;
+                stroke(c, t.top, (color & 0xffffff) | (edgeAlpha << 24), calm ? 0.85f : 1.05f);
+                if (tileGlints[i] != null) {
+                    int glintA = calm ? Math.round(78 + 46 * (illustrativeLive ? wave : liveSheen)) : 0x80;
+                    stroke(c, tileGlints[i], 0x00ebfff8 | (glintA << 24), 0.75f);
+                }
+            }
         } else {
-            t.drawWalls(c,mix(color,0xffffffff,calm ? .45f : .2f));
-            fill(mix(color,0xffffffff,illustrativeLive ? (.72f - .14f * wave) : calm ? .74f : .45f));
-            c.drawPath(t.top,paint);
-            stroke(c,t.top,mix(color,0xff1d4f3f,.3f) & 0xe6ffffff,.9f);
+            if (waitTile) {
+                t.drawWalls(c, 0xffb2c1cf);
+                fill(0xffcbd7e2);
+                c.drawPath(t.top, paint);
+                stroke(c, t.top, 0x6664788c, 0.7f);
+            } else {
+                t.drawWalls(c, mix(color, calm ? 0xff0d4736 : 0xff241c18, calm ? .28f : .18f));
+                fill(mix(color, 0xffffffff, illustrativeLive ? (.58f - .14f * wave) : calm ? (.54f - .08f * liveSheen) : .32f));
+                c.drawPath(t.top, paint);
+                stroke(c, t.top, mix(color, calm ? 0xff164a3a : 0xff2b201b, .28f) & 0xd9ffffff, .8f);
+                if (tileGlints[i] != null) stroke(c, tileGlints[i], 0xb3ffffff, 0.8f);
+            }
         }
         c.restore();
     }
@@ -822,9 +936,19 @@ final class PackSchematicView extends View {
                 label(canvas, data.driveModeBadge, badgeRight - badgeW / 2f, HERO_T + 23.5f, 11.5f, active, BOLD, Paint.Align.CENTER);
             }
         }
-        Typeface socFont = palette.night ? LIGHT : BOLD;
+        Typeface socFont = palette.night ? NORMAL : BOLD;
         boolean heroHasFoot = data.charging || data.showSohPower || data.showCycles;
         float heroShift = heroHasFoot ? 0f : 10f;
+        if (palette.night) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xff000000);
+            paint.setShader(socAuraNight);
+            canvas.save();
+            canvas.translate(0, heroShift);
+            canvas.drawOval(HERO_L, HERO_T + 20, HERO_L + 186, HERO_T + 112, paint);
+            canvas.restore();
+            paint.setShader(null);
+        }
         label(canvas,data.soc,hx,HERO_T+82+heroShift,46,ink(),socFont,Paint.Align.LEFT);
         float sep = hx + 150;
         if (data.showSoh) {
@@ -871,7 +995,7 @@ final class PackSchematicView extends View {
             }
             for (int i = 0, k = 0; i < LOAD_NAMES.length; i++) {
                 if (!data.loadShown[i]) continue; // a load the car does not give is left out, the rows close up
-                row(canvas,I18n.t(LOAD_NAMES[i]),data.loadPower[i],loadRowY(k++),animShares[i],active);
+                row(canvas,I18n.t(LOAD_NAMES[i]),data.loadPower[i],loadRowY(k++),animShares[i],loadBarColor(i, active));
             }
         }
         canvas.restore();
@@ -1054,8 +1178,11 @@ final class PackSchematicView extends View {
             float k = Math.max(0,1 - Math.abs(at - i));
             fill(k > .5f ? tone(NIGHT_ACCENT,palette.accent) : muted());
             paint.setAlpha((int) (255 * (.35f + .65f * k)));
-            c.drawCircle(mid + (i - (PAGES.length - 1) / 2f) * 14,DOTS_Y,2.6f + 1.2f * k,paint);
+            float cx = mid + (i - (PAGES.length - 1) / 2f) * 16;
+            float hw = 2.6f + 6.4f * k;
+            c.drawRoundRect(cx - hw, DOTS_Y - 2.6f, cx + hw, DOTS_Y + 2.6f, 2.6f, 2.6f, paint);
         }
+        paint.setAlpha(255);
     }
 
     private static final String[] RANGE_VIEW_NAMES = {"Rated","Dynamic","Real"};
@@ -1279,13 +1406,13 @@ final class PackSchematicView extends View {
         label(c,name,LOADS_L+16,y,15,muted(),NORMAL,Paint.Align.LEFT);
         value(c,reading,RIGHT-16,y);
         if (share < 0) return;
-        round(c,LOADS_L+16,y+8,RIGHT-16,y+12,2,track(),0);
+        round(c,LOADS_L+16,y+7.5f,RIGHT-16,y+12.5f,2.5f,track(),0);
         float w = (RIGHT-LOADS_L-32) * (float) Math.max(0,Math.min(1,share));
         if (w > 0) {
-            round(c,LOADS_L+16,y+8,LOADS_L+16+w,y+12,2,barColor,0);
+            round(c,LOADS_L+16,y+7.5f,LOADS_L+16+w,y+12.5f,2.5f,barColor,0);
             if (w > 6 && palette.night) {
-                fill(mix(barColor, 0xffffffff, 0.55f));
-                c.drawCircle(LOADS_L + 16 + w, y + 10, 2.2f, paint);
+                fill(mix(barColor, 0xffffffff, 0.58f));
+                c.drawCircle(LOADS_L + 16 + w, y + 10, 2.5f, paint);
             }
         }
     }
@@ -1329,9 +1456,11 @@ final class PackSchematicView extends View {
         sparkArea.lineTo(startX,SPARK_B);
         sparkArea.close();
         round(c,SPARK_L,SPARK_B,SPARK_R,SPARK_B+1,0,tone(0xff1b3043,palette.line),0);
-        fill(color);
-        paint.setAlpha(30);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xff000000);
+        paint.setShader(palette.night ? (data.charging ? sparkShadeGreen : sparkShadeCyan) : sparkShadeDay);
         c.drawPath(sparkArea,paint);
+        paint.setShader(null);
         if (Double.isFinite(t.target)) {
             float y = SPARK_B - (float) ((t.target - t.lo) / range) * (SPARK_B - plotTop);
             paint.setPathEffect(DASH);
@@ -1390,7 +1519,11 @@ final class PackSchematicView extends View {
             float nameWidth = measure(name,12,NORMAL), width = nameWidth + 6 + measure(reading,14,BOLD) + 20;
             RectF r = drawable.labelBounds;
             r.set(at.x()-width/2,at.y()-12,at.x()+width/2,at.y()+12);
-            round(canvas,r.left,r.top,r.right,r.bottom,7,tone(0xd9080c14,0xf2ffffff),tone(0x59a0afc8,palette.line));
+            round(canvas,r.left,r.top,r.right,r.bottom,12,tone(0xe00a1622,0xf5ffffff),tone(0x524cc9f0,0x24142a40));
+            if (palette.night) {
+                outline(0x2eccf0ff, 0.7f);
+                canvas.drawLine(r.left + 10, r.top + 0.9f, r.right - 10, r.top + 0.9f, paint);
+            }
             label(canvas,name,r.left+10,at.y()+5,12,muted(),NORMAL,Paint.Align.LEFT);
             label(canvas,reading,r.left+16+nameWidth,at.y()+5,14,readingColor,BOLD,Paint.Align.LEFT);
         } else {
@@ -1551,11 +1684,43 @@ final class PackSchematicView extends View {
 
     /** A card; accent != 0 draws its border in that colour (the Loads card turns green while charging). */
     private void node(Canvas c,float l,float t,float r,float b,int accent) {
-        round(c,l,t,r,b,14,nodeColor(),accent != 0 ? accent : tone(0x384cc9f0,palette.line));
         if (palette.night) {
-            outline(accent != 0 ? ((accent & 0xffffff) | 0x44000000) : 0x269adfff, 1f);
-            c.drawLine(l + 16, t + 1, r - 16, t + 1, paint);
+            nodeShadeMatrix.setScale(1f, Math.max(1f, b - t));
+            nodeShadeMatrix.postTranslate(0f, t);
+            nodeNightShade.setLocalMatrix(nodeShadeMatrix);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xff000000);
+            paint.setShader(nodeNightShade);
+            c.drawRoundRect(l, t, r, b, 14, 14, paint);
+            paint.setShader(null);
+            outline(accent != 0 ? accent : 0x304cc9f0, 1f);
+            c.drawRoundRect(l, t, r, b, 14, 14, paint);
+            outline(accent != 0 ? ((accent & 0xffffff) | 0x4d000000) : 0x2ec4eeff, 1f);
+            c.drawLine(l + 18, t + 1, r - 18, t + 1, paint);
+        } else {
+            // Two-pass soft contact rim (zero setShadowLayer / GPU blur RenderTarget overhead)
+            fill(0x0d142a40);
+            c.drawRoundRect(l, t + 2f, r, b + 3.5f, 15, 15, paint);
+            round(c, l, t, r, b, 14, 0xfaffffff, accent != 0 ? accent : 0x1f142a40);
         }
+    }
+
+    /** Harmonious Navy-Cyan semantic tints for the 4 load rows (Motor / Cabin / Battery thermal / Other). */
+    private int loadBarColor(int index, int active) {
+        return switch (index) {
+            case 1 -> palette.good;
+            case 2 -> palette.warn;
+            case 3 -> tone(0xff7cb4d6, 0xff5a7b99);
+            default -> active;
+        };
+    }
+
+    private static void addQuad(Path p, Point a, Point b, Point c, Point d) {
+        p.moveTo(a.x(), a.y());
+        p.lineTo(b.x(), b.y());
+        p.lineTo(c.x(), c.y());
+        p.lineTo(d.x(), d.y());
+        p.close();
     }
     private void title(Canvas c,String s,float x,float y) { label(c,s,x,y,18,tone(0xffe3eef7,ink()),BOLD,Paint.Align.LEFT); }
     private void value(Canvas c,String s,float x,float y) { label(c,s,x,y,18,ink(),BOLD,Paint.Align.RIGHT); }
