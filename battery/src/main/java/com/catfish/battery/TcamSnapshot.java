@@ -12,8 +12,12 @@ import java.util.Arrays;
 final class TcamSnapshot {
     /** Live freshness window (ms) for fusing TCAM readings into UI and logger calculations. */
     static final long LIVE_MAX_AGE_MS = 30_000L;
+    /** Carry-over window (ms) for transient event files (such as hvbattVoltage_event_up on Lynk & Co Z20). */
+    static final long TRANSIENT_CELL_CARRY_MS = 90_000L;
 
     final long timestampMs;
+    final long cellsAtMs;
+    final long tempsAtMs;
     final int fieldCount;
 
     // HV pack live telemetry
@@ -61,6 +65,8 @@ final class TcamSnapshot {
 
     private TcamSnapshot(Builder b) {
         timestampMs = b.timestampMs;
+        cellsAtMs = b.cellsAtMs > 0 ? b.cellsAtMs : (b.cellVoltagesMv != null && b.cellVoltagesMv.length > 0 ? b.timestampMs : 0L);
+        tempsAtMs = b.tempsAtMs > 0 ? b.tempsAtMs : (b.packTempsC != null && b.packTempsC.length > 0 ? b.timestampMs : 0L);
         fieldCount = b.fieldCount;
         bmsSocPct = b.bmsSocPct;
         packVoltageV = b.packVoltageV;
@@ -136,30 +142,49 @@ final class TcamSnapshot {
         return max >= min ? (double) (max - min) : Double.NaN;
     }
 
-    /** Carries slow 15 s / static fields from an earlier snapshot when a fast 5 s poll did not observe them. */
+    /** Carries slow 15 s / static fields and recent transient cell/temp event frames across 5 s polls. */
     TcamSnapshot mergeSlowFrom(TcamSnapshot prev) {
         if (prev == null) return this;
-        Builder b = toBuilder(timestampMs);
+        Builder b = toBuilder(Math.max(timestampMs, prev.timestampMs));
+        boolean prevNewer = prev.timestampMs > timestampMs;
+        if (prev.cellVoltagesMv != null && prev.cellVoltagesMv.length > 0
+                && prev.cellsAtMs > 0
+                && Math.abs(b.timestampMs - prev.cellsAtMs) <= TRANSIENT_CELL_CARRY_MS
+                && (b.cellVoltagesMv == null || b.cellVoltagesMv.length == 0 || prev.cellsAtMs > b.cellsAtMs)) {
+            b.cellVoltagesMv = Arrays.copyOf(prev.cellVoltagesMv, prev.cellVoltagesMv.length);
+            b.cellsAtMs = prev.cellsAtMs;
+            if (prev.cellMaxNo > 0) b.cellMaxNo = prev.cellMaxNo;
+            if (prev.cellMinNo > 0) b.cellMinNo = prev.cellMinNo;
+        }
+        if (prev.packTempsC != null && prev.packTempsC.length > 0
+                && prev.tempsAtMs > 0
+                && Math.abs(b.timestampMs - prev.tempsAtMs) <= TRANSIENT_CELL_CARRY_MS
+                && (b.packTempsC == null || b.packTempsC.length == 0 || prev.tempsAtMs > b.tempsAtMs)) {
+            b.packTempsC = Arrays.copyOf(prev.packTempsC, prev.packTempsC.length);
+            b.tempsAtMs = prev.tempsAtMs;
+        }
         if (b.batteryCode.isEmpty() && !prev.batteryCode.isEmpty()) b.batteryCode = prev.batteryCode;
-        if (b.lvServiceDays < 0 && prev.lvServiceDays >= 0) b.lvServiceDays = prev.lvServiceDays;
-        if (!Double.isFinite(b.lvCapacityAh) && Double.isFinite(prev.lvCapacityAh)) b.lvCapacityAh = prev.lvCapacityAh;
-        if (!Double.isFinite(b.lvRelCapacityCn) && Double.isFinite(prev.lvRelCapacityCn)) b.lvRelCapacityCn = prev.lvRelCapacityCn;
-        if (!Double.isFinite(b.energyLeftWh) && Double.isFinite(prev.energyLeftWh)) b.energyLeftWh = prev.energyLeftWh;
-        if (!Double.isFinite(b.energyRoomWh) && Double.isFinite(prev.energyRoomWh)) b.energyRoomWh = prev.energyRoomWh;
-        if (!Double.isFinite(b.hvBattCapAh) && Double.isFinite(prev.hvBattCapAh)) b.hvBattCapAh = prev.hvBattCapAh;
-        if (!Double.isFinite(b.sohPct) && Double.isFinite(prev.sohPct)) b.sohPct = prev.sohPct;
-        if (!Double.isFinite(b.hvCoolantInC) && Double.isFinite(prev.hvCoolantInC)) b.hvCoolantInC = prev.hvCoolantInC;
-        if (!Double.isFinite(b.hvCoolantOutC) && Double.isFinite(prev.hvCoolantOutC)) b.hvCoolantOutC = prev.hvCoolantOutC;
-        if (!Double.isFinite(b.hvIsoRKohm) && Double.isFinite(prev.hvIsoRKohm)) b.hvIsoRKohm = prev.hvIsoRKohm;
-        if (b.hvBattBalFlg < 0 && prev.hvBattBalFlg >= 0) b.hvBattBalFlg = prev.hvBattBalFlg;
-        if (!Double.isFinite(b.socLimMinPct) && Double.isFinite(prev.socLimMinPct)) b.socLimMinPct = prev.socLimMinPct;
-        if (!Double.isFinite(b.socLimMaxPct) && Double.isFinite(prev.socLimMaxPct)) b.socLimMaxPct = prev.socLimMaxPct;
+        if ((b.lvServiceDays < 0 || prevNewer) && prev.lvServiceDays >= 0) b.lvServiceDays = prev.lvServiceDays;
+        if ((!Double.isFinite(b.lvCapacityAh) || prevNewer) && Double.isFinite(prev.lvCapacityAh)) b.lvCapacityAh = prev.lvCapacityAh;
+        if ((!Double.isFinite(b.lvRelCapacityCn) || prevNewer) && Double.isFinite(prev.lvRelCapacityCn)) b.lvRelCapacityCn = prev.lvRelCapacityCn;
+        if ((!Double.isFinite(b.energyLeftWh) || prevNewer) && Double.isFinite(prev.energyLeftWh)) b.energyLeftWh = prev.energyLeftWh;
+        if ((!Double.isFinite(b.energyRoomWh) || prevNewer) && Double.isFinite(prev.energyRoomWh)) b.energyRoomWh = prev.energyRoomWh;
+        if ((!Double.isFinite(b.hvBattCapAh) || prevNewer) && Double.isFinite(prev.hvBattCapAh)) b.hvBattCapAh = prev.hvBattCapAh;
+        if ((!Double.isFinite(b.sohPct) || prevNewer) && Double.isFinite(prev.sohPct)) b.sohPct = prev.sohPct;
+        if ((!Double.isFinite(b.hvCoolantInC) || prevNewer) && Double.isFinite(prev.hvCoolantInC)) b.hvCoolantInC = prev.hvCoolantInC;
+        if ((!Double.isFinite(b.hvCoolantOutC) || prevNewer) && Double.isFinite(prev.hvCoolantOutC)) b.hvCoolantOutC = prev.hvCoolantOutC;
+        if ((!Double.isFinite(b.hvIsoRKohm) || prevNewer) && Double.isFinite(prev.hvIsoRKohm)) b.hvIsoRKohm = prev.hvIsoRKohm;
+        if ((b.hvBattBalFlg < 0 || prevNewer) && prev.hvBattBalFlg >= 0) b.hvBattBalFlg = prev.hvBattBalFlg;
+        if ((!Double.isFinite(b.socLimMinPct) || prevNewer) && Double.isFinite(prev.socLimMinPct)) b.socLimMinPct = prev.socLimMinPct;
+        if ((!Double.isFinite(b.socLimMaxPct) || prevNewer) && Double.isFinite(prev.socLimMaxPct)) b.socLimMaxPct = prev.socLimMaxPct;
         b.recount();
         return b.build();
     }
 
     Builder toBuilder(long newTsMs) {
         Builder b = new Builder(newTsMs);
+        b.cellsAtMs = cellsAtMs;
+        b.tempsAtMs = tempsAtMs;
         b.bmsSocPct = bmsSocPct;
         b.packVoltageV = packVoltageV;
         b.packCurrentA = packCurrentA;
@@ -260,6 +285,7 @@ final class TcamSnapshot {
 
     static final class Builder {
         final long timestampMs;
+        long cellsAtMs, tempsAtMs;
         int fieldCount;
         double bmsSocPct = Double.NaN;
         double packVoltageV = Double.NaN;

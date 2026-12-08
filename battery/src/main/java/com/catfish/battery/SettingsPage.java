@@ -1084,6 +1084,10 @@ final class SettingsPage extends FrameLayout {
                 badgeText = I18n.t("Connection interrupted · retrying…");
                 badgeColor = ui.warn;
                 break;
+            case NEEDS_SHELL_PERMISSION:
+                badgeText = I18n.t("Needs EVCC All permissions (Shell)");
+                badgeColor = ui.warn;
+                break;
             case DISABLED:
                 badgeText = I18n.t(st.configured ? "Disabled · credentials kept" : "Disabled");
                 badgeColor = ui.muted;
@@ -1112,10 +1116,13 @@ final class SettingsPage extends FrameLayout {
         if (tcamUserInput != null && !tcamUserInput.hasFocus() && tcamUserInput.getText().length() == 0 && !st.username.isEmpty()) {
             tcamUserInput.setText(st.username);
         }
-        if (st.state == TcamChannel.State.CONNECTED && st.latest != null) {
+        if (st.state == TcamChannel.State.NEEDS_SHELL_PERMISSION) {
+            ChargingUi.set(tcamNote, "TCAM is isolated in ns1 on this vehicle. Tap Authorize in EVCC below, select All permissions and save — the local bridge (10.0.1.2:2222) will open automatically.");
+            tcamNote.setTextColor(ui.warn);
+        } else if (st.state == TcamChannel.State.CONNECTED && st.latest != null) {
             TcamSnapshot s = st.latest;
             List<String> parts = new ArrayList<>();
-            parts.add(st.host + ":" + st.port);
+            parts.add(st.needsNs1Bridge ? st.host + ":" + st.port + " (ns1)" : st.host + ":" + st.port);
             if (Double.isFinite(s.packVoltageV)) parts.add(UiFormat.fixed(s.packVoltageV, 1, " V"));
             if (Double.isFinite(s.packCurrentA)) parts.add(UiFormat.fixed(s.packCurrentA, 1, " A"));
             if (Double.isFinite(s.bmsSocPct)) parts.add("BMS " + UiFormat.fixed(s.bmsSocPct, 1, " %"));
@@ -1123,6 +1130,10 @@ final class SettingsPage extends FrameLayout {
             if (Double.isFinite(s.lvVoltageV)) parts.add("12V " + UiFormat.fixed(s.lvVoltageV, 1, " V"));
             if (Double.isFinite(s.lvTempC)) parts.add(UiFormat.fixed(s.lvTempC, 1, " °C"));
             tcamNote.setText(String.join(" · ", parts));
+            tcamNote.setTextColor(ui.muted);
+        } else if (st.needsNs1Bridge) {
+            tcamNote.setText(st.host + ":" + st.port + " (ns1 → 198.18.32.17:22) · "
+                    + I18n.t("Read-only RAM snapshots (/tmp) polled every 5 s. No credentials are embedded; enter them manually to connect."));
             tcamNote.setTextColor(ui.muted);
         } else if (!st.banner.isEmpty()) {
             tcamNote.setText(st.host + ":" + st.port + " (" + st.banner + ") · "
@@ -1285,7 +1296,7 @@ final class SettingsPage extends FrameLayout {
             }
         } else if (snap.state == EvccApiChannel.State.UNAUTHORIZED || snap.state == EvccApiChannel.State.SERVICE_DISABLED
                 || snap.state == EvccApiChannel.State.MISSING_PERMISSION) {
-            addConnNote(card, I18n.t("Tap Authorize in EVCC, enable Read-only (or Standard) permission and save, then return here. Falling back to built-in channels meanwhile."), ui.warn);
+            addConnNote(card, I18n.t("Tap Authorize in EVCC, enable All permissions and save, then return here. Falling back to built-in channels meanwhile."), ui.warn);
         } else if (snap.state == EvccApiChannel.State.NOT_INSTALLED) {
             addConnNote(card, I18n.t("EVCC is not installed on this device. Automatically using built-in channels."), ui.warn);
         } else if (!snap.detail.isEmpty()) {
@@ -1351,6 +1362,9 @@ final class SettingsPage extends FrameLayout {
             if (!tst.enabled) {
                 tText = I18n.t("Off");
                 tColor = ui.muted;
+            } else if (tst.state == TcamChannel.State.NEEDS_SHELL_PERMISSION) {
+                tText = I18n.t("Needs EVCC Shell");
+                tColor = ui.warn;
             } else if (tst.state == TcamChannel.State.CONNECTED && tst.latest != null) {
                 tText = tst.latest.cellCount() > 0
                         ? I18n.f("Active · %d cells", tst.latest.cellCount())

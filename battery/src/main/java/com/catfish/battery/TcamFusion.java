@@ -243,9 +243,14 @@ final class TcamFusion {
                     }
                 }
             }
-            if (Double.isFinite(snap.hvBattCapAh) && !Double.isFinite(num(root, "hvBattCapAh"))) {
-                root.put("hvBattCapAh", snap.hvBattCapAh);
-                sources.put("hvBattCapAh", "TCAM SSH");
+            if (Double.isFinite(snap.hvBattCapAh)) {
+                if (!Double.isFinite(num(root, "hvBattCapAh"))) {
+                    root.put("hvBattCapAh", snap.hvBattCapAh);
+                    sources.put("hvBattCapAh", "TCAM SSH");
+                }
+                if (vehicle != null && !Double.isFinite(num(vehicle, "ah"))) {
+                    vehicle.put("ah", snap.hvBattCapAh);
+                }
             }
             if (Double.isFinite(snap.sohPct)) {
                 JSONObject sohObj = root.optJSONObject("soh");

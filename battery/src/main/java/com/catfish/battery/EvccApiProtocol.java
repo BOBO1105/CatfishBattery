@@ -37,7 +37,8 @@ final class EvccApiProtocol {
     private static final int TX_GET_API_INFO = IBinder.FIRST_CALL_TRANSACTION;
     private static final int TX_OPEN_SESSION = IBinder.FIRST_CALL_TRANSACTION + 1;
 
-    // IEvccApiSession read-only transaction codes (slots 8..17 are writes/variables/actions/shell, never invoked)
+    // IEvccApiSession transaction codes (writes/variables/actions are never invoked; TX_EXECUTE_SHELL is locked solely
+    // to CMD_OPEN_TCAM_NS1_BRIDGE to forward ns1 TCAM SSH 198.18.32.17:22 to 10.0.1.2:2222 when TCAM is enabled).
     private static final int TX_GET_SESSION_INFO = IBinder.FIRST_CALL_TRANSACTION;
     private static final int TX_QUERY_CAPABILITIES = IBinder.FIRST_CALL_TRANSACTION + 1;
     private static final int TX_RESOLVE_PROPERTY = IBinder.FIRST_CALL_TRANSACTION + 2;
@@ -46,7 +47,13 @@ final class EvccApiProtocol {
     private static final int TX_REPLACE_SUBSCRIPTIONS = IBinder.FIRST_CALL_TRANSACTION + 5;
     private static final int TX_QUERY_PROPERTY_DIRECTORY = IBinder.FIRST_CALL_TRANSACTION + 6;
     private static final int TX_QUERY_SOURCE_STATES = IBinder.FIRST_CALL_TRANSACTION + 7;
+    private static final int TX_EXECUTE_SHELL = IBinder.FIRST_CALL_TRANSACTION + 16;
     private static final int TX_CLOSE = IBinder.FIRST_CALL_TRANSACTION + 18;
+
+    /** Fixed idempotent DNAT rule exposing isolated ns1 TCAM SSH (198.18.32.17:22) on tcam0 peer 10.0.1.2:2222. */
+    static final String CMD_OPEN_TCAM_NS1_BRIDGE =
+            "ip netns exec ns1 iptables -t nat -C PREROUTING -i tcam0ns1 -p tcp --dport 2222 -j DNAT --to-destination 198.18.32.17:22 2>/dev/null "
+            + "|| ip netns exec ns1 iptables -t nat -I PREROUTING -i tcam0ns1 -p tcp --dport 2222 -j DNAT --to-destination 198.18.32.17:22";
 
     // IEvccApiCallback oneway transaction codes
     private static final int CB_ON_SESSION_CLOSED = IBinder.FIRST_CALL_TRANSACTION;
@@ -107,6 +114,7 @@ final class EvccApiProtocol {
         static final String PROPERTY_DIRECTORY = "property.directory";
         static final String PROPERTY_READ = "property.read";
         static final String PROPERTY_LISTEN = "property.listen";
+        static final String SHELL = "shell.exec";
         private Permission() { }
     }
 
@@ -177,6 +185,24 @@ final class EvccApiProtocol {
 
         static OperationResult read(Parcel p) {
             return new OperationResult(reqStr(p), reqStr(p), reqStr(p), p.readInt(), p.readInt());
+        }
+    }
+
+    static final class ShellResult {
+        final String requestId, status, stdout, stderr;
+        final int exitCode;
+        final boolean truncated;
+        final long durationMs;
+
+        ShellResult(String requestId, String status, int exitCode, String stdout, String stderr, boolean truncated, long durationMs) {
+            this.requestId = requestId; this.status = status; this.exitCode = exitCode;
+            this.stdout = stdout; this.stderr = stderr; this.truncated = truncated; this.durationMs = durationMs;
+        }
+
+        boolean isOk() { return Status.OK.equals(status) && exitCode == 0; }
+
+        static ShellResult read(Parcel p) {
+            return new ShellResult(reqStr(p), reqStr(p), p.readInt(), reqStr(p), reqStr(p), readBool(p), p.readLong());
         }
     }
 
@@ -604,6 +630,22 @@ final class EvccApiProtocol {
             } finally { reply.recycle(); data.recycle(); }
         }
 
+        /** Invokes the single whitelisted ns1 TCAM DNAT bridge command; never accepts arbitrary shell input. */
+        OperationResult openTcamNs1Bridge(String requestId, long timeoutMs) throws RemoteException {
+            Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(DESC_SESSION);
+                data.writeInt(1);
+                data.writeString(requestId);
+                data.writeString(CMD_OPEN_TCAM_NS1_BRIDGE);
+                data.writeLong(timeoutMs);
+                writeBool(data, false);
+                if (!remote.transact(TX_EXECUTE_SHELL, data, reply, 0)) return null;
+                reply.readException();
+                return reply.readInt() == 0 ? null : OperationResult.read(reply);
+            } finally { reply.recycle(); data.recycle(); }
+        }
+
         void close() throws RemoteException {
             Parcel data = Parcel.obtain(), reply = Parcel.obtain();
             try {
@@ -623,6 +665,7 @@ final class EvccApiProtocol {
         abstract void onPropertyEvent(PropertyRecord record, long sequence, String eventType);
         abstract void onSourceStateChanged(SourceState state, long sequence);
         abstract void onResyncRequired(long expectedSequence, long actualSequence);
+        void onShellCompleted(ShellResult result) { }
 
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
             if (code == INTERFACE_TRANSACTION) {
@@ -646,10 +689,13 @@ final class EvccApiProtocol {
                     data.enforceInterface(DESC_CALLBACK);
                     onResyncRequired(data.readLong(), data.readLong());
                     return true;
-                case CB_ON_VARIABLE_EVENT:
                 case CB_ON_SHELL_COMPLETED:
+                    data.enforceInterface(DESC_CALLBACK);
+                    onShellCompleted(data.readInt() != 0 ? ShellResult.read(data) : null);
+                    return true;
+                case CB_ON_VARIABLE_EVENT:
                 case CB_ON_MUSIC_STATE_CHANGED:
-                    // Not subscribed by this read-only client.
+                    // Not subscribed by this client.
                     data.enforceInterface(DESC_CALLBACK);
                     return true;
                 default:

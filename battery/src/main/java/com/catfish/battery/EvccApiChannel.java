@@ -927,6 +927,45 @@ final class EvccApiChannel {
 
     static long successfulConnections() { return successfulConnections; }
 
+    private static final ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<EvccApiProtocol.ShellResult>> PENDING_SHELL = new ConcurrentHashMap<>();
+
+    static boolean hasShellPermission() {
+        SessionInfo info = sessionInfo;
+        return state == State.CONNECTED && activeSession != null && info != null && info.has(Permission.SHELL);
+    }
+
+    /**
+     * Opens the fixed ns1 TCAM DNAT bridge (10.0.1.2:2222 -> 198.18.32.17:22) via EVCC Open API when the driver has
+     * granted shell.exec permission and enabled TCAM on an ns1-isolated vehicle (such as Lynk & Co Z20).
+     */
+    static EvccApiProtocol.ShellResult openTcamNs1BridgeSync(long timeoutMs) {
+        SessionProxy session;
+        SessionInfo info;
+        synchronized (LOCK) {
+            session = activeSession;
+            info = sessionInfo;
+        }
+        if (session == null || info == null || !info.has(Permission.SHELL)) {
+            return new EvccApiProtocol.ShellResult("", Status.PERMISSION_DENIED, -1, "", "Missing shell.exec permission", false, 0L);
+        }
+        String reqId = "tcam-bridge-" + java.util.UUID.randomUUID();
+        java.util.concurrent.CompletableFuture<EvccApiProtocol.ShellResult> fut = new java.util.concurrent.CompletableFuture<>();
+        PENDING_SHELL.put(reqId, fut);
+        try {
+            OperationResult op = session.openTcamNs1Bridge(reqId, Math.max(2_000L, Math.min(10_000L, timeoutMs)));
+            if (op == null || !op.isSuccess()) {
+                PENDING_SHELL.remove(reqId);
+                return new EvccApiProtocol.ShellResult(reqId, op == null ? Status.FAILED : op.status, -1, "",
+                        op == null ? "Bridge request failed" : op.message, false, 0L);
+            }
+            return fut.get(Math.max(2_000L, timeoutMs), TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            return new EvccApiProtocol.ShellResult(reqId, Status.TIMEOUT, -1, "", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), false, 0L);
+        } finally {
+            PENDING_SHELL.remove(reqId);
+        }
+    }
+
     /** Opens EVCC's per-app authorization dialog, falling back to EVCC Open API settings on older EVCC builds. */
     static boolean openAuthorization(Context context) {
         if (context == null) return false;
@@ -1261,6 +1300,7 @@ final class EvccApiChannel {
                 updateStateLocked(State.CONNECTED, "EvccApi " + info.apiMajor + "." + info.apiMinor);
             }
             notifyListeners();
+            TcamChannel.onEvccPermissionsChanged();
 
             readInfoModel(myEpoch, opened);
             synchronized (LOCK) {
@@ -1577,6 +1617,12 @@ final class EvccApiChannel {
                     }
                     triggerResync(myEpoch);
                 });
+            }
+
+            @Override void onShellCompleted(EvccApiProtocol.ShellResult result) {
+                if (result == null || result.requestId.isEmpty()) return;
+                java.util.concurrent.CompletableFuture<EvccApiProtocol.ShellResult> fut = PENDING_SHELL.remove(result.requestId);
+                if (fut != null) fut.complete(result);
             }
         };
     }

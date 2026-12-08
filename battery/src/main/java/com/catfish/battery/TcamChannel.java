@@ -58,6 +58,7 @@ final class TcamChannel {
     private static final int EXEC_TIMEOUT_MS = 4_000;
     private static final int CATCH_15S_TIMEOUT_MS = 24_000;
     private static final long CATCH_15S_REFRESH_MS = 300_000L;
+    private static final long CATCH_15S_CELL_REFRESH_MS = 28_000L;
     private static final long CATCH_15S_RETRY_MS = 10_000L;
 
     private static final String CMD_SCHEMAS =
@@ -82,19 +83,20 @@ final class TcamChannel {
             + "echo '@@END'";
 
     /**
-     * AIC_15s_up (SOH HvBattEgyCdn + HV coolant temps) and newenergy_15s_up (BMS energy left/room, SOC window,
-     * insulation resistance, cell balancing) have upload_period == collect_period == 15 s, so ecuApp uploads and
-     * unlinks them within milliseconds. Read directly via cat (no [ -s ] TOCTOU race) at 10 ms resolution, checking
-     * wall-clock time every 40 ticks up to 18 s; once AIC_15s_up is caught, allow up to 30 ticks (~0.5 s) for
-     * newenergy_15s_up to land before exiting.
+     * AIC_15s_up (SOH HvBattEgyCdn + HV coolant temps), newenergy_15s_up (BMS energy left/room, SOC window,
+     * insulation resistance, cell balancing), and on vehicles like Lynk & Co Z20 also hvbattVoltage_event_up /
+     * hvbattTemp_event_up are uploaded and unlinked within milliseconds. Read directly via cat at 10 ms resolution
+     * up to 18 s; exit early once both AIC_15s_up and hvbattVoltage_event_up (plus brief grace for newenergy_15s) land.
      */
     private static final String CMD_CATCH_15S =
-            "E=$(($(date +%s) + 18)); i=0; A=0; N=0; G=0; "
+            "E=$(($(date +%s) + 18)); i=0; A=0; N=0; V=0; T=0; G=0; "
             + "while :; do "
             + "  if [ $A = 0 ]; then X=$(cat /tmp/AIC_15s_up 2>/dev/null); if [ -n \"$X\" ]; then echo '@@A15'; printf '%s\\n' \"$X\"; A=1; fi; fi; "
             + "  if [ $N = 0 ]; then Y=$(cat /tmp/newenergy_15s_up 2>/dev/null); if [ -n \"$Y\" ]; then echo '@@N15'; printf '%s\\n' \"$Y\"; N=1; fi; fi; "
-            + "  [ $A = 1 ] && [ $N = 1 ] && break; "
-            + "  if [ $A = 1 ]; then G=$((G+1)); [ $G -ge 30 ] && break; fi; "
+            + "  if [ $V = 0 ]; then Z=$(cat /tmp/hvbattVoltage_event_up 2>/dev/null); if [ -n \"$Z\" ]; then echo '@@V'; printf '%s\\n' \"$Z\"; V=1; fi; fi; "
+            + "  if [ $T = 0 ]; then W=$(cat /tmp/hvbattTemp_event_up 2>/dev/null); if [ -n \"$W\" ]; then echo '@@T'; printf '%s\\n' \"$W\"; T=1; fi; fi; "
+            + "  [ $A = 1 ] && [ $V = 1 ] && [ $N = 1 ] && break; "
+            + "  if [ $A = 1 ] && [ $V = 1 ]; then G=$((G+1)); [ $G -ge 30 ] && break; fi; "
             + "  i=$((i+1)); if [ $((i % 40)) = 0 ] && [ $(date +%s) -ge $E ]; then break; fi; "
             + "  usleep 10000 2>/dev/null || sleep 1; "
             + "done; echo '@@END'";
@@ -104,6 +106,7 @@ final class TcamChannel {
         NOT_AVAILABLE,
         AVAILABLE_UNCONFIGURED,
         DISABLED,
+        NEEDS_SHELL_PERMISSION,
         CONNECTING,
         CONNECTED,
         AUTH_FAILED,
@@ -115,6 +118,7 @@ final class TcamChannel {
         final boolean enabled;
         final boolean linkDetected;
         final boolean configured;
+        final boolean needsNs1Bridge;
         final String host;
         final int port;
         final String username;
@@ -122,12 +126,13 @@ final class TcamChannel {
         final String detail;
         final TcamSnapshot latest;
 
-        Status(State state, boolean enabled, boolean linkDetected, boolean configured, String host, int port,
-               String username, String banner, String detail, TcamSnapshot latest) {
+        Status(State state, boolean enabled, boolean linkDetected, boolean configured, boolean needsNs1Bridge,
+               String host, int port, String username, String banner, String detail, TcamSnapshot latest) {
             this.state = state;
             this.enabled = enabled;
             this.linkDetected = linkDetected;
             this.configured = configured;
+            this.needsNs1Bridge = needsNs1Bridge;
             this.host = host;
             this.port = port;
             this.username = username;
@@ -137,6 +142,10 @@ final class TcamChannel {
         }
     }
 
+    private static final class MissingShellPermissionException extends Exception {
+        MissingShellPermissionException(String msg) { super(msg); }
+    }
+
     private static final List<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
     private static volatile Context appContext;
     private static volatile State state = State.PROBING;
@@ -144,6 +153,7 @@ final class TcamChannel {
     private static volatile boolean verified;
     private static volatile boolean cleanupHandled;
     private static volatile boolean linkDetected;
+    private static volatile boolean needsNs1Bridge;
     private static volatile String probeBanner = "";
     private static volatile String detail = "";
     private static volatile long lastProbeAtMs;
@@ -243,7 +253,23 @@ final class TcamChannel {
     }
 
     static Status status() {
-        return new Status(state, enabled, linkDetected, hasCredentials(), host, port, username, probeBanner, detail, enabled ? latest : null);
+        String activeHost = needsNs1Bridge ? TcamProbe.NS1_BRIDGE_HOST : host;
+        int activePort = needsNs1Bridge ? TcamProbe.NS1_BRIDGE_PORT : port;
+        return new Status(state, enabled, linkDetected, hasCredentials(), needsNs1Bridge, activeHost, activePort,
+                username, probeBanner, detail, enabled ? latest : null);
+    }
+
+    /** Wakes an ns1-isolated TCAM connection automatically once EVCC Open API grants shell.exec permission. */
+    static synchronized void onEvccPermissionsChanged() {
+        if (!enabled || !hasCredentials()) return;
+        if ((state == State.NEEDS_SHELL_PERMISSION || state == State.ERROR) && EvccApiChannel.hasShellPermission()) {
+            ensureWorker();
+            consecutiveErrors = 0;
+            state = State.CONNECTING;
+            detail = "";
+            notifyListeners();
+            startPollingLocked(0);
+        }
     }
 
     /** Test hook: reset in-memory TCAM channel state between pure-JVM unit tests. */
@@ -389,6 +415,7 @@ final class TcamChannel {
         synchronized (TcamChannel.class) {
             lastProbeAtMs = System.currentTimeMillis();
             linkDetected = res.detected;
+            needsNs1Bridge = res.needsNs1Bridge;
             probeBanner = res.banner;
             if (!res.detected) {
                 if (!hasCredentials()) {
@@ -502,6 +529,14 @@ final class TcamChannel {
                     notifyListeners();
                 }
             }
+        } catch (MissingShellPermissionException e) {
+            synchronized (TcamChannel.class) {
+                closeSessionLocked();
+                cancelPollLocked();
+                state = State.NEEDS_SHELL_PERMISSION;
+                detail = e.getMessage() == null ? "Needs EVCC All permissions (Shell)" : e.getMessage();
+            }
+            notifyListeners();
         } catch (JSchException e) {
             String msg = e.getMessage() == null ? "" : e.getMessage();
             boolean authFail = msg.toLowerCase(java.util.Locale.US).contains("auth fail")
@@ -532,12 +567,36 @@ final class TcamChannel {
         }
     }
 
-    private static Session ensureSession() throws JSchException {
+    private static Session ensureSession() throws Exception {
         synchronized (TcamChannel.class) {
             if (session != null && session.isConnected()) return session;
         }
+        // If user enabled/connected TCAM on an ns1-isolated vehicle (e.g. Lynk & Co Z20), detect and open the local
+        // DNAT bridge on demand (Option 1: never opens firewall rules unless TCAM is explicitly enabled).
+        if (!needsNs1Bridge && TcamProbe.hasNs1TcamInterface() && !TcamProbe.probeDirect(host, port).detected) {
+            needsNs1Bridge = true;
+        }
+        String targetHost = host;
+        int targetPort = port;
+        if (needsNs1Bridge) {
+            targetHost = TcamProbe.NS1_BRIDGE_HOST;
+            targetPort = TcamProbe.NS1_BRIDGE_PORT;
+            if (!TcamProbe.probeDirect(targetHost, targetPort).detected) {
+                if (!EvccApiChannel.hasShellPermission()) {
+                    throw new MissingShellPermissionException("Needs EVCC All permissions (Shell) to open TCAM ns1 bridge");
+                }
+                EvccApiProtocol.ShellResult res = EvccApiChannel.openTcamNs1BridgeSync(6_000L);
+                Log.i(TAG, "TCAM ns1 bridge exec: status=" + res.status + " exit=" + res.exitCode + " err=" + res.stderr);
+                if (!res.isOk()) {
+                    if (EvccApiProtocol.Status.PERMISSION_DENIED.equals(res.status)) {
+                        throw new MissingShellPermissionException("EVCC Shell permission denied");
+                    }
+                    throw new java.io.IOException("Failed to open TCAM ns1 bridge (" + res.status + ", exit=" + res.exitCode + ")");
+                }
+            }
+        }
         JSch jsch = new JSch();
-        Session s = jsch.getSession(username, host, port);
+        Session s = jsch.getSession(username, targetHost, targetPort);
         s.setPassword(password);
         s.setConfig("StrictHostKeyChecking", "no");
         s.setConfig("PreferredAuthentications", "password,keyboard-interactive");
@@ -554,7 +613,10 @@ final class TcamChannel {
     private static void maybeStartCatch15s(Session s, TcamSnapshot cur, long nowMs) {
         if (catch15sRunning || s == null || !s.isConnected() || schemas == null) return;
         boolean hasFresh15s = cur != null && Double.isFinite(cur.hvCoolantInC) && Double.isFinite(cur.sohPct);
-        long interval = hasFresh15s ? CATCH_15S_REFRESH_MS : CATCH_15S_RETRY_MS;
+        boolean cellsStale = cur == null || cur.cellCount() == 0
+                || (cur.cellsAtMs > 0 && (nowMs - cur.cellsAtMs) > CATCH_15S_CELL_REFRESH_MS);
+        long interval = !hasFresh15s ? CATCH_15S_RETRY_MS
+                : cellsStale ? CATCH_15S_CELL_REFRESH_MS : CATCH_15S_REFRESH_MS;
         if (lastCatch15sAtMs > 0 && (nowMs - lastCatch15sAtMs) < interval) return;
         catch15sRunning = true;
         lastCatch15sAtMs = nowMs;
@@ -565,6 +627,7 @@ final class TcamChannel {
                 long ts = System.currentTimeMillis();
                 TcamSnapshot caught = TcamParser.parsePollOutput(out, activeSchemas, ts);
                 Log.i(TAG, "TCAM 15s catch done: len=" + out.length()
+                        + " cells=" + caught.cellCount() + " temps=" + caught.tempSensorCount()
                         + " soh=" + caught.sohPct + " coolIn=" + caught.hvCoolantInC
                         + " eLeft=" + caught.energyLeftWh + " isoR=" + caught.hvIsoRKohm);
                 if (caught.hasAny()) {
@@ -576,6 +639,7 @@ final class TcamChannel {
                         latest = updated;
                     }
                     if (Double.isFinite(caught.sohPct)) saveCachedSoh(appContext, caught.sohPct, ts);
+                    if (Double.isFinite(caught.cellMaxV())) VehicleProfile.observeCellMax(caught.cellMaxV());
                     BatteryDataHub.onTcamTelemetry(updated, true);
                     notifyListeners();
                 }

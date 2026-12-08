@@ -295,4 +295,96 @@ public class TcamChannelAndFusionTest {
             dir.delete();
         }
     }
+
+    @Test
+    public void z20TransientCellsAnd24TempsCarryOverAndRender() throws Exception {
+        try {
+            VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_Z20);
+            long t0 = System.currentTimeMillis() - 6_000L;
+            int[] cells132 = new int[132];
+            for (int i = 0; i < 132; i++) cells132[i] = i == 129 ? 3329 : i == 18 ? 3327 : 3328;
+            double[] temps24 = new double[24];
+            for (int i = 0; i < 24; i++) temps24[i] = 32.0 + (i % 4);
+
+            TcamSnapshot.Builder caughtB = new TcamSnapshot.Builder(t0);
+            caughtB.cellVoltagesMv = cells132;
+            caughtB.cellMaxNo = 130;
+            caughtB.cellMinNo = 19;
+            caughtB.packTempsC = temps24;
+            caughtB.sohPct = 92.0;
+            caughtB.hvCoolantInC = 31.3;
+            caughtB.hvCoolantOutC = 30.2;
+            caughtB.batteryCode = "0N1PB1JE0000W7F2T0000039";
+            caughtB.bmsSocPct = 70.80;
+            caughtB.packVoltageV = 440.5;
+            caughtB.packCurrentA = 3.4;
+            TcamSnapshot caught = caughtB.build();
+
+            // Subsequent fast 5 s poll misses transient /tmp/hvbattVoltage_event_up & /tmp/hvbattTemp_event_up:
+            // mergeSlowFrom carries over the 132 cells & 24 temps within TRANSIENT_CELL_CARRY_MS.
+            TcamSnapshot.Builder fast5s = new TcamSnapshot.Builder(t0 + 5_000L);
+            fast5s.bmsSocPct = 70.75;
+            fast5s.packVoltageV = 440.4;
+            fast5s.packCurrentA = 3.2;
+            TcamSnapshot carried = fast5s.build().mergeSlowFrom(caught);
+            assertEquals(132, carried.cellCount());
+            assertEquals(24, carried.tempSensorCount());
+            assertEquals(92.0, carried.sohPct, 1e-6);
+            assertEquals(31.3, carried.hvCoolantInC, 1e-6);
+            assertEquals(t0, carried.cellsAtMs);
+
+            // A newer catch supersedes the older carried-over cells
+            int[] newerCells = cells132.clone();
+            newerCells[129] = 3331;
+            TcamSnapshot.Builder newerCaughtB = new TcamSnapshot.Builder(t0 + 30_000L);
+            newerCaughtB.cellVoltagesMv = newerCells;
+            newerCaughtB.cellMaxNo = 130;
+            newerCaughtB.cellMinNo = 19;
+            newerCaughtB.packTempsC = temps24;
+            TcamSnapshot refreshed = carried.mergeSlowFrom(newerCaughtB.build());
+            assertEquals(3.331, refreshed.cellMaxV(), 1e-6);
+            assertEquals(t0 + 30_000L, refreshed.cellsAtMs);
+
+            // Expired transient cells (> TRANSIENT_CELL_CARRY_MS) are NOT carried over
+            TcamSnapshot expired = new TcamSnapshot.Builder(t0 + TcamSnapshot.TRANSIENT_CELL_CARRY_MS + 1000L)
+                    .build().mergeSlowFrom(caught);
+            assertEquals(0, expired.cellCount());
+            assertEquals(0, expired.tempSensorCount());
+            assertEquals(92.0, expired.sohPct, 1e-6); // slow 15s SOH still carries over
+
+            // Fusion + CellsModel + StatusFacts on LYNK_Z20 with 132 LFP cells & 24 temp sensors
+            TcamChannel.setActiveForTest(true, carried);
+            assertTrue(VehicleProfile.showsCellsView());
+            assertTrue(VehicleProfile.showsHealthPage());
+
+            JSONObject z20Base = new JSONObject()
+                    .put("streamConnected", true)
+                    .put("soc", 71.0)
+                    .put("cells", new JSONArray())
+                    .put("cellTemps", new JSONArray())
+                    .put("signals", new JSONObject())
+                    .put("vehicle", new JSONObject().put("seenCells", 0));
+            TcamFusion.apply(z20Base, carried, t0 + 6_000L);
+            assertEquals(132, z20Base.getJSONArray("cells").length());
+            assertEquals(24, z20Base.getJSONArray("cellTemps").length());
+            assertEquals(92.0, z20Base.getJSONObject("soh").getDouble("pct"), 1e-6);
+            assertEquals("tcam", z20Base.getJSONObject("soh").getString("source"));
+
+            CellsModel cm = CellsModel.from(z20Base);
+            assertEquals(4, cm.modules.size());
+            assertEquals(33, cm.modules.get(0).tiles.size());
+            assertEquals(24, cm.sensors.size());
+
+            StatusFacts sf = StatusFacts.from(z20Base);
+            assertFalse(sf.hybridSummary);
+            assertEquals("3329 mV", sf.cellMax);
+            assertEquals("3327 mV", sf.cellMin);
+            assertEquals("2 mV", sf.cellDelta);
+            assertEquals("35 °C", sf.tempMax);
+            assertEquals("32 °C", sf.tempMin);
+        } finally {
+            TcamChannel.resetForTest();
+            VehicleProfile.reset();
+        }
+    }
 }

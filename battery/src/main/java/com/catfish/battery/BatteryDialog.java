@@ -73,7 +73,7 @@ final class BatteryDialog {
         // Concise status explanation
         TextView desc = ui.text(23, ui.night ? 0xFFC7D9E8 : 0xFF334A60, 400);
         desc.setLineSpacing(ui.dp(6), 1f);
-        ChargingUi.set(desc, "EVCC has not granted read permission yet. Until then, the app reads available data through built-in channels.");
+        ChargingUi.set(desc, "EVCC has not granted Open API permissions yet. Until then, the app reads available data through built-in channels.");
         LinearLayout.LayoutParams descLp = ChargingUi.fillWidth();
         descLp.topMargin = ui.dp(24);
         card.addView(desc, descLp);
@@ -83,17 +83,17 @@ final class BatteryDialog {
         LinearLayout.LayoutParams stepsLp = ChargingUi.fillWidth();
         stepsLp.topMargin = ui.dp(20);
         steps.addView(stepRow(ui, "1", I18n.t("Tap Authorize in EVCC below to open the permission page"), false));
-        steps.addView(stepRow(ui, "2", highlightReadOnly(ui), true));
+        steps.addView(stepRow(ui, "2", highlightAllPermissions(ui), true));
         steps.addView(stepRow(ui, "3", I18n.t("Return to Catfish Battery to resume live updates automatically"), true));
         card.addView(steps, stepsLp);
 
-        // Footer: read-only assurance + Later / Authorize buttons
+        // Footer: safety assurance + Later / Authorize buttons
         LinearLayout actions = ui.row();
         LinearLayout.LayoutParams actionsLp = ChargingUi.fillWidth();
         actionsLp.topMargin = ui.dp(28);
         TextView note = ui.text(19, ui.muted2, 500);
         note.setPadding(0, 0, ui.dp(20), 0);
-        ChargingUi.set(note, "Read-only app: never writes to the vehicle");
+        ChargingUi.set(note, "Never writes vehicle properties; Shell is only used to open TCAM local bridge when enabled");
         actions.addView(note, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Button later = ui.button("Later", 24, false);
@@ -341,9 +341,9 @@ final class BatteryDialog {
         return row;
     }
 
-    private static CharSequence highlightReadOnly(ChargingUi ui) {
-        String token = I18n.t("Read-only");
-        String full = I18n.f("Select %s (or Standard) permission and save", token);
+    private static CharSequence highlightAllPermissions(ChargingUi ui) {
+        String token = I18n.t("All permissions");
+        String full = I18n.f("Select %s and save", token);
         int at = full.indexOf(token);
         if (at < 0) return full;
         SpannableStringBuilder sb = new SpannableStringBuilder(full);

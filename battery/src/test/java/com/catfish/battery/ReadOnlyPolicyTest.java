@@ -70,6 +70,16 @@ public class ReadOnlyPolicyTest {
         assertTrue(becm.indexOf("UdsPolicy.require(") < becm.indexOf("\"sendUdsPayload\""));
     }
 
+    @Test public void evccShellIsLockedToSingleFixedTcamBridgeCommand() throws IOException {
+        List<String> callers = sources().stream()
+                .filter(p -> read(p).contains("TX_EXECUTE_SHELL"))
+                .map(p -> p.getFileName().toString()).collect(Collectors.toList());
+        assertEquals(java.util.Collections.singletonList("EvccApiProtocol.java"), callers);
+        String proto = read(Paths.get("src/main/java/com/catfish/battery/EvccApiProtocol.java"));
+        assertTrue(proto.contains("CMD_OPEN_TCAM_NS1_BRIDGE"));
+        assertTrue(proto.contains("data.writeString(CMD_OPEN_TCAM_NS1_BRIDGE);"));
+    }
+
     private static List<Path> sources() throws IOException {
         try (Stream<Path> files = Files.walk(Paths.get("src/main/java"))) {
             return files.filter(p -> p.toString().endsWith(".java")).collect(Collectors.toList());

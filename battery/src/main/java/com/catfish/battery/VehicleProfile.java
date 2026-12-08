@@ -246,7 +246,11 @@ final class VehicleProfile {
 
     /** Reloads per-pack learned state when switching between TCAM and non-TCAM modes so they never mix. */
     static synchronized void reloadPackForCurrentMode() {
+        double liveAh = seenAh, liveReportedWh = reportedWh;
         restorePack();
+        // Keep live hardware constants already observed from VHAL/APVP (they only emit on change while parked).
+        if (Double.isFinite(liveAh)) seenAh = liveAh;
+        if (Double.isFinite(liveReportedWh)) reportedWh = liveReportedWh;
     }
 
     /** Clears non-TCAM learned pack estimates (usableWh, socWindow, ratedRangePoints) after user confirms cleanup. */
