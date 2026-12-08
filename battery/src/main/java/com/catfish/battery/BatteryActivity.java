@@ -434,6 +434,7 @@ public final class BatteryActivity extends Activity {
             if ("health".equals(now)) {
                 health.refreshIfDoipUpdated(BatteryDataHub.latestDoip());
                 health.refreshIfSohUpdated(BatteryDataHub.sohEntries().size());
+                health.refreshIfTcamUpdated(TcamChannel.latestFresh());
                 return;
             }
             if (++ticks < SLOW_REFRESH_S) return;

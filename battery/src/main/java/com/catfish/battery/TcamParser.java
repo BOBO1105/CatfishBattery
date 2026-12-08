@@ -347,6 +347,11 @@ final class TcamParser {
             double pct = egyCdn * 0.5d;
             if (pct > 0 && pct <= 100) b.sohPct = pct;
         }
+        double pwrCdn = validField(rec, schema, "hvBattPwrCdn");
+        if (Double.isFinite(pwrCdn)) {
+            double pct = pwrCdn * 0.5d;
+            if (pct > 0 && pct <= 100) b.sohPowerPct = pct;
+        }
         double coolIn = validField(rec, schema, "hvBattCooltT");
         if (Double.isFinite(coolIn)) {
             double c = Math.round((coolIn * 0.1d - 60.0d) * 10d) / 10d;

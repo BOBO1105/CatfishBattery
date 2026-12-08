@@ -56,6 +56,7 @@ final class TcamSnapshot {
     final double energyRoomWh;      // newenergy_15s hvBattEgyAvlChrg1 (20 Wh)
     final double hvBattCapAh;       // newenergy_15s hvBattCap (0.1 Ah)
     final double sohPct;            // AIC_15s hvBattEgyCdn (0.5 %)
+    final double sohPowerPct;       // AIC_15s hvBattPwrCdn (0.5 %)
     final double hvCoolantInC;      // AIC_15s hvBattCooltT (raw * 0.1 - 60 °C)
     final double hvCoolantOutC;     // AIC_15s hvBattCooltOutletT (raw * 0.1 - 60 °C)
     final double hvIsoRKohm;        // newenergy_15s hvIsoR
@@ -97,6 +98,7 @@ final class TcamSnapshot {
         energyRoomWh = b.energyRoomWh;
         hvBattCapAh = b.hvBattCapAh;
         sohPct = b.sohPct;
+        sohPowerPct = b.sohPowerPct;
         hvCoolantInC = b.hvCoolantInC;
         hvCoolantOutC = b.hvCoolantOutC;
         hvIsoRKohm = b.hvIsoRKohm;
@@ -108,6 +110,20 @@ final class TcamSnapshot {
     boolean hasAny() {
         return fieldCount > 0 || (cellVoltagesMv != null && cellVoltagesMv.length > 0)
                 || Double.isFinite(packVoltageV) || Double.isFinite(bmsSocPct) || Double.isFinite(lvVoltageV);
+    }
+
+    /** True when at least one TCAM checkup/diagnostic metric is available for the Health summary card. */
+    boolean hasCheckupMetrics() {
+        return Double.isFinite(sohPowerPct)
+                || Double.isFinite(hvIsoRKohm)
+                || hvBattBalFlg >= 0
+                || Double.isFinite(hvCoolantInC)
+                || Double.isFinite(hvCoolantOutC)
+                || Double.isFinite(lvResistanceMohm)
+                || lvServiceDays >= 0
+                || Double.isFinite(lvCapacityAh)
+                || Double.isFinite(lvRelCapacityCn)
+                || !batteryCode.isEmpty();
     }
 
     boolean isFresh(long nowMs) {
@@ -171,6 +187,7 @@ final class TcamSnapshot {
         if ((!Double.isFinite(b.energyRoomWh) || prevNewer) && Double.isFinite(prev.energyRoomWh)) b.energyRoomWh = prev.energyRoomWh;
         if ((!Double.isFinite(b.hvBattCapAh) || prevNewer) && Double.isFinite(prev.hvBattCapAh)) b.hvBattCapAh = prev.hvBattCapAh;
         if ((!Double.isFinite(b.sohPct) || prevNewer) && Double.isFinite(prev.sohPct)) b.sohPct = prev.sohPct;
+        if ((!Double.isFinite(b.sohPowerPct) || prevNewer) && Double.isFinite(prev.sohPowerPct)) b.sohPowerPct = prev.sohPowerPct;
         if ((!Double.isFinite(b.hvCoolantInC) || prevNewer) && Double.isFinite(prev.hvCoolantInC)) b.hvCoolantInC = prev.hvCoolantInC;
         if ((!Double.isFinite(b.hvCoolantOutC) || prevNewer) && Double.isFinite(prev.hvCoolantOutC)) b.hvCoolantOutC = prev.hvCoolantOutC;
         if ((!Double.isFinite(b.hvIsoRKohm) || prevNewer) && Double.isFinite(prev.hvIsoRKohm)) b.hvIsoRKohm = prev.hvIsoRKohm;
@@ -214,6 +231,7 @@ final class TcamSnapshot {
         b.energyRoomWh = energyRoomWh;
         b.hvBattCapAh = hvBattCapAh;
         b.sohPct = sohPct;
+        b.sohPowerPct = sohPowerPct;
         b.hvCoolantInC = hvCoolantInC;
         b.hvCoolantOutC = hvCoolantOutC;
         b.hvIsoRKohm = hvIsoRKohm;
@@ -269,6 +287,7 @@ final class TcamSnapshot {
             putD(o, "energyRoomWh", energyRoomWh);
             putD(o, "hvBattCapAh", hvBattCapAh);
             putD(o, "sohPct", sohPct);
+            putD(o, "sohPowerPct", sohPowerPct);
             putD(o, "hvCoolantInC", hvCoolantInC);
             putD(o, "hvCoolantOutC", hvCoolantOutC);
             putD(o, "hvIsoRKohm", hvIsoRKohm);
@@ -302,6 +321,7 @@ final class TcamSnapshot {
         int lvServiceDays = -1;
         double lvCapacityAh = Double.NaN, lvRelCapacityCn = Double.NaN, odometerKm = Double.NaN;
         double energyLeftWh = Double.NaN, energyRoomWh = Double.NaN, hvBattCapAh = Double.NaN, sohPct = Double.NaN;
+        double sohPowerPct = Double.NaN;
         double hvCoolantInC = Double.NaN, hvCoolantOutC = Double.NaN;
         double hvIsoRKohm = Double.NaN;
         int hvBattBalFlg = -1;
@@ -322,6 +342,7 @@ final class TcamSnapshot {
             if (Double.isFinite(hvAuxPowerW)) n++;
             if (Double.isFinite(cabinThermW)) n++;
             if (Double.isFinite(battThermW)) n++;
+            if (Double.isFinite(dcBusVoltageV)) n++;
             if (Double.isFinite(lvVoltageV)) n++;
             if (Double.isFinite(lvSocPct)) n++;
             if (Double.isFinite(lvCurrentA)) n++;
@@ -329,11 +350,13 @@ final class TcamSnapshot {
             if (Double.isFinite(lvResistanceMohm)) n++;
             if (lvServiceDays >= 0) n++;
             if (Double.isFinite(lvCapacityAh)) n++;
+            if (Double.isFinite(lvRelCapacityCn)) n++;
             if (Double.isFinite(odometerKm)) n++;
             if (Double.isFinite(energyLeftWh)) n++;
             if (Double.isFinite(energyRoomWh)) n++;
             if (Double.isFinite(hvBattCapAh)) n++;
             if (Double.isFinite(sohPct)) n++;
+            if (Double.isFinite(sohPowerPct)) n++;
             if (Double.isFinite(hvCoolantInC)) n++;
             if (Double.isFinite(hvCoolantOutC)) n++;
             if (Double.isFinite(hvIsoRKohm)) n++;

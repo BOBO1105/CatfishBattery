@@ -118,7 +118,8 @@ final class StatusFacts {
         nominalNote = seen != null && seen > 0 && ah != null ? I18n.f("%d cells × %.1f Ah", (int) Math.round(seen), ah)
                 : ah != null ? UiFormat.fixed(ah, 1, " Ah") : UiFormat.MISSING;
         usable = kwhText(usableWh, usableMeasured ? "≈ " : "");
-        String ofNominal = Double.isFinite(nominalWh) && Double.isFinite(usableWh) ? I18n.f("%.0f %% of nominal", 100 * usableWh / nominalWh) : "";
+        String ofDenomFmt = VehicleProfile.reportsPackCapacity() ? "%.0f %% of reported" : "%.0f %% of nominal";
+        String ofNominal = Double.isFinite(nominalWh) && Double.isFinite(usableWh) ? I18n.f(ofDenomFmt, 100 * usableWh / nominalWh) : "";
         String sohText = sohPct != null ? "SOH " + UiFormat.fixed(sohPct, becmSoh ? 2 : 1, " %") : "";
         usableNote = join(ofNominal, usableMeasured ? I18n.t("measured on drives") : sohText);
         boolean doipEnergy = sources != null && "DoIP BECM 4A23".equals(sources.optString("energyWh")) && !estimated;

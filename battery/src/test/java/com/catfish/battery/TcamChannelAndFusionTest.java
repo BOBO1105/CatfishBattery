@@ -387,4 +387,91 @@ public class TcamChannelAndFusionTest {
             VehicleProfile.reset();
         }
     }
+
+    @Test
+    public void reportedCapacityLabelsHvBattCapSourceAndExtendedTcamCheckup() throws Exception {
+        try {
+            VehicleProfile.setDetectedModel(VehicleProfile.Model.LYNK_Z20);
+            String schemaStdout = "@@SN\n"
+                    + "uDcDcActHiSide\n"
+                    + "@@SM15\n"
+                    + "battTiInSrvRaw\nbattCpEstimdRaw\nbattCpRel\n"
+                    + "@@SN15\n"
+                    + "hvBattEgyAvlDcha1\nhvBattEgyAvlChrg1\nhvBattCap\nhvIsoR\nhvBattBalFlg\n"
+                    + "@@SA15\n"
+                    + "hvBattCooltT\nhvBattCooltOutletT\nhvBattEgyCdn\nhvBattPwrCdn\n"
+                    + "@@END\n";
+            TcamParser.Schemas schemas = TcamParser.parseSchemasOutput(schemaStdout);
+            String pollStdout = "@@C\n1,1;\n24,1;\n0N1PB1JE0000W7F2T0000039,1;\n"
+                    + "@@N\n1796659600;3518,1;1000;\n"
+                    + "@@M15\n1796659600;569,1;36,1;94,1;1000;\n"
+                    + "@@N15\n1796659600;1965,1;935,1;1501,1;20000,1;0,1;1000;\n"
+                    + "@@A15\n1796659600;928,1;916,1;184,1;192,1;1000;\n"
+                    + "@@END\n";
+            long now = System.currentTimeMillis();
+            TcamSnapshot parsed = TcamParser.parsePollOutput(pollStdout, schemas, now);
+            assertEquals(92.0, parsed.sohPct, 1e-6);
+            assertEquals(96.0, parsed.sohPowerPct, 1e-6);
+            assertEquals(439.8, parsed.dcBusVoltageV, 1e-6);
+            assertEquals(0.94, parsed.lvRelCapacityCn, 1e-6);
+            assertTrue(parsed.hasCheckupMetrics());
+            assertFalse(new TcamSnapshot.Builder(now).build().hasCheckupMetrics());
+
+            // Slow carry-over preserves sohPowerPct and lvRelCapacityCn
+            TcamSnapshot carried = new TcamSnapshot.Builder(now + 5_000L).build().mergeSlowFrom(parsed);
+            assertEquals(96.0, carried.sohPowerPct, 1e-6);
+            assertEquals(0.94, carried.lvRelCapacityCn, 1e-6);
+            assertEquals(96.0, carried.toJson(now + 5_000L).getDouble("sohPowerPct"), 1e-6);
+
+            // Fusion backfills vehicle.ah and sets telemetrySources.hvBattCap
+            JSONObject root = new JSONObject()
+                    .put("streamConnected", true)
+                    .put("soc", 69.0)
+                    .put("cells", new JSONArray())
+                    .put("cellTemps", new JSONArray())
+                    .put("signals", new JSONObject())
+                    .put("vehicle", new JSONObject().put("seenCells", 0).put("reportedKwh", 66.01));
+            TcamFusion.apply(root, parsed, now + 1000L);
+            assertEquals(150.1, root.getJSONObject("vehicle").getDouble("ah"), 1e-6);
+            assertEquals("TCAM SSH newenergy_15s", root.getJSONObject("telemetrySources").getString("hvBattCap"));
+
+            // Existing hvBattCap source is NOT overwritten when vehicle.ah is already populated
+            JSONObject rootWithVhalAh = new JSONObject()
+                    .put("streamConnected", true)
+                    .put("telemetrySources", new JSONObject().put("hvBattCap", "EVCC · VHAL"))
+                    .put("vehicle", new JSONObject().put("ah", 150.1));
+            TcamFusion.apply(rootWithVhalAh, parsed, now + 1000L);
+            assertEquals("EVCC · VHAL", rootWithVhalAh.getJSONObject("telemetrySources").getString("hvBattCap"));
+
+            // StatusFacts uses "of reported" instead of "of nominal" on reportsPackCapacity() vehicles
+            StatusFacts sf = StatusFacts.from(root);
+            assertEquals("88 % of reported · SOH 92.0 %", sf.usableNote);
+
+            // DataSheet uses "Usable vs reported", shows aligned Capacity source, and includes all 3 new TCAM rows
+            List<DataSheet.Row> rows = DataSheet.rows(root, false);
+            DataSheet.Row usableVsReported = null, capRow = null, sohpRow = null, relCapRow = null, dcBusRow = null;
+            for (DataSheet.Row r : rows) {
+                if ("Usable vs reported".equals(r.item)) usableVsReported = r;
+                if ("Capacity".equals(r.item)) capRow = r;
+                if ("Power state of health (SOH-P)".equals(r.item)) sohpRow = r;
+                if ("12 V relative capacity".equals(r.item)) relCapRow = r;
+                if ("DC-DC HV bus voltage".equals(r.item)) dcBusRow = r;
+                assertFalse("reportsPackCapacity car should not emit Usable vs nominal",
+                        "Usable vs nominal".equals(r.item));
+            }
+            assertNotNull(usableVsReported);
+            assertEquals("87.9 %", usableVsReported.value);
+            assertNotNull(capRow);
+            assertEquals("TCAM SSH newenergy_15s", capRow.source);
+            assertNotNull(sohpRow);
+            assertEquals("96.0 %", sohpRow.value);
+            assertNotNull(relCapRow);
+            assertEquals("94 %", relCapRow.value);
+            assertNotNull(dcBusRow);
+            assertEquals("439.8 V", dcBusRow.value);
+        } finally {
+            TcamChannel.resetForTest();
+            VehicleProfile.reset();
+        }
+    }
 }

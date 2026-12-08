@@ -250,6 +250,9 @@ final class TcamFusion {
                 }
                 if (vehicle != null && !Double.isFinite(num(vehicle, "ah"))) {
                     vehicle.put("ah", snap.hvBattCapAh);
+                    if (sources.optString("hvBattCap", "").isEmpty()) {
+                        sources.put("hvBattCap", "TCAM SSH newenergy_15s");
+                    }
                 }
             }
             if (Double.isFinite(snap.sohPct)) {

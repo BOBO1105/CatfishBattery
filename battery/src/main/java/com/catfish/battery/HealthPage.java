@@ -32,13 +32,15 @@ final class HealthPage extends FrameLayout {
     private final View simple, expert;
     private final HealthChartView.Ring ring;
     private final TextView soh, verdict, meta, rateKm, rateYear, projection, collectHead, collectBody, sinceNew, kicker;
-    private final View rates, collect, sinceKicker, sinceRule, doipCard;
+    private final View rates, collect, sinceKicker, sinceRule, doipCard, tcamCard, tcamCodeRule, tcamCodeRow;
     private final TextView doipMeta, doipVal1, doipNote1, doipVal2, doipNote2, doipVal3, doipNote3, doipVal4, doipNote4;
+    private final TextView tcamMeta, tcamCodeVal;
+    private final LinearLayout tcamGrid;
     private final LinearLayout collectTrack;
     private final HealthChartView byTime, byKm, byDiff, byUsable;
     private final LinearLayout table;
     private boolean expertShown, visible;
-    private long lastDoipTs;
+    private long lastDoipTs, lastTcamTs;
     private int lastSohCount = -1;
 
     HealthPage(Context context) {
@@ -164,9 +166,39 @@ final class HealthPage extends FrameLayout {
         doipPanel.setVisibility(View.GONE);
         doipCard = doipPanel;
 
+        // Optional TCAM checkup snapshot card: shown only when fresh TCAM checkup metrics exist and DoIP card is absent;
+        // stays View.GONE on non-TCAM vehicles so their original layout is completely untouched.
+        LinearLayout tcamPanel = ui.column();
+        tcamPanel.setPadding(ui.dp(26), ui.dp(22), ui.dp(26), ui.dp(22));
+        ui.panel(tcamPanel);
+        LinearLayout tcamHead = ui.row();
+        TextView tcamTitle = ui.label(21);
+        ChargingUi.set(tcamTitle, "TCAM CHECKUP SNAPSHOT");
+        tcamHead.addView(tcamTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tcamMeta = ui.text(19, ui.muted, 400);
+        tcamHead.addView(tcamMeta, ChargingUi.wrap());
+        tcamPanel.addView(tcamHead, ChargingUi.fillWidth());
+        tcamGrid = ui.row();
+        tcamGrid.setGravity(Gravity.NO_GRAVITY);
+        tcamPanel.addView(tcamGrid, margins(ChargingUi.fillWidth(), 16));
+        tcamCodeRule = ui.divider(false);
+        ((LinearLayout.LayoutParams) tcamCodeRule.getLayoutParams()).topMargin = ui.dp(14);
+        tcamPanel.addView(tcamCodeRule);
+        LinearLayout codeRow = ui.row();
+        TextView codeLabel = ui.label(18);
+        ChargingUi.set(codeLabel, "BATTERY TRACEABILITY CODE");
+        codeRow.addView(codeLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tcamCodeVal = ui.oneLine(ui.text(20, ui.text, 500));
+        codeRow.addView(tcamCodeVal, ChargingUi.wrap());
+        tcamPanel.addView(codeRow, margins(ChargingUi.fillWidth(), 12));
+        tcamCodeRow = codeRow;
+        tcamPanel.setVisibility(View.GONE);
+        tcamCard = tcamPanel;
+
         LinearLayout rightCol = ui.column();
         rightCol.addView(right, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         rightCol.addView(doipPanel, margins(ChargingUi.fillWidth(), 18));
+        rightCol.addView(tcamPanel, margins(ChargingUi.fillWidth(), 18));
         simpleRow.addView(rightCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.4f));
         simple = simpleRow;
         body.addView(simpleRow, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -212,6 +244,12 @@ final class HealthPage extends FrameLayout {
         if (visible && count != lastSohCount) refresh();
     }
 
+    /** Refreshes the TCAM checkup snapshot card when a newer TCAM sample arrives while the page is open. */
+    void refreshIfTcamUpdated(TcamSnapshot latest) {
+        long ts = latest == null ? 0L : latest.timestampMs;
+        if (visible && ts != lastTcamTs) renderTcam(latest, lastDoipTs > 0);
+    }
+
     /** Reads soh.csv off the UI thread; called when the page is shown (SOH changes at most once a day). */
     void refresh() {
         ChargingUi.background(() -> {
@@ -220,10 +258,16 @@ final class HealthPage extends FrameLayout {
                 HealthModel model = HealthModel.from(rows, System.currentTimeMillis(), TimeZone.getDefault());
                 List<PackEnergy.Entry> usable = BatteryDataHub.usableEntries();
                 DoipSnapshot doip = BatteryDataHub.latestDoip();
+                TcamSnapshot tcam = TcamChannel.latestFresh();
                 final int count = rows.size();
                 main.post(() -> {
                     lastSohCount = count;
-                    if (visible) { render(model); renderUsable(usable); renderDoip(doip); }
+                    if (visible) {
+                        render(model);
+                        renderUsable(usable);
+                        renderDoip(doip);
+                        renderTcam(tcam, doip != null && doip.hasDeepHealthMetrics());
+                    }
                 });
             } catch (RuntimeException e) {
                 Log.e(TAG, "Health page load failed", e);
@@ -353,6 +397,104 @@ final class HealthPage extends FrameLayout {
         String chgSub = !coolPart.isEmpty() && !ambPart.isEmpty() ? coolPart + " \u00b7 " + ambPart
                 : !coolPart.isEmpty() ? coolPart : !ambPart.isEmpty() ? ambPart : UiFormat.MISSING;
         ChargingUi.set(doipNote4, chgSub);
+    }
+
+    private void renderTcam(TcamSnapshot t, boolean doipShown) {
+        if (doipShown || !TcamChannel.isActive() || t == null || !t.hasCheckupMetrics()) {
+            lastTcamTs = 0L;
+            tcamCard.setVisibility(View.GONE);
+            return;
+        }
+        lastTcamTs = t.timestampMs;
+        tcamCard.setVisibility(View.VISIBLE);
+
+        StringBuilder metaParts = new StringBuilder();
+        if (t.cellCount() > 0) metaParts.append(I18n.f("%d cells", t.cellCount()));
+        if (t.tempSensorCount() > 0) {
+            if (metaParts.length() > 0) metaParts.append(" \u00b7 ");
+            metaParts.append(I18n.f("%d sensors", t.tempSensorCount()));
+        }
+        ChargingUi.set(tcamMeta, metaParts.length() > 0 ? metaParts.toString() : I18n.t("TCAM SSH"));
+
+        tcamGrid.removeAllViews();
+        int cols = 0;
+
+        // 1) Power SOH-P & cell balancing
+        if (Double.isFinite(t.sohPowerPct)) {
+            String balNote = t.hvBattBalFlg >= 0
+                    ? I18n.t(t.hvBattBalFlg > 0 ? "Balancing active" : "Balancing idle")
+                    : "SOH-P";
+            cols = addTcamTile(cols, "POWER HEALTH", UiFormat.fixed(t.sohPowerPct, 1, " %"), balNote);
+        } else if (t.hvBattBalFlg >= 0) {
+            cols = addTcamTile(cols, "CELL BALANCING", I18n.t(t.hvBattBalFlg > 0 ? "Balancing active" : "Balancing idle"), "HvBattBalFlg");
+        }
+
+        // 2) HV insulation resistance
+        if (Double.isFinite(t.hvIsoRKohm)) {
+            String isoNote = Double.isFinite(t.dcBusVoltageV)
+                    ? I18n.f("Bus %.1f V", t.dcBusVoltageV)
+                    : I18n.t(t.hvIsoRKohm >= 500 ? "Insulation normal" : "Insulation low");
+            cols = addTcamTile(cols, "HV INSULATION", UiFormat.fixed(t.hvIsoRKohm, 0, " k\u03a9"), isoNote);
+        }
+
+        // 3) HV battery coolant inlet / outlet
+        if (Double.isFinite(t.hvCoolantInC) || Double.isFinite(t.hvCoolantOutC)) {
+            String val, note;
+            if (Double.isFinite(t.hvCoolantInC) && Double.isFinite(t.hvCoolantOutC)) {
+                val = UiFormat.fixed(t.hvCoolantInC, 1, "") + " / " + UiFormat.fixed(t.hvCoolantOutC, 1, " \u00b0C");
+                note = I18n.f("In / Out \u00b7 \u0394 %.1f\u00b0", Math.abs(t.hvCoolantInC - t.hvCoolantOutC));
+            } else if (Double.isFinite(t.hvCoolantInC)) {
+                val = UiFormat.fixed(t.hvCoolantInC, 1, " \u00b0C");
+                note = I18n.t("Inlet");
+            } else {
+                val = UiFormat.fixed(t.hvCoolantOutC, 1, " \u00b0C");
+                note = I18n.t("Outlet");
+            }
+            cols = addTcamTile(cols, "COOLANT LOOP", val, note);
+        }
+
+        // 4) 12 V battery health (resistance / service days / capacity / relative capacity)
+        if (Double.isFinite(t.lvResistanceMohm) || t.lvServiceDays >= 0
+                || Double.isFinite(t.lvCapacityAh) || Double.isFinite(t.lvRelCapacityCn)) {
+            String primary;
+            StringBuilder sub = new StringBuilder();
+            if (Double.isFinite(t.lvResistanceMohm)) {
+                primary = UiFormat.fixed(t.lvResistanceMohm, 1, " m\u03a9");
+                if (t.lvServiceDays >= 0) appendDot(sub, I18n.f("%d d", t.lvServiceDays));
+                if (Double.isFinite(t.lvCapacityAh)) appendDot(sub, UiFormat.fixed(t.lvCapacityAh, 0, " Ah"));
+                else if (Double.isFinite(t.lvRelCapacityCn)) appendDot(sub, UiFormat.fixed(t.lvRelCapacityCn * 100d, 0, " %"));
+            } else if (t.lvServiceDays >= 0) {
+                primary = I18n.f("%d d", t.lvServiceDays);
+                if (Double.isFinite(t.lvCapacityAh)) appendDot(sub, UiFormat.fixed(t.lvCapacityAh, 0, " Ah"));
+                if (Double.isFinite(t.lvRelCapacityCn)) appendDot(sub, UiFormat.fixed(t.lvRelCapacityCn * 100d, 0, " %"));
+            } else if (Double.isFinite(t.lvCapacityAh)) {
+                primary = UiFormat.fixed(t.lvCapacityAh, 0, " Ah");
+                if (Double.isFinite(t.lvRelCapacityCn)) appendDot(sub, UiFormat.fixed(t.lvRelCapacityCn * 100d, 0, " %"));
+            } else {
+                primary = UiFormat.fixed(t.lvRelCapacityCn * 100d, 0, " %");
+            }
+            cols = addTcamTile(cols, "12 V HEALTH", primary, sub.length() > 0 ? sub.toString() : UiFormat.MISSING);
+        }
+
+        tcamGrid.setVisibility(cols > 0 ? View.VISIBLE : View.GONE);
+
+        boolean hasCode = !t.batteryCode.isEmpty();
+        tcamCodeRule.setVisibility(hasCode && cols > 0 ? View.VISIBLE : View.GONE);
+        tcamCodeRow.setVisibility(hasCode ? View.VISIBLE : View.GONE);
+        if (hasCode) ChargingUi.set(tcamCodeVal, t.batteryCode);
+    }
+
+    private int addTcamTile(int existingCols, String label, String value, String note) {
+        TextView[] tv = doipTile(tcamGrid, label, existingCols > 0);
+        ChargingUi.set(tv[0], value);
+        ChargingUi.set(tv[1], note);
+        return existingCols + 1;
+    }
+
+    private static void appendDot(StringBuilder sb, String part) {
+        if (part == null || part.isEmpty()) return;
+        if (sb.length() > 0) sb.append(" \u00b7 ");
+        sb.append(part);
     }
 
     private TextView[] doipTile(LinearLayout row, String label, boolean gap) {

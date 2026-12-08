@@ -265,9 +265,16 @@ final class DataSheet {
             row("Room to full", "可充入电量", f(n(bms, "roomWh") / 1000, 2, " kWh"), source("roomWh", "CAN 0x298 HvBattEgyAvlChrg1"), "Energy the pack can still take", "还能充进去的电量");
             row("Usable energy", "可用总电量", f(usable / 1000, 2, " kWh"), (detailed || !VehicleProfile.usesE245CanLayout()) ? src(sig, "USABLE") : "CAN 0x286 + 0x298", "Energy left + room to full: the BMS's whole window today, with ageing and temperature",
                     "剩余电量 + 可充入电量：BMS 当前的整个可用窗口，已计入衰减和温度");
-            row("Usable vs nominal", "可用 / 标称", f(usable / 10 / denomKwh, 1, " %"), "",
-                    "Usable energy ÷ nominal: ageing (SOH), the BMS's reserve and cold all take a share",
-                    "可用总电量 ÷ 标称电量：衰减（SOH）、BMS 保留电量和低温都会让它变小");
+            boolean reportedDenom = VehicleProfile.reportsPackCapacity();
+            row(reportedDenom ? "Usable vs reported" : "Usable vs nominal",
+                    reportedDenom ? "可用 / 车机报告容量" : "可用 / 标称",
+                    f(usable / 10 / denomKwh, 1, " %"), "",
+                    reportedDenom
+                            ? "Usable energy ÷ reported pack capacity: ageing (SOH), BMS reserve, cold and voltage-linked capacity all take a share"
+                            : "Usable energy ÷ nominal: ageing (SOH), the BMS's reserve and cold all take a share",
+                    reportedDenom
+                            ? "可用总电量 ÷ 车机报告容量：衰减（SOH）、BMS 保留电量、低温及随电压浮动的报告容量都会影响该比例"
+                            : "可用总电量 ÷ 标称电量：衰减（SOH）、BMS 保留电量和低温都会让它变小");
             row("Energy per 1 % SOC", "每 1 % SOC 电量", f(usable / 100, 0, " Wh"), "", "Usable energy ÷ 100", "可用总电量 ÷ 100");
             row("BMS reading age", "BMS 数据时间", f(n(bms, "ageMs") / 1000, 0, " s"), source("bms", "canspi (MQTT, subscribe only)"), "Read once a minute; the frames are not forwarded in every car state",
                     "每分钟读取一次；部分车辆状态下这些帧不转发");
@@ -607,6 +614,9 @@ final class DataSheet {
             if (!battCode.isEmpty())
                 row("Battery traceability code", "动力电池溯源码", battCode, "TCAM SSH /tmp/hvbattCode",
                         "GB/T 34014 24-character battery pack code", "国标 GB/T 34014 24 位动力电池包溯源编码");
+            if (Double.isFinite(n(tcam, "sohPowerPct")))
+                row("Power state of health (SOH-P)", "功率健康度 SOH-P", f(n(tcam, "sohPowerPct"), 1, " %"), "TCAM SSH AIC_15s",
+                        "HV battery power-capability health index (HvBattPwrCdn)", "动力电池功率能力健康度（HvBattPwrCdn）");
             if (Double.isFinite(n(tcam, "lvTempC")))
                 row("12 V battery temperature", "12 V 蓄电池温度", f(n(tcam, "lvTempC"), 1, " °C"), "TCAM SSH VMM_1s",
                         "12 V IBS battery sensor temperature (BattTRaw)", "12 V 蓄电池传感器实测温度（BattTRaw）");
@@ -623,6 +633,9 @@ final class DataSheet {
             if (Double.isFinite(n(tcam, "lvCapacityAh")))
                 row("12 V estimated capacity", "12 V 蓄电池估算容量", f(n(tcam, "lvCapacityAh"), 0, " Ah"), "TCAM SSH VMM_15s",
                         "12 V IBS estimated capacity (BattCpEstimdRaw)", "12 V 蓄电池估算容量（BattCpEstimdRaw）");
+            if (Double.isFinite(n(tcam, "lvRelCapacityCn")))
+                row("12 V relative capacity", "12 V 蓄电池相对容量", f(n(tcam, "lvRelCapacityCn") * 100d, 0, " %"), "TCAM SSH VMM_15s",
+                        "12 V IBS relative capacity vs nominal (BattCpRel, 100 % = 1.00 Cn)", "12 V 蓄电池相对标称容量比例（BattCpRel，0.01 Cn）");
             if (Double.isFinite(n(tcam, "hvCoolantInC")) || Double.isFinite(n(tcam, "hvCoolantOutC")))
                 row("HV coolant in / out", "电池冷却液 进水 / 出水",
                         join(" / ", f(n(tcam, "hvCoolantInC"), 1, " °C"), f(n(tcam, "hvCoolantOutC"), 1, " °C")),
@@ -639,6 +652,9 @@ final class DataSheet {
             if (Double.isFinite(n(tcam, "hvAuxPowerW")))
                 row("HV auxiliary power", "高压附件总功耗", f(n(tcam, "hvAuxPowerW"), 0, " W"), "TCAM SSH newenergy_1s",
                         "HV auxiliary power consumption (HvAuxActPwr)", "高压附件实时功耗（HvAuxActPwr）");
+            if (Double.isFinite(n(tcam, "dcBusVoltageV")))
+                row("DC-DC HV bus voltage", "DC-DC 高压母线电压", f(n(tcam, "dcBusVoltageV"), 1, " V"), "TCAM SSH newenergy_1s",
+                        "DC-DC converter high-voltage side bus voltage (UDcDcActHiSide)", "DC-DC 转换器高压侧母线实测电压（UDcDcActHiSide）");
             long tcamAgeMs = tcam.optLong("ageMs", -1L);
             if (tcamAgeMs >= 0)
                 row("TCAM sample age", "TCAM 采样延迟", f(tcamAgeMs / 1000d, 1, " s"),
